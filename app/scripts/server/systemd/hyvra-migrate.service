@@ -9,7 +9,6 @@ Group=hyvra
 WorkingDirectory=/opt/hyvra/current/app
 EnvironmentFile=/etc/hyvra/db.env
 EnvironmentFile=/etc/hyvra/api.env
-EnvironmentFile=/etc/hyvra/worker.env
 EnvironmentFile=-/etc/hyvra/rehearsal.env
 EnvironmentFile=/opt/hyvra/current/release.env
 Environment=ROLE=migrate TZ=UTC HOME=/tmp BUN_RUNTIME_TRANSPILER_CACHE_PATH=0

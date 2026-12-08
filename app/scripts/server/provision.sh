@@ -6,7 +6,8 @@
 #
 #   provision.sh                 users, dirs, Bun (pinned, checksum-verified), database, env files, units (NOT enabled), Caddy staged
 #   provision.sh --preflight     print what it would do, change nothing
-#   provision.sh --units-only    (re)install the units and hyvra-backup, daemon-reload; deploy.sh calls this per release
+#   provision.sh --units-only    (re)install the units and hyvra-backup, daemon-reload; deploy.sh calls its PINNED copy
+#                                (/usr/local/lib/hyvra-release/provision.sh, installed with the runner) per release
 #   provision.sh --rehearsal-on  write /etc/hyvra/rehearsal.env: the not-deployed-yet state (NODE_ENV=development, owner lines allowed)
 #   provision.sh --rehearsal-off remove it (before the real deploy; arming refuses while it exists)
 #   provision.sh --enable-caddy  after DNS: import the staged site, validate, reload Caddy
@@ -18,25 +19,32 @@ umask 022
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BUN_VERSION=1.4.5   # app/package.json packageManager and the CI pin
 DB_NAME=hyvra; DB_USER=hyvra; REDIS_DB="${HYVRA_REDIS_DB:-0}"
-BASE=/opt/hyvra; ETC=/etc/hyvra; UNITS=/etc/systemd/system
+BASE=/opt/hyvra; ETC=/etc/hyvra; UNITS=/etc/systemd/system; BACKUP_BIN=/usr/local/sbin/hyvra-backup; OWN=(-o root -g root)
 MODE=full
 case "${1:-}" in
   "") ;;
   --preflight) MODE=preflight ;; --units-only) MODE=units ;; --enable-caddy) MODE=caddy ;;
   --rehearsal-on) MODE=reh_on ;; --rehearsal-off) MODE=reh_off ;;
-  -h | --help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h | --help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "provision: unknown argument $1" >&2; exit 2 ;;
 esac
-[[ "$(id -u)" == 0 ]] || { echo "provision: run as root" >&2; exit 1; }
+# HYVRA_TEST_ROOT (tests only, --units-only only, refused as root): the units and hyvra-backup go under that folder
+if [[ -n "${HYVRA_TEST_ROOT:-}" ]]; then
+  [[ "$(id -u)" != 0 && "$MODE" == units ]] || { echo "provision: HYVRA_TEST_ROOT is for --units-only tests, never as root" >&2; exit 1; }
+  UNITS="$HYVRA_TEST_ROOT/etc/systemd/system"; BACKUP_BIN="$HYVRA_TEST_ROOT/usr/local/sbin/hyvra-backup"; OWN=()
+  mkdir -p "$UNITS" "$(dirname "$BACKUP_BIN")"
+else
+  [[ "$(id -u)" == 0 ]] || { echo "provision: run as root" >&2; exit 1; }
+fi
 say() { printf '[provision] %s\n' "$*"; }
 die() { printf 'provision: %s\n' "$*" >&2; exit 1; }
 
 install_units() {
   local u changed=0
   for u in "$HERE"/systemd/*; do
-    if ! cmp -s "$u" "$UNITS/$(basename "$u")"; then install -m 0644 -o root -g root "$u" "$UNITS/$(basename "$u")"; changed=1; fi
+    if ! cmp -s "$u" "$UNITS/$(basename "$u")"; then install -m 0644 ${OWN[@]+"${OWN[@]}"} "$u" "$UNITS/$(basename "$u")"; changed=1; fi
   done
-  cmp -s "$HERE/backup.sh" /usr/local/sbin/hyvra-backup || install -m 0755 -o root -g root "$HERE/backup.sh" /usr/local/sbin/hyvra-backup
+  cmp -s "$HERE/backup.sh" "$BACKUP_BIN" || install -m 0755 ${OWN[@]+"${OWN[@]}"} "$HERE/backup.sh" "$BACKUP_BIN"
   [[ "$changed" == 0 ]] || systemctl daemon-reload
   say "units installed ($(cd "$HERE/systemd" && ls | tr '\n' ' ')); enabled only by deploy.sh (api, worker, target)"
 }

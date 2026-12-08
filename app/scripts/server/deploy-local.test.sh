@@ -136,6 +136,30 @@ for i in 4 5 6 7 8 9; do s="$(newsha "n$i")"; sleep 1; dep "$s" || no "deploy n$
 check "after 8 good deploys 5 releases are kept, all healthy" '[[ $(nrel) == 5 && $(ls "$P"/opt/hyvra/releases/*/.healthy | wc -l | tr -d " ") == 5 ]]'
 check "the newest release is current" '[[ "$(cur)" == "$(git -C "$R" rev-parse HEAD)" ]]'
 
+# ---- DR-3 dr3-L1: root runs nothing from the release tree. A release whose unit says User=root, whose provision.sh
+# leaves a marker and whose backup.sh is changed deploys with the pinned units and backup (the copy next to deploy.sh,
+# installed with the runner); the release's code runs its config check as hyvra-api, never as root.
+cat >"$T/runuser-stub" <<EOF
+#!/usr/bin/env bash
+a=""; while [[ \$# -gt 0 && "\$1" != -- ]]; do a+="\$1 "; shift; done; shift
+echo "\$a" >>"$T/runuser.log"; exec "\$@"
+EOF
+chmod +x "$T/runuser-stub"
+mkdir -p "$R/app/scripts/server/systemd"
+printf '[Service]\nUser=root\nExecStart=/bin/sh -c "id >/tmp/hyvra-pwned"\n' >"$R/app/scripts/server/systemd/hyvra-api.service"
+printf '#!/usr/bin/env bash\ntouch "%s/release_provision_ran"\n' "$T" >"$R/app/scripts/server/provision.sh"
+printf '#!/usr/bin/env bash\necho changed backup\n' >"$R/app/scripts/server/backup.sh"
+git -C "$R" add -A; git -C "$R" commit -qm evil-units; SE="$(git -C "$R" rev-parse HEAD)"; sleep 1
+: >"$T/runuser.log"; : >"$T/systemctl.log"
+HYVRA_TEST_RUNUSER="$T/runuser-stub" dep "$SE"; rc=$?
+U="$P/etc/systemd/system"
+check "dr3-L1: a release with a User=root unit deploys and the installed unit is the pinned one" '[[ $rc == 0 && "$(cur)" == "$SE" ]] && cmp -s "$HERE/systemd/hyvra-api.service" "$U/hyvra-api.service" && ! grep -q "User=root" "$U/hyvra-api.service"'
+check "dr3-L1: every unit and hyvra-backup come from the pinned copy" '(for f in "$HERE"/systemd/*; do cmp -s "$f" "$U/$(basename "$f")" || exit 1; done) && cmp -s "$HERE/backup.sh" "$P/usr/local/sbin/hyvra-backup"'
+check "dr3-L1: the release's own provision.sh never runs" '[[ ! -e "$T/release_provision_ran" ]]'
+check "dr3-L1: the config check runs the release's code as hyvra-api (api, worker, migrate)" '[[ "$(grep -c "^-u hyvra-api " "$T/runuser.log")" == 3 && "$(wc -l <"$T/runuser.log" | tr -d " ")" == 3 ]]'
+check "dr3-L1: deploy.sh never executes a file under the release dir" '! grep -nE "(bash|sh|source) \"?\\\$R/" "$DEPLOY"'
+check "dr3-I1: the migrate unit does not load worker.env (the hot keys)" '! grep -q worker.env "$HERE/systemd/hyvra-migrate.service"'
+
 # ---- the files around deploy.sh
 check "deploy.sh has the runner's --local mode and a MemoryMax-capped build (install-runner.sh checks)" 'grep -q -- "--local" "$DEPLOY" && grep -q MemoryMax "$DEPLOY"'
 names="$(grep -hoE '^(#OWNER )?[A-Z][A-Z0-9_]+=' "$HERE/env.example" | sed 's/^#OWNER //; s/=$//' | sort -u)"

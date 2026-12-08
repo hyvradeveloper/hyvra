@@ -18,7 +18,9 @@
 #      exists (required unless rehearsal.env exists), REVISION and release.env (APP_VERSION=<sha>);
 #   4. builds as the hyvra user inside a memory-capped scope (systemd-run -p MemoryMax=$HYVRA_BUILD_MEMORY_MAX, default
 #      1200M): bun install --frozen-lockfile --production --ignore-scripts; then loads the environment of each service
-#      through src/config.ts (ROLE=api, worker, migrate) and proves every service user can read the entry points;
+#      through src/config.ts (ROLE=api, worker, migrate) as hyvra-api (never root), proves every service user can read
+#      the entry points, and installs the units and hyvra-backup from the PINNED copy next to this script (provision.sh,
+#      backup.sh, systemd/ in /usr/local/lib/hyvra-release, installed with the runner), never from the release tree;
 #   5. points /opt/hyvra/current at the release and runs hyvra-migrate.service FIRST; if it fails the link goes back and
 #      nothing is restarted;
 #   6. enables and restarts hyvra-api then hyvra-worker and checks each before the next: the API by CONTENT (HTTP 200
@@ -39,7 +41,7 @@ set -euo pipefail
 umask 022
 
 EX_NOT_SWITCHED=75
-usage() { sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'; }
 die() { printf 'deploy: %s\n' "$*" >&2; exit 1; }
 log() { printf '[deploy %s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 
@@ -77,6 +79,13 @@ lock_acquire() { # portable (tests run on a Mac): a dead holder's lock is taken 
   printf '%s\n' "$$" >"$LOCKDIR/pid"
 }
 AS_HYVRA=(runuser -u hyvra --); [[ -z "$P" ]] || AS_HYVRA=()   # the build user (a test root runs as the caller)
+# DR-3 dr3-L1: the release's code (its config loader and imports) never runs as root: the config check runs as hyvra-api.
+# Tests may name a runuser stand-in (HYVRA_TEST_RUNUSER) that logs its arguments; never honoured as root (P is empty).
+AS_API=(runuser -u hyvra-api -- env HOME=/tmp BUN_RUNTIME_TRANSPILER_CACHE_PATH=0)
+if [[ -n "$P" ]]; then AS_API=(); [[ -z "${HYVRA_TEST_RUNUSER:-}" ]] || AS_API=("$HYVRA_TEST_RUNUSER" -u hyvra-api -- env HOME=/tmp BUN_RUNTIME_TRANSPILER_CACHE_PATH=0); fi
+# DR-3 dr3-L1: units and hyvra-backup are installed only from the pinned copy next to this script
+# (/usr/local/lib/hyvra-release/{provision.sh,backup.sh,systemd/}, installed with the runner), never from the release.
+PIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 capped() { # builds: niced and, on a real server, inside a memory-capped scope (never the services' slice)
   if [[ -z "$P" ]]; then systemd-run --scope --quiet -p "MemoryMax=${HYVRA_BUILD_MEMORY_MAX:-1200M}" -p MemorySwapMax=0 nice -n 15 "$@"
   else nice -n 15 "$@"; fi
@@ -195,6 +204,8 @@ trap 'rc=$?; [[ "$HAVE_LOCK" == 1 ]] && rm -rf "$LOCKDIR"; if [[ "$rc" != 0 && "
 git -C "$REPO" cat-file -e "$REF^{commit}" 2>/dev/null || die "no commit $REF in $REPO"
 [[ -x "$BUN" && -d "$BASE/releases" && -f "$ETC/db.env" && -f "$ETC/api.env" && -f "$ETC/worker.env" ]] \
   || die "server not provisioned: run app/scripts/server/provision.sh as root first"
+[[ "$PIN/" != "$(cd "$BASE" && pwd -P)/"* && -f "$PIN/provision.sh" && -f "$PIN/backup.sh" && -f "$PIN/systemd/hyvra-api.service" ]] \
+  || die "no pinned provision.sh, backup.sh and systemd/ next to deploy.sh ($PIN): re-install the runner (install-runner.sh)"
 lock_acquire || die "another Hyvra build holds the lock"
 HAVE_LOCK=1
 
@@ -247,9 +258,12 @@ bun_install() { (cd "$R/app" && capped ${AS_HYVRA[@]+"${AS_HYVRA[@]}"} env HOME=
 log "bun install --frozen-lockfile --production (MemoryMax ${HYVRA_BUILD_MEMORY_MAX:-1200M})"
 retry "bun install" bun_install || die "bun install failed (tried 3 times)"
 for role in api worker migrate; do
-  files=("$ETC/db.env" "$ETC/api.env"); [[ "$role" == api ]] || files+=("$ETC/worker.env")
+  # each role gets the env files of its unit (migrate: no worker.env, dr3-I1); root reads only root-owned files
+  # (/etc/hyvra), APP_VERSION is set from the sha (release.env in the build user's tree is never sourced by root)
+  files=("$ETC/db.env" "$ETC/api.env"); [[ "$role" != worker ]] || files+=("$ETC/worker.env")
   [[ -f "$ETC/rehearsal.env" ]] && files+=("$ETC/rehearsal.env")
-  (cd "$R/app" && env -i PATH="$(dirname "$BUN"):/usr/bin:/bin" HOME=/tmp bash -c 'set -a; for f in "$@"; do . "$f"; done; . ../release.env; ROLE='"$role"'; set +a; exec "$0" -e "const { loadConfig } = await import(\"./src/config.ts\"); loadConfig(process.env);"' "$BUN" "${files[@]}") >/dev/null \
+  (cd "$R/app" && env -i PATH="$(dirname "$BUN"):/usr/sbin:/usr/bin:/sbin:/bin" HOME=/tmp bash -c 'n="$1"; shift; set -a; for ((i = 0; i < n; i++)); do . "$1"; shift; done; APP_VERSION='"$SHA"'; ROLE='"$role"'; set +a; exec "$@" -e "const { loadConfig } = await import(\"./src/config.ts\"); loadConfig(process.env);"' \
+    _ "${#files[@]}" "${files[@]}" ${AS_API[@]+"${AS_API[@]}"} "$BUN") >/dev/null \
     || die "the $role environment does not load through src/config.ts (names above)"
 done
 log "config ok for api, worker and migrate"
@@ -260,8 +274,8 @@ if [[ -z "$P" ]]; then
       runuser -u "$u" -- test -r "$f" || die "$f is not readable by $u"
     done
   done
-  bash "$R/app/scripts/server/provision.sh" --units-only
 fi
+HYVRA_TEST_ROOT="$P" bash "$PIN/provision.sh" --units-only
 rm -rf "$LOCKDIR"; HAVE_LOCK=0
 
 # ---- switch, migrate (the link goes back on failure)

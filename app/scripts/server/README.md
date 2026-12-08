@@ -21,7 +21,7 @@ root-owned wrapper `hyvra-deploy-release`, which calls the pinned copy of `deplo
 - `/opt/hyvra/releases/<UTC time>-<sha12>` (0755, files 0644), `/opt/hyvra/current` -> the live one, with
   `REVISION` (the sha the runner reads) and `release.env` (`APP_VERSION=<sha>`, so `/health` names the running commit).
 - `/etc/hyvra/db.env` (made by provision.sh, password never printed), `api.env`, `worker.env`: root 0600 (systemd
-  reads them as root). Order, a later file wins: db.env, api.env, worker.env (worker, migrate), `rehearsal.env` if
+  reads them as root). Order, a later file wins: db.env, api.env, worker.env (worker only, not migrate), `rehearsal.env` if
   present, `release.env`.
 - The token bot (app/scripts/token-ca) writes `HYVR_TOKEN_ADDRESS` into `/etc/hyvra/api.env`, restarts
   `hyvra-api.service` and waits for `http://127.0.0.1:8080/health`; keep PORT=8080. The worker picks the address up at
@@ -31,8 +31,10 @@ root-owned wrapper `hyvra-deploy-release`, which calls the pinned copy of `deplo
 
 deploy.sh refuses unless `HYVRA_ALLOW_REAL_DEPLOY=1` and the file named by `HYVRA_ALLOW_FILE` exists. It stages the
 commit, builds inside `systemd-run -p MemoryMax=1200M`, loads every service's environment through `src/config.ts`
-(names of bad variables only, never values), checks that every service user can read the release, migrates, then
-restarts api and worker one by one. The API is healthy only when `/health` answers 200 with `ok: true`,
+(names of bad variables only, never values) as `hyvra-api` (the release's code never runs as root), checks that every
+service user can read the release, installs the units and `hyvra-backup` from the pinned copy next to the runner's
+deploy.sh (`/usr/local/lib/hyvra-release/{provision.sh,backup.sh,systemd/}`, never from the release tree), migrates,
+then restarts api and worker one by one. The API is healthy only when `/health` answers 200 with `ok: true`,
 `version` equal to the deployed sha and `chainId` equal to `CHAIN_ID`; the worker when it stays up without a restart
 for 20 s. A failure after the switch puts the previous release back (exit 1); a failure before it changes nothing
 (exit 75: the runner retries). Migrations are never reversed.
