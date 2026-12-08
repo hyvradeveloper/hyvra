@@ -27,6 +27,8 @@ contract RewardDistributor is IRewardDistributor, ReentrancyGuardTransient {
     address public immutable vault;
     uint64 public immutable vetoWindow;
     uint64 public immutable claimWindow;
+    /// @dev Deployment time: the idle clock for `sweepSurplus` before the first post.
+    uint64 private immutable _deployedAt;
 
     address[] private _assets;
     /// @dev asset => index + 1 (0 = not allowed).
@@ -78,6 +80,7 @@ contract RewardDistributor is IRewardDistributor, ReentrancyGuardTransient {
         vault = vault_;
         vetoWindow = vetoWindow_;
         claimWindow = claimWindow_;
+        _deployedAt = uint64(block.timestamp);
     }
 
     /// @notice Kyber delivers native HYPE here (todo 14); donations only add to the surplus.
@@ -180,6 +183,30 @@ contract RewardDistributor is IRewardDistributor, ReentrancyGuardTransient {
             } else {
                 IERC20(a).safeTransfer(vault, rest);
             }
+        }
+    }
+
+    /// @inheritdoc IRewardDistributor
+    function surplusSweepableAt() public view returns (uint64) {
+        uint64 last = lastEpoch == 0 ? _deployedAt : epochs[lastEpoch].postedAt;
+        return last + claimWindow;
+    }
+
+    /// @notice Exit for funds no epoch reserves (a swap output never posted, donations; audit quick-1 L-4).
+    ///         Permissionless, but only once no epoch has been posted for a full claim window, so nobody can send
+    ///         a run's funding back to the vault between the runner's draw and its post (that would waste the
+    ///         vault's day cap). Only `balance - reserved` moves, so `reserved` stays covered (invariant R-6).
+    function sweepSurplus(address asset) external nonReentrant {
+        if (block.timestamp < surplusSweepableAt()) revert NotIdle();
+        uint256 bal = _balanceOf(asset);
+        uint256 owed = reserved[asset];
+        if (bal <= owed) revert NoSurplus();
+        uint256 surplus = bal - owed;
+        emit SurplusSwept(asset, surplus);
+        if (asset == address(0)) {
+            _sendNative(vault, surplus, gasleft());
+        } else {
+            IERC20(asset).safeTransfer(vault, surplus);
         }
     }
 

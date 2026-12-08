@@ -206,6 +206,7 @@ return 401 and that non-admin sessions get 403 on admin procedures.
 | Fee-on-transfer launchpad token | The launchpad sets the token's rules | `stake` credits the balance delta actually received; `completeUnstake` pays the recorded amount, so a token that taxes outbound transfers makes the user receive less (the token's rule). The burner measures HYVR received the same way |
 | HYVRStaking unstake delay is 1 h, not the usual 7 days | A 7-day delay would trap tokens past the 2-day life | Tiers in the reward engine use the minimum active stake over the epoch from staking events, so a short delay cannot be used to game a snapshot |
 | HYVR donated to HYVRStaking stays there | No sweep function by design (no owner) | Donations only raise the balance above `totalActive + totalPending`; they can never be counted as anyone's stake |
+| RewardDistributor: funds no epoch reserves (a swap output never posted, donations) | `sweepSurplus` must not let anyone send a run's funding back to the vault between the runner's draw and its post, which would waste that day's draw cap | Anyone may call `sweepSurplus(asset)` once no epoch has been posted for a full claim window (from deployment before the first post); it moves exactly `balance - reserved` to the RewardVault, so what epochs still owe never moves (`test_L4_SweepSurplusMovesOnlyUnreserved`, invariant R-6) |
 
 ## Audit history
 

@@ -221,6 +221,82 @@ contract RewardDistributorTest is Test {
         dist.postEpoch(epoch, bytes32(uint256(1)), zero);
     }
 
+    // ---------------------------------------------------------------- L-4 sweepSurplus
+
+    /// Audit quick-1 L-4: funds no epoch reserves (donation, swap output never posted) leave to the vault, and only
+    /// those; what live epochs owe stays.
+    function test_L4_SweepSurplusMovesOnlyUnreserved() public {
+        _postStandard(1);
+        uint256[] memory t = _totals();
+        usdc.mint(address(dist), 7e6);
+        vm.deal(address(dist), address(dist).balance + 3 ether);
+        khype.mint(address(dist), 5 ether);
+
+        // not idle yet: a run's funding sitting here before its post cannot be sent back
+        vm.prank(stranger);
+        vm.expectRevert(IRewardDistributor.NotIdle.selector);
+        dist.sweepSurplus(address(usdc));
+        assertEq(dist.surplusSweepableAt(), uint64(block.timestamp) + CLAIM);
+
+        vm.warp(block.timestamp + CLAIM);
+        vm.expectEmit(true, true, true, true, address(dist));
+        emit IRewardDistributor.SurplusSwept(address(usdc), 7e6);
+        vm.prank(stranger);
+        dist.sweepSurplus(address(usdc));
+        vm.prank(stranger);
+        dist.sweepSurplus(NATIVE);
+        vm.prank(stranger);
+        dist.sweepSurplus(address(khype));
+
+        assertEq(usdc.balanceOf(vault), 7e6);
+        assertEq(vault.balance, 3 ether);
+        assertEq(khype.balanceOf(vault), 5 ether);
+        assertEq(usdc.balanceOf(address(dist)), t[0]);
+        assertEq(address(dist).balance, t[1]);
+        assertEq(khype.balanceOf(address(dist)), t[2]);
+        assertEq(dist.reserved(address(usdc)), t[0]);
+
+        vm.expectRevert(IRewardDistributor.NoSurplus.selector);
+        dist.sweepSurplus(address(usdc));
+        // the epoch's own remainder still leaves only through sweepExpired
+        dist.sweepExpired(1);
+        assertEq(usdc.balanceOf(vault), 7e6 + t[0]);
+        assertEq(dist.reserved(address(usdc)), 0);
+    }
+
+    function test_SweepSurplusIdleClockFromDeployThenLastPost() public {
+        usdc.mint(address(dist), 1e6);
+        // a fresh deployment's clock starts at its deployment
+        RewardDistributor fresh = _deploy(publisher, guardian, vault, VETO, CLAIM, _assets(), _caps());
+        assertEq(fresh.surplusSweepableAt(), uint64(block.timestamp) + CLAIM);
+        uint64 at = dist.surplusSweepableAt();
+        vm.warp(at - 1);
+        vm.expectRevert(IRewardDistributor.NotIdle.selector);
+        dist.sweepSurplus(address(usdc));
+        // a post restarts the clock
+        _postStandard(1);
+        vm.warp(block.timestamp + 1);
+        vm.expectRevert(IRewardDistributor.NotIdle.selector);
+        dist.sweepSurplus(address(usdc));
+        vm.warp(block.timestamp + CLAIM);
+        dist.sweepSurplus(address(usdc));
+        assertEq(usdc.balanceOf(vault), 1e6);
+    }
+
+    function testFuzz_SweepSurplusKeepsReservedCovered(uint256 extra, uint256 claimFirst) public {
+        _postStandard(1);
+        extra = bound(extra, 1, 1e30);
+        usdc.mint(address(dist), extra);
+        if (claimFirst % 2 == 1) {
+            vm.warp(block.timestamp + VETO);
+            dist.claim(1, alice, address(usdc), 100e6, _proof(0));
+        }
+        vm.warp(block.timestamp + CLAIM);
+        dist.sweepSurplus(address(usdc));
+        assertEq(usdc.balanceOf(vault), extra);
+        assertEq(usdc.balanceOf(address(dist)), dist.reserved(address(usdc)));
+    }
+
     function test_PostZeroRootReverts() public {
         vm.prank(publisher);
         vm.expectRevert(IRewardDistributor.ZeroRoot.selector);

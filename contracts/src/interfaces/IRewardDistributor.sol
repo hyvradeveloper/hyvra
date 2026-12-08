@@ -24,6 +24,7 @@ interface IRewardDistributor {
     event EpochVetoed(uint64 indexed epoch);
     event Claimed(uint64 indexed epoch, address indexed account, address indexed asset, uint256 amount);
     event Swept(uint64 indexed epoch, address indexed asset, uint256 amount);
+    event SurplusSwept(address indexed asset, uint256 amount);
 
     error NotPublisher();
     error NotGuardian();
@@ -47,6 +48,10 @@ interface IRewardDistributor {
     error ZeroAddress();
     /// @notice Constructor input out of range (duplicate asset, zero cap, window out of range, ERC-20 without code).
     error BadConfig();
+    /// @notice `sweepSurplus` before the distributor has been idle (no post) for a full claim window.
+    error NotIdle();
+    /// @notice `sweepSurplus` found nothing above `reserved`.
+    error NoSurplus();
 
     /// @notice address(0): native HYPE.
     function NATIVE() external pure returns (address);
@@ -80,5 +85,11 @@ interface IRewardDistributor {
     function claim(uint64 epoch, address account, address asset, uint256 amount, bytes32[] calldata proof) external;
     function claimMany(ClaimArgs[] calldata items) external;
     function sweepExpired(uint64 epoch) external;
+    /// @notice Time from which `sweepSurplus` works: the last post (or deployment, before any post) plus
+    ///         `claimWindow`.
+    function surplusSweepableAt() external view returns (uint64);
+    /// @notice Anyone, once the distributor has been idle for a full claim window: move `balance - reserved` of
+    ///         `asset` (address(0) = native HYPE) to the vault. What earlier epochs still owe never moves.
+    function sweepSurplus(address asset) external;
     receive() external payable;
 }

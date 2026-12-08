@@ -27,8 +27,9 @@ Handlers: `ReloadEscrowInvariant` (5 accounts; open, fill, refund, warp, pause, 
 | R-1 | Rewards: for each asset the distributor holds at least what it still owes (`balance >= reserved`) | `invariant/RewardDistributorInvariant.t.sol : invariant_ReservedCovered` |
 | R-2 | Rewards: `reserved[asset]` equals the sum over live epochs (posted, not vetoed, not swept) of `epochTotal - epochClaimed` | `invariant/RewardDistributorInvariant.t.sol : invariant_ReservedMatchesLedger` |
 | R-3 | Rewards: per epoch and asset, `epochClaimed <= epochTotal` | `invariant/RewardDistributorInvariant.t.sol : invariant_ClaimedNeverExceedsTotal` |
-| R-4 | Rewards: every outflow of every asset is a `Claimed` payout or a `Swept` transfer to the vault | `invariant/RewardDistributorInvariant.t.sol : invariant_OutflowsOnlyClaimsOrSweep` |
+| R-4 | Rewards: every outflow of every asset is a `Claimed` payout, a `Swept` transfer to the vault or a `SurplusSwept` transfer to the vault | `invariant/RewardDistributorInvariant.t.sol : invariant_OutflowsOnlyClaimsOrSweep` |
 | R-5 | Rewards: nothing is ever claimed from a vetoed epoch | `invariant/RewardDistributorInvariant.t.sol : invariant_NoClaimOnVetoed` |
+| R-6 | Rewards: the permissionless `sweepSurplus(asset)` moves exactly `balance - reserved` to the vault and only once no epoch was posted for a full claim window; afterwards `balance >= reserved` still holds for every asset (audit quick-1 L-4) | `invariant/RewardDistributorInvariant.t.sol : invariant_SurplusSweepKeepsReservedCovered`, `unit/RewardDistributor.t.sol : testFuzz_SweepSurplusKeepsReservedCovered` |
 
 ### Fee flow (`src/FeeSplitter.sol`, `src/PerksBucket.sol`)
 

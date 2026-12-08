@@ -10,7 +10,7 @@ import {MockERC20} from "../../src/mocks/MockERC20.sol";
 import {RewardMerkle} from "../utils/RewardMerkle.sol";
 
 /// @dev 4 accounts, 3 assets (USDC, native HYPE, kHYPE). Actions: post with random funding, veto, claim, claimMany,
-///      warp, sweep, donate. Ghosts count every inflow and every observed outflow.
+///      warp, sweep, sweepSurplus, donate. Ghosts count every inflow and every observed outflow.
 contract RewardDistributorHandler is Test {
     RewardDistributor public dist;
     address public publisher;
@@ -27,6 +27,10 @@ contract RewardDistributorHandler is Test {
     mapping(address asset => uint256) public ghostIn;
     mapping(address asset => uint256) public ghostClaimed;
     mapping(address asset => uint256) public ghostSwept;
+    mapping(address asset => uint256) public ghostSurplusSwept;
+    /// @dev set if a sweepSurplus left the distributor below what it owes, or moved anything but the surplus
+    bool public surplusViolated;
+    uint256 public okSurplusSweeps;
     uint256 public ghostClaimedOnVetoed;
     /// @dev Successful-action counters, so a run that never reaches a claim or sweep is visible (see afterInvariant).
     uint256 public okPosts;
@@ -162,6 +166,28 @@ contract RewardDistributorHandler is Test {
         } catch {}
     }
 
+    /// Permissionless surplus exit (L-4): moves exactly balance - reserved to the vault, never what epochs owe.
+    function sweepSurplus(uint8 k, address caller) external {
+        address a = assets[k % 3];
+        // half the time jump to the end of the idle window, so the success path is reached in most runs
+        if (k & 0x80 != 0 && block.timestamp < dist.surplusSweepableAt()) vm.warp(dist.surplusSweepableAt());
+        uint256 owed = dist.reserved(a);
+        uint256 bal = _bal(a, address(dist));
+        uint256 vaultBefore = _bal(a, vault);
+        vm.prank(caller);
+        try dist.sweepSurplus(a) {
+            ++okSurplusSweeps;
+            uint256 moved = _bal(a, vault) - vaultBefore;
+            ghostSurplusSwept[a] += moved;
+            if (moved != bal - owed || _bal(a, address(dist)) != owed || dist.reserved(a) != owed) {
+                surplusViolated = true;
+            }
+            if (block.timestamp < dist.surplusSweepableAt()) surplusViolated = true;
+        } catch {
+            if (block.timestamp >= dist.surplusSweepableAt() && bal > owed) surplusViolated = true;
+        }
+    }
+
     function donate(uint8 k, uint256 amount) external {
         _give(assets[k % 3], bound(amount, 1, 50e18));
     }
@@ -204,7 +230,7 @@ contract RewardDistributorInvariantTest is Test {
         handler = new RewardDistributorHandler(dist, publisher, guardian, vault, assets);
         vm.warp(1_000_000);
 
-        bytes4[] memory sel = new bytes4[](7);
+        bytes4[] memory sel = new bytes4[](8);
         sel[0] = handler.post.selector;
         sel[1] = handler.veto.selector;
         sel[2] = handler.claim.selector;
@@ -212,6 +238,7 @@ contract RewardDistributorInvariantTest is Test {
         sel[4] = handler.warp.selector;
         sel[5] = handler.sweep.selector;
         sel[6] = handler.donate.selector;
+        sel[7] = handler.sweepSurplus.selector;
         targetSelector(FuzzSelector({addr: address(handler), selectors: sel}));
         targetContract(address(handler));
     }
@@ -226,6 +253,7 @@ contract RewardDistributorInvariantTest is Test {
         if (vm.envOr("REWARD_INV_LOG", false)) {
             console2.log("posts", handler.okPosts(), "vetoes", handler.okVetoes());
             console2.log("claims", handler.okClaims(), "sweeps", handler.okSweeps());
+            console2.log("surplus sweeps", handler.okSurplusSweeps());
         }
     }
 
@@ -263,7 +291,16 @@ contract RewardDistributorInvariantTest is Test {
         for (uint256 k = 0; k < 3; ++k) {
             address a = assets[k];
             uint256 outflow = handler.ghostIn(a) - _bal(a);
-            assertEq(outflow, handler.ghostClaimed(a) + handler.ghostSwept(a));
+            assertEq(outflow, handler.ghostClaimed(a) + handler.ghostSwept(a) + handler.ghostSurplusSwept(a));
+        }
+    }
+
+    /// R-6: sweepSurplus moves exactly `balance - reserved` to the vault, only once the distributor is idle, and
+    /// leaves every asset's balance covering `reserved`.
+    function invariant_SurplusSweepKeepsReservedCovered() public view {
+        assertFalse(handler.surplusViolated(), "a surplus sweep broke a rule");
+        for (uint256 k = 0; k < 3; ++k) {
+            assertGe(_bal(assets[k]), dist.reserved(assets[k]));
         }
     }
 
