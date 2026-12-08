@@ -386,6 +386,11 @@ export class ConfigError extends Error {
   }
 }
 
+/** Drops a secret from process.env once its value has been captured (child processes and dumps then lack it). */
+export function scrubSecretFromEnv(key: SecretKey): void {
+  delete process.env[key];
+}
+
 /** Parses env and splits secrets from config. Throws ConfigError carrying variable names only. */
 export function loadConfig(env: Record<string, string | undefined>): { config: Config; secrets: Secrets } {
   const result = envSchema.safeParse(env);

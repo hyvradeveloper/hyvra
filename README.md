@@ -10,6 +10,7 @@ contracts/   Foundry project: src/ (contracts), test/, script/ci/ (repo checks),
 app/         Backend (Bun, Hono): src/ (bin/, lib/, db/, shared/, modules/<name>/), test/, drizzle/ (migrations),
              deployments/ (one record per chain, <chain>.json, written by the deploy scripts)
 .github/     CI workflow, scripts and scanner configuration
+scripts/     Thin entry points: fork/ (local Elysium fork up, down, reset, exercise) and shutdown/ (final run, exports)
 .githooks/   Pre-commit guard and commit-message check
 ```
 

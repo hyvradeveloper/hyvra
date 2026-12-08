@@ -6,7 +6,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { keccak_256 } from '@noble/hashes/sha3.js';
 import { type Address, getAddress, type Hex, isAddress, type LocalAccount, parseSignature } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
-import { config, secrets } from '../../config';
+import { config, scrubSecretFromEnv, secrets } from '../../config';
 import { AppError } from '../../lib/errors';
 
 /**
@@ -183,7 +183,7 @@ export const hlSettings = {
 
 let password: string | null = secrets.HL_REWARDS_KEYSTORE_PASSWORD;
 // R12: the password lives only in this closure; drop it from the process env so child processes and dumps lack it.
-delete process.env.HL_REWARDS_KEYSTORE_PASSWORD;
+scrubSecretFromEnv('HL_REWARDS_KEYSTORE_PASSWORD');
 
 /** Test hook: sets the password the next loadRewardsSigner() uses (the owner's start script sets the env). */
 export function setRewardsPassword(p: string | null): void {
