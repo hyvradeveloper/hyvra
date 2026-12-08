@@ -7,6 +7,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `rewards.getMix` (BACKLOG 71.8): the saved reward mix, whether one is saved and the tier's slot count; the site's
+  picker opens on it. `auth.session` (BACKLOG 71.9): public, `{ signedIn: false, me: null }` with a 200 when signed
+  out, so a signed-out page load no longer logs a 401 console error; the site reads it first.
 - Launch-day $HYVR address bot (todo 24, `app/scripts/token-ca/`): a team-group admin sends `/token 0x...`; an
   unprivileged listener checks it read-only on chain (chain 99901, code, symbol HYVR, decimals 6 to 18 and a supply
   above 0 read at /token time, not one of Hyvra's own addresses) and spools it; a root path unit re-checks everything
@@ -16,6 +19,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Reload (BACKLOG 71.2): `reload.status` and `reload.refund` accept the `orderRef` from `reload.build` (and still the
+  decimal order id), matched against the caller's own indexed orders; the site's poll now reaches Done or Refunded.
+- Sponsorship (BACKLOG 71.3): `hyper.link` and `hyper.unlink` return `sponsored`, `notice` and `challenge`; the
+  number claim and the HyperCore link of a fresh 0-HYPE account are proven sponsored through the paymaster estimate.
+- Statements (BACKLOG 71.4): card rows keep the feed's sign: a reload credit is a positive "Reload" row, a merchant
+  refund a positive "Card refund", a purchase negative (site rows and CSV alike).
+- CORS (BACKLOG 71.1): `idempotency-key` is an allowed header; the site no longer sends it (the API never read it).
+- Worker (BACKLOG 71.5): indexer audit details are JSON-safe at any depth (PolicyInstalled's config tuple threw a
+  BigInt serialisation error).
+- Rewards (BACKLOG 71.6): no change; the mix slots (2,4,4,4) match the spec, now pinned by a test.
 - Rewards (deep review SR-L6): a merchant refund that its window cannot absorb (the purchase was paid cashback in
   an earlier run) carries forward and is netted against the card's next windows' spend, instead of being floored
   away.
