@@ -26,7 +26,7 @@ import {MockKyberRouter} from "../test/mocks/MockKyberRouter.sol";
 ///         The Kernel ECDSA signer module is not deployed: it exists on 99901 and 99801 (chain-facts F12).
 contract DeployPhase1 is DeployConfig {
     /// @notice Reads contracts/config/<chainid>.json and the env roles; writes app/deployments/<chainid>[-fork].json.
-    function run() external {
+    function run() public virtual {
         DeployGuard.check(vm);
         Config memory c = loadConfig();
         c.roles = phase1Roles();

@@ -18,7 +18,7 @@
     "maxBridgePerDay": 500000000
   },
   "distributor": {
-    "vetoWindow": 3600,
+    "vetoWindow": 600,
     "claimWindow": 15552000,
     "caps": {
       "usdc": "2000000000",
@@ -28,7 +28,7 @@
     "_note": "Same caps as 99901 (mock assets)"
   },
   "registry": {
-    "changeDelay": 21600
+    "changeDelay": 3600
   },
   "staking": {
     "unstakeDelay": 3600,
@@ -41,5 +41,6 @@
   "burner": {
     "maxPerCall": 50000000
   },
-  "deployMocks": true
+  "deployMocks": true,
+  "_testnetParams": "Todo 22: vetoWindow 600 s (10 min claim wait on testnet; contract minimum 60 s), registry changeDelay 3600 s (contract minimum MIN_CHANGE_DELAY = 1 h, so not 10 min), escrow timeout 900 s unchanged, claimWindow >= 1 day by contract rule"
 }
