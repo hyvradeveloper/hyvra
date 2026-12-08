@@ -73,3 +73,16 @@ transfer, value, trailing bytes, random bytes; days only move forward). 200 runs
 | A-1 | Auto-reload: the only UserOp that passes is `execute(single, default)` -> `escrow.open` with value 0 for the caller's own configured card and `amount <= min(maxPerReload, target)`; every other shape returns 1 | `invariant/AutoReloadPolicyInvariant.t.sol : invariant_OnlyOpenOnOwnCardPasses`, `unit/AutoReloadPolicy.t.sol : testFuzz_RejectsAnyOtherCall` |
 | A-2 | Auto-reload: per account and UTC day, the sum of amounts that passed validation never exceeds that account's `dailyCap` | `invariant/AutoReloadPolicyInvariant.t.sol : invariant_DailySpendWithinCap`, `unit/AutoReloadPolicy.t.sol : testFuzz_SpendNeverExceedsDailyCap` |
 | A-3 | Auto-reload: validation reads no TIMESTAMP/NUMBER and touches only storage keyed by the sender (ERC-7562); its result does not depend on time | `unit/AutoReloadPolicy.t.sol : test_NoTimeOpcodesInValidation`, `unit/AutoReloadPolicy.t.sol : test_ValidationStorageAssociatedWithSender`, `unit/AutoReloadPolicy.t.sol : testFuzz_ValidationIgnoresTime` |
+
+### Staking
+
+`src/HYVRStaking.sol`. Handler: `HYVRStakingHandler` (5 accounts; stake, beginUnstake, completeUnstake, exitAll, warp
+up to 2 h, HYVR and USDC donations, perks release; the staked token taxes 1% of every transfer). 200 runs x depth
+500 = 100,000 calls.
+
+| #   | Invariant | Checked by (file : function) |
+| --- | --------- | ---------------------------- |
+| S1  | `hyvr.balanceOf(staking) >= totalActive + totalPending` (donations only add to the excess) | `invariant/HYVRStakingInvariant.t.sol : invariant_TokenBalanceCoversStakes` |
+| S2  | `totalActive` and `totalPending` equal the sums of every account's active and pending stake | `invariant/HYVRStakingInvariant.t.sol : invariant_TotalsMatchAccounts` |
+| S3  | For every account, `tierOf` is 0 below t1, 1 in [t1, t2), 2 in [t2, t3), 3 at or above t3, from active stake only | `invariant/HYVRStakingInvariant.t.sol : invariant_TierMatchesThresholds` |
+| S4  | Every account with pending stake past `unlockAt` can `completeUnstake`, and the contract pays out exactly its pending amount (ghost failures == 0) | `invariant/HYVRStakingInvariant.t.sol : invariant_UserCanAlwaysExit` |

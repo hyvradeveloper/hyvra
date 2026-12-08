@@ -1,4 +1,12 @@
 {
+ "src/HyvrBurner.sol": [
+  {
+   "access": [
+    "keeper"
+   ],
+   "function": "burn"
+  }
+ ],
  "src/PerksBucket.sol": [
   {
    "access": [
