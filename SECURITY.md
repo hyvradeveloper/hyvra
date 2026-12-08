@@ -179,6 +179,14 @@ README list each wiring and its transaction.
 - **One set-once wiring batch.** The script never wires. `script/owner/make-wiring-batch.sh` writes one Safe batch
   (`setStakingTarget`, `setBurnTarget`; the second left out with `--no-burn`). Signing it is the commit point: a wrong
   token CA is fixed by redeploying phase 2 before the batch.
+- **GUARDIAN and ADMIN must be Safes** (audit ind2-L2). `DeployPhase1` (`script/lib/SafeRoleCheck.sol`) refuses
+  either role unless it has code, `getThreshold() >= 2`, distinct owners, and neither the role nor any owner is the
+  deployer or a hot role (FILLER, RUNNER, SWAP_EXECUTOR, RESERVE_BRIDGE, SETTLEMENT) (`test_L2_RefusesWeakSafes`,
+  `testFork_L2_RealSafes` on real Safe v1.4.1 proxies). `ALLOW_EOA_ROLES=1` skips it for anvil accounts and the
+  testnet (no Safe on 99801) and is refused on 99901 and 999 unless the RPC is a local anvil fork; `deploy.sh` refuses
+  it on mainnet before any network call. `app/scripts/verify-deploy.ts` runs the same checks on the deployed roles and
+  prints `FAIL` (exit 1); `--allow-eoa-roles` is refused on a mainnet chain id; `--deployer 0x...` adds the deployer
+  to the owner check.
 - **No timelock** (next section): caps and roles are constructor arguments; a change is a new deployment.
 - **Arming guard.** `script/lib/DeployGuard.sol` runs inside both scripts: chain 31337 is free, and FORK=1 is free only when
   the RPC is a local anvil (it answers `anvil_nodeInfo`); FORK=1 against any other RPC is refused even when armed

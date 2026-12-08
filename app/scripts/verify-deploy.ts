@@ -2,9 +2,12 @@
  * Post-deploy check: does the chain hold what this commit builds, configured the way the deployment record says?
  * Compares runtime bytecode against `contracts/out` with immutables masked, reads every immutable getter against the
  * record's args, every role (filler, runner, guardian, publisher, keeper, admin), the PerksBucket set-once targets
- * against `wiring`, and the chain id. Read-only: it never signs anything. Exits non-zero on any mismatch.
+ * against `wiring`, and the chain id. GUARDIAN and ADMIN must be Safes: code, `getThreshold() >= 2`, distinct owners,
+ * neither the role nor an owner a hot role or the deployer (audit ind2-L2); a failure prints FAIL. Read-only: it never
+ * signs anything. Exits non-zero on any mismatch or FAIL.
  *
  *   (cd ../contracts && forge build) && bun run scripts/verify-deploy.ts --rpc <url> [--manifest deployments/<id>.json]
+ *       [--deployer 0x...] [--allow-eoa-roles]   (the last one: anvil and the testnet only, refused on mainnet ids)
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -172,6 +175,67 @@ export function checksFor(r: DeploymentRecord): Check[] {
   return c;
 }
 
+/** Chain ids where GUARDIAN and ADMIN must be Safes whatever the flags say (Elysium, HyperEVM). */
+export const MAINNET_CHAIN_IDS = [99901, 999];
+export type VerifyOptions = { allowEoaRoles?: boolean; deployer?: string };
+export const SAFE_ROLES = ['guardian', 'admin'] as const;
+/** Hot keys that must never be a Safe owner (they sign from servers). */
+export const HOT_ROLES = ['filler', 'runner', 'swapExecutor', 'reserveBridge', 'settlement'] as const;
+
+const lower = (v: unknown) => String(v).toLowerCase();
+
+/** GUARDIAN and ADMIN are Safes with threshold >= 2 and distinct owners, none of them a hot role or the deployer. */
+export async function safeProblems(
+  record: DeploymentRecord,
+  chain: Chain,
+  opts: VerifyOptions = {},
+): Promise<string[]> {
+  if (opts.allowEoaRoles) {
+    return MAINNET_CHAIN_IDS.includes(record.chainId)
+      ? [`--allow-eoa-roles is refused on mainnet chain ${record.chainId}`]
+      : [];
+  }
+  const g = record.phase1.args;
+  const hot = new Set(HOT_ROLES.map((k) => lower(g[k])));
+  const deployer = opts.deployer ? lower(opts.deployer) : null;
+  const out: string[] = [];
+  for (const role of SAFE_ROLES) {
+    const name = role.toUpperCase();
+    const safe = g[role];
+    if (typeof safe !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(safe)) {
+      out.push(`${name}: not in the record`);
+      continue;
+    }
+    if (lower(safe) === ZERO) out.push(`${name} ${safe} is the zero address`);
+    else if (deployer && lower(safe) === deployer) out.push(`${name} ${safe} is the deployer`);
+    else if (hot.has(lower(safe))) out.push(`${name} ${safe} is a hot role`);
+    else {
+      const code = await chain.code(safe);
+      if (!code || code === '0x') {
+        out.push(`${name} ${safe} has no code (an EOA, not a Safe)`);
+        continue;
+      }
+      let threshold: bigint;
+      let owners: string[];
+      try {
+        threshold = BigInt(String(await chain.read(safe, 'function getThreshold() view returns (uint256)')));
+        owners = ((await chain.read(safe, 'function getOwners() view returns (address[])')) as unknown[]).map(
+          lower,
+        );
+      } catch {
+        out.push(`${name} ${safe} is not a Safe (getThreshold/getOwners failed)`);
+        continue;
+      }
+      if (threshold < 2n) out.push(`${name} ${safe} threshold is ${threshold}, below 2`);
+      if (BigInt(owners.length) < threshold) out.push(`${name} ${safe} has fewer owners than its threshold`);
+      if (new Set(owners).size !== owners.length) out.push(`${name} ${safe} has a repeated owner`);
+      if (deployer && owners.includes(deployer)) out.push(`${name} ${safe} has the deployer as an owner`);
+      for (const o of owners) if (hot.has(o)) out.push(`${name} ${safe} has a hot role ${o} as an owner`);
+    }
+  }
+  return out;
+}
+
 const flatten = (v: unknown): string =>
   Array.isArray(v)
     ? v.map(flatten).join(',')
@@ -197,6 +261,7 @@ export async function verifyDeployment(
   record: DeploymentRecord,
   artifacts: Record<string, Artifact>,
   chain: Chain,
+  opts: VerifyOptions = {},
 ): Promise<string[]> {
   const problems: string[] = [];
   const live = await chain.chainId();
@@ -234,6 +299,7 @@ export async function verifyDeployment(
       problems.push(`${label}: could not read (${err instanceof Error ? err.message.split('\n')[0] : err})`);
     }
   }
+  for (const p of await safeProblems(record, chain, opts)) problems.push(`FAIL ${p}`);
   return problems;
 }
 
@@ -274,13 +340,18 @@ async function main(): Promise<void> {
   const manifestPath = opt('manifest') ?? join(appRoot, 'deployments', `${await chain.chainId()}.json`);
   const record = JSON.parse(readFileSync(manifestPath, 'utf8')) as DeploymentRecord;
   const artifacts = loadArtifacts(join(appRoot, '..', 'contracts', 'out'), record);
-  const problems = await verifyDeployment(record, artifacts, chain);
-  for (const p of problems) console.error(`MISMATCH ${p}`);
+  const deployer = opt('deployer');
+  const opts: VerifyOptions = { allowEoaRoles: argv.includes('--allow-eoa-roles'), deployer };
+  const problems = await verifyDeployment(record, artifacts, chain, opts);
+  for (const p of problems) console.error(p.startsWith('FAIL ') ? p : `MISMATCH ${p}`);
   if (problems.length > 0) process.exit(1);
   const n = contractsIn(record).length;
   console.log(
     `OK: ${manifestPath} matches this build on chain ${record.chainId} (${n} contracts, every role and immutable)`,
   );
+  if (opts.allowEoaRoles)
+    console.log('NOTE: --allow-eoa-roles: GUARDIAN and ADMIN Safe check skipped (not mainnet)');
+  else if (!deployer) console.log('NOTE: pass --deployer 0x... to also check it is not a Safe owner');
   if (!record.phase2) console.log('NOTE: phase 2 not deployed yet; HYVRStaking and HyvrBurner not checked');
 }
 

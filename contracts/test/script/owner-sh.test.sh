@@ -46,6 +46,9 @@ expect_refused() { # <label> <env assignments or -> <args...>
 expect_refused "mainnet without ALLOW_BROADCAST" /bin/bash script/owner/deploy.sh --phase 1 --chain 99901 --account x
 expect_refused "mainnet without ALLOW_MAINNET" ALLOW_BROADCAST=1 /bin/bash script/owner/deploy.sh --phase 1 --chain 99901 --account x
 expect_refused "mainnet without the ARMED file" ALLOW_BROADCAST=1 ALLOW_MAINNET=1 HOME=/nonexistent /bin/bash script/owner/deploy.sh --phase 1 --chain 99901 --account x
+armed_home="$(mktemp -d)"; mkdir -p "$armed_home/.hyvra"; touch "$armed_home/.hyvra/ARMED"
+expect_refused "mainnet with ALLOW_EOA_ROLES" ALLOW_BROADCAST=1 ALLOW_MAINNET=1 ALLOW_EOA_ROLES=1 HOME="$armed_home" /bin/bash script/owner/deploy.sh --phase 1 --chain 99901 --account x
+rm -rf "$armed_home"
 expect_refused "testnet without ALLOW_BROADCAST" /bin/bash script/owner/deploy.sh --phase 1 --chain 99801 --account x
 expect_refused "FORK=1 with a remote RPC" FORK=1 /bin/bash script/owner/deploy.sh --phase 1 --chain 99901 --rpc https://rpc.elysium.kinetiq.xyz --anvil-key-for-tests
 expect_refused "anvil key with a remote RPC" ALLOW_BROADCAST=1 /bin/bash script/owner/deploy.sh --phase 1 --chain 99801 --rpc https://testnet-rpc.elysium.kinetiq.xyz --anvil-key-for-tests

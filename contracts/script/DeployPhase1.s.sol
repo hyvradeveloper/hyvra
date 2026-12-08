@@ -4,6 +4,7 @@ pragma solidity 0.8.28;
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {DeployConfig, Config, Deployed, Roles} from "./DeployConfig.sol";
 import {DeployGuard} from "./lib/DeployGuard.sol";
+import {SafeRoleCheck} from "./lib/SafeRoleCheck.sol";
 import {PerksBucket} from "../src/PerksBucket.sol";
 import {RewardDistributor} from "../src/RewardDistributor.sol";
 import {RewardVault} from "../src/RewardVault.sol";
@@ -29,6 +30,7 @@ contract DeployPhase1 is DeployConfig {
         DeployGuard.check(vm);
         Config memory c = loadConfig();
         c.roles = phase1Roles();
+        checkRoleSafes(c.roles);
         checkMocks(c);
         string memory path = recordPath();
         if (vm.exists(path)) require(replaceAllowed(), "record exists");
@@ -50,6 +52,18 @@ contract DeployPhase1 is DeployConfig {
         r.treasury = vm.envAddress("TREASURY");
         r.settlement = vm.envAddress("SETTLEMENT");
         r.admin = vm.envAddress("ADMIN");
+    }
+
+    /// @notice GUARDIAN and ADMIN are Safes with threshold >= 2 and distinct owners, none of them the deployer or a hot
+    ///         role (audit ind2-L2). ALLOW_EOA_ROLES=1 skips it on anvil and the testnet only (SafeRoleCheck).
+    function checkRoleSafes(Roles memory r) internal {
+        address[] memory hot = new address[](5);
+        hot[0] = r.filler;
+        hot[1] = r.runner;
+        hot[2] = r.swapExecutor;
+        hot[3] = r.reserveBridge;
+        hot[4] = r.settlement;
+        SafeRoleCheck.check(vm, r.guardian, r.admin, vm.envOr("DEPLOYER", msg.sender), hot);
     }
 
     /// @notice Pure deployment (no env, no files), used by the rehearsal tests.

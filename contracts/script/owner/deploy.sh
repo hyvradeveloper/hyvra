@@ -14,6 +14,8 @@
 #   - --anvil-key-for-tests (anvil account 0, signed by anvil itself) only with a 127.0.0.1 RPC.
 #   - 99801 needs ALLOW_BROADCAST=1. 99901 needs ALLOW_BROADCAST=1, ALLOW_MAINNET=1, the flag file
 #     $HOME/.hyvra/ARMED and the chain id typed at a prompt. The flag file is deleted when the run ends, success or not.
+#   - GUARDIAN and ADMIN must be Safes (threshold >= 2, distinct owners, no deployer or hot role among them); the
+#     script checks it. ALLOW_EOA_ROLES=1 skips that on anvil, local forks and the testnet only, never on mainnet.
 # Then one line per stage: chain id, roles, code at every config address, record, gas vs balance, deploy, record.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -66,6 +68,7 @@ if [ "$LIVE" = "1" ]; then
   if [ "$CHAIN" = "99901" ]; then
     [ "${ALLOW_MAINNET:-}" = "1" ] || die "set ALLOW_MAINNET=1 to deploy to mainnet"
     [ -f "$HOME/.hyvra/ARMED" ] || die "mainnet is not armed (runbook: touch ~/.hyvra/ARMED)"
+    [ "${ALLOW_EOA_ROLES:-}" != "1" ] || die "ALLOW_EOA_ROLES=1 is for anvil and the testnet; mainnet GUARDIAN and ADMIN must be Safes"
   fi
   [ "$ANVIL_KEY" = "0" ] || die "--anvil-key-for-tests is for local forks only"
   [ -n "$ACCOUNT" ] || die "--account <keystore name> is required"
@@ -169,4 +172,4 @@ if [ "$PHASE" = "1" ]; then
 else
   [ "$(json_get "$RECORD" phase2.addresses.hyvrStaking)" != "" ] || die "record has no phase 2 addresses"
 fi
-stage 7 "record written: $RECORD. Next (read-only): cd ../app && bun run scripts/verify-deploy.ts --rpc $RPC --manifest ${RECORD#"$REPO"/app/}"
+stage 7 "record written: $RECORD. Next (read-only): cd ../app && bun run scripts/verify-deploy.ts --rpc $RPC --manifest ${RECORD#"$REPO"/app/} --deployer $DEPLOYER"
