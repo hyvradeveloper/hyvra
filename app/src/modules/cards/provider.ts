@@ -1,3 +1,4 @@
+import { config } from '../../config';
 import { getRedis } from '../../lib/redis';
 import { identifier, parseProviderJson, record, sha256, signRequest } from './domain';
 import { assertWritesAllowed, cardSettings, providerScope, unavailable } from './settings';
@@ -28,11 +29,31 @@ redis.call('ZADD', KEYS[1], now, ARGV[1])
 redis.call('PEXPIRE', KEYS[1], 61000)
 return 1`;
 
+/** Local fork chain ids (anvil): the only chains on which a plain-http loopback provider is accepted. */
+export const FORK_CHAIN_IDS: readonly number[] = [31337, 31338];
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost']);
+
+/**
+ * Live mode talks to izipay over https only. BACKLOG 55: the one exception is the fork's izipay mock, plain http on
+ * 127.0.0.1 or localhost, and only when NODE_ENV is not production AND the chain is a fork chain id.
+ */
+export function providerBaseAllowed(base: URL, env: { nodeEnv: string; chainId: number }): boolean {
+  if (base.protocol === 'https:') return true;
+  return (
+    base.protocol === 'http:' &&
+    LOOPBACK_HOSTS.has(base.hostname) &&
+    env.nodeEnv !== 'production' &&
+    FORK_CHAIN_IDS.includes(env.chainId)
+  );
+}
+
 function endpoint(path: string): { url: string; signedPath: string } {
   const base = new URL(cardSettings.baseUrl || 'https://izipay.me/api/v1');
   const prefix = base.pathname.replace(/\/+$/, '') || '/api/v1';
-  // live mode talks only to izipay over https
-  if (cardSettings.mode !== 'live' || base.protocol !== 'https:')
+  if (
+    cardSettings.mode !== 'live' ||
+    !providerBaseAllowed(base, { nodeEnv: config.NODE_ENV, chainId: config.CHAIN_ID })
+  )
     throw new ProviderError('not_sent', 'invalid_response');
   return { url: `${base.origin}${prefix}${path}`, signedPath: `${prefix}${path}` };
 }
