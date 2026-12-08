@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# Prepares the Hyvra server for deploy.sh. Run as root ON the server from a copy of app/scripts/server. Idempotent: a
+# second run changes nothing that is already right and never overwrites /etc/hyvra/*.env.
+# Touches only: the users hyvra, hyvra-api, hyvra-worker; /opt/hyvra; /etc/hyvra; the hyvra-* units; /usr/local/sbin/hyvra-backup;
+# the Postgres role and database "hyvra"; the caddy package and /etc/caddy/hyvra-api.caddy (+ one import line on --enable-caddy).
+#
+#   provision.sh                 users, dirs, Bun (pinned, checksum-verified), database, env files, units (NOT enabled), Caddy staged
+#   provision.sh --preflight     print what it would do, change nothing
+#   provision.sh --units-only    (re)install the units and hyvra-backup, daemon-reload; deploy.sh calls this per release
+#   provision.sh --rehearsal-on  write /etc/hyvra/rehearsal.env: the not-deployed-yet state (NODE_ENV=development, owner lines allowed)
+#   provision.sh --rehearsal-off remove it (before the real deploy; arming refuses while it exists)
+#   provision.sh --enable-caddy  after DNS: import the staged site, validate, reload Caddy
+#
+# Postgres and Redis are already on the box (127.0.0.1:5432, 127.0.0.1:6379). The database password is made here with
+# openssl, written only to /etc/hyvra/db.env (root 0600) and never printed.
+set -euo pipefail
+umask 022
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BUN_VERSION=1.4.5   # app/package.json packageManager and the CI pin
+DB_NAME=hyvra; DB_USER=hyvra; REDIS_DB="${HYVRA_REDIS_DB:-0}"
+BASE=/opt/hyvra; ETC=/etc/hyvra; UNITS=/etc/systemd/system
+MODE=full
+case "${1:-}" in
+  "") ;;
+  --preflight) MODE=preflight ;; --units-only) MODE=units ;; --enable-caddy) MODE=caddy ;;
+  --rehearsal-on) MODE=reh_on ;; --rehearsal-off) MODE=reh_off ;;
+  -h | --help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  *) echo "provision: unknown argument $1" >&2; exit 2 ;;
+esac
+[[ "$(id -u)" == 0 ]] || { echo "provision: run as root" >&2; exit 1; }
+say() { printf '[provision] %s\n' "$*"; }
+die() { printf 'provision: %s\n' "$*" >&2; exit 1; }
+
+install_units() {
+  local u changed=0
+  for u in "$HERE"/systemd/*; do
+    if ! cmp -s "$u" "$UNITS/$(basename "$u")"; then install -m 0644 -o root -g root "$u" "$UNITS/$(basename "$u")"; changed=1; fi
+  done
+  cmp -s "$HERE/backup.sh" /usr/local/sbin/hyvra-backup || install -m 0755 -o root -g root "$HERE/backup.sh" /usr/local/sbin/hyvra-backup
+  [[ "$changed" == 0 ]] || systemctl daemon-reload
+  say "units installed ($(cd "$HERE/systemd" && ls | tr '\n' ' ')); enabled only by deploy.sh (api, worker, target)"
+}
+
+case "$MODE" in
+  units) install_units; exit 0 ;;
+  reh_on)
+    [[ -d "$ETC" ]] || die "$ETC is missing: run provision.sh first"
+    cat >"$ETC/rehearsal.env" <<'EOF'
+# REHEARSAL ONLY (provision.sh --rehearsal-on). The not-deployed-yet state: the owner lines of api.env are still empty
+# and there is no mainnet deployment record, so the production config checks are relaxed. deploy.sh allows "#OWNER"
+# lines only while this file exists. Remove it before the real deploy: provision.sh --rehearsal-off
+# (install-runner.sh refuses to arm while it exists).
+NODE_ENV=development
+EOF
+    chmod 0600 "$ETC/rehearsal.env"; say "wrote $ETC/rehearsal.env (rehearsal state ON)"; exit 0 ;;
+  reh_off) rm -f "$ETC/rehearsal.env"; say "rehearsal state OFF ($ETC/rehearsal.env removed); restart: systemctl restart hyvra.target"; exit 0 ;;
+  caddy)
+    [[ -f /etc/caddy/hyvra-api.caddy ]] || die "the site is not staged: run provision.sh first"
+    getent ahosts api.get-hyvra.com >/dev/null || die "api.get-hyvra.com does not resolve yet: add the A record first"
+    grep -qx 'import /etc/caddy/hyvra-api.caddy' /etc/caddy/Caddyfile || printf '\nimport /etc/caddy/hyvra-api.caddy\n' >>/etc/caddy/Caddyfile
+    caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile >/dev/null || die "caddy validate failed: fix /etc/caddy/Caddyfile"
+    systemctl reload caddy; say "Caddy serves api.get-hyvra.com (certificate on the first request)"; exit 0 ;;
+esac
+
+if [[ "$MODE" == preflight ]]; then
+  say "would: users hyvra (exists: $(id -u hyvra 2>/dev/null || echo no)), hyvra-api, hyvra-worker (system, nologin)"
+  say "would: $BASE/{releases,bin,home,backups}; Bun $BUN_VERSION at $BASE/bin/bun (now: $("$BASE/bin/bun" --version 2>/dev/null || echo none))"
+  say "would: Postgres role+db $DB_NAME ($(runuser -u postgres -- psql -Atc "select count(*) from pg_database where datname='$DB_NAME'" 2>/dev/null || echo '?') existing)"
+  say "would: $ETC/db.env $( [[ -f $ETC/db.env ]] && echo kept || echo new), api.env $( [[ -f $ETC/api.env ]] && echo kept || echo new), worker.env $( [[ -f $ETC/worker.env ]] && echo kept || echo new)"
+  say "would: units into $UNITS (not enabled); caddy $(command -v caddy >/dev/null && echo present || echo 'apt install'); site staged at /etc/caddy/hyvra-api.caddy"
+  exit 0
+fi
+
+# ---- users
+id hyvra >/dev/null 2>&1 || useradd --system --create-home --home-dir /var/lib/hyvra-build --shell /usr/sbin/nologin hyvra
+for u in hyvra-api hyvra-worker; do
+  id "$u" >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$u"
+done
+say "users: hyvra (builds, migrations), hyvra-api, hyvra-worker"
+
+# ---- dirs
+install -d -m 0755 -o root -g root "$BASE" "$BASE/releases" "$BASE/bin" "$ETC"
+install -d -m 0700 -o hyvra -g hyvra "$BASE/home"
+install -d -m 0700 -o root -g root "$BASE/backups"
+chown root:root "$BASE"; chmod 0755 "$BASE"
+
+# ---- Bun, pinned and checksum-verified
+if [[ "$("$BASE/bin/bun" --version 2>/dev/null || true)" != "$BUN_VERSION" ]]; then
+  t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT
+  ( cd "$t"
+    curl -fsSLO "https://github.com/oven-sh/bun/releases/download/bun-v$BUN_VERSION/bun-linux-x64.zip"
+    curl -fsSLO "https://github.com/oven-sh/bun/releases/download/bun-v$BUN_VERSION/SHASUMS256.txt"
+    grep ' bun-linux-x64.zip$' SHASUMS256.txt | sha256sum -c - >/dev/null
+    python3 -c 'import zipfile, sys; zipfile.ZipFile(sys.argv[1]).extractall(".")' bun-linux-x64.zip )
+  install -m 0755 -o root -g root "$t/bun-linux-x64/bun" "$BASE/bin/bun"
+  ln -sfn bun "$BASE/bin/bunx"
+fi
+[[ "$("$BASE/bin/bun" --version)" == "$BUN_VERSION" ]] || die "Bun at $BASE/bin/bun is not $BUN_VERSION"
+say "bun $BUN_VERSION at $BASE/bin/bun (sha256 checked against the release's SHASUMS256.txt)"
+
+# ---- database (password made here, never printed)
+if [[ ! -f "$ETC/db.env" ]]; then
+  pw="$(openssl rand -hex 24)"
+  if [[ "$(runuser -u postgres -- psql -Atc "select 1 from pg_roles where rolname='$DB_USER'")" == 1 ]]; then
+    printf "ALTER ROLE %s WITH LOGIN PASSWORD '%s';\n" "$DB_USER" "$pw" | runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 >/dev/null
+  else
+    printf "CREATE ROLE %s WITH LOGIN PASSWORD '%s';\n" "$DB_USER" "$pw" | runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 >/dev/null
+  fi
+  ( umask 077; printf '# made by provision.sh; root 0600\nDATABASE_URL=postgres://%s:%s@127.0.0.1:5432/%s\nREDIS_URL=redis://127.0.0.1:6379/%s\n' \
+      "$DB_USER" "$pw" "$DB_NAME" "$REDIS_DB" >"$ETC/db.env" )
+  unset pw
+fi
+if [[ "$(runuser -u postgres -- psql -Atc "select 1 from pg_database where datname='$DB_NAME'")" != 1 ]]; then
+  runuser -u postgres -- createdb -O "$DB_USER" "$DB_NAME"
+fi
+chown root:root "$ETC/db.env"; chmod 0600 "$ETC/db.env"
+say "database $DB_NAME owned by $DB_USER; $ETC/db.env (root 0600)"
+
+# ---- app env from env.example (never overwritten)
+section() { awk -v want="## file: $1" '/^## file: /{on=($0==want); next} on' "$HERE/env.example"; }
+for f in api.env worker.env; do
+  if [[ ! -f "$ETC/$f" ]]; then ( umask 077; section "$f" >"$ETC/$f" ); say "wrote $ETC/$f from env.example (owner lines: $(grep -c '^#OWNER ' "$ETC/$f"))"; fi
+  chown root:root "$ETC/$f"; chmod 0600 "$ETC/$f"
+done
+
+# ---- units (installed, not enabled: deploy.sh enables api, worker and the target after the first good release)
+install_units
+
+# ---- Caddy: package installed, the API site STAGED (not imported until DNS points here)
+if ! command -v caddy >/dev/null 2>&1; then DEBIAN_FRONTEND=noninteractive apt-get install -y -q caddy >/dev/null; fi
+install -m 0644 -o root -g root "$HERE/Caddyfile" /etc/caddy/hyvra-api.caddy
+install -d -m 0755 -o caddy -g caddy /var/log/caddy
+caddy validate --adapter caddyfile --config /etc/caddy/hyvra-api.caddy >/dev/null 2>&1 || die "the staged Caddyfile does not validate"
+say "caddy $(caddy version | cut -d' ' -f1): site staged at /etc/caddy/hyvra-api.caddy (validated, not imported; provision.sh --enable-caddy after DNS)"
+say "done. Next: fill the #OWNER lines in $ETC/api.env and worker.env (or provision.sh --rehearsal-on for a rehearsal), then deploy"

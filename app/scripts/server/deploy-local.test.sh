@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# Tests for deploy.sh --local against a fake root (HYVRA_TEST_ROOT): stub systemctl, curl, journalctl and bun; a real
+# git repo; never a server, never the network. Also checks the files around it (env.example names, units, Caddy,
+# token-ca settings). Run: bash app/scripts/server/deploy-local.test.sh   (ci-local job guard)
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+APP="$(cd "$HERE/../.." && pwd)"
+DEPLOY="$HERE/deploy.sh"
+T="$(mktemp -d)"; trap '[[ -n "${KEEP_T:-}" ]] && echo "kept $T" || rm -rf "$T"' EXIT
+pass=0; fail=0
+ok() { pass=$((pass + 1)); printf 'ok   %s\n' "$1"; }
+no() { fail=$((fail + 1)); printf 'FAIL %s\n' "$1"; }
+check() { if eval "$2"; then ok "$1"; else no "$1"; fi; }
+
+# ---- stubs
+mkdir -p "$T/bin"
+cat >"$T/bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >>"$FAKE/systemctl.log"
+case "$1" in
+  start) [[ "$2" == hyvra-migrate.service && -e "$FAKE/fail_migrate" ]] && exit 1; exit 0 ;;
+  show) if [[ -e "$FAKE/worker_loop" ]]; then n=$(( $(cat "$FAKE/ctr" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$FAKE/ctr"; echo "$n"; else echo 4242; fi ;;
+  is-active) [[ -e "$FAKE/worker_down" && "$*" == *worker* ]] && { echo failed; exit 3; }; echo active ;;
+  *) exit 0 ;;
+esac
+EOF
+cat >"$T/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$*" == *eth_chainId* ]]; then printf '{"jsonrpc":"2.0","id":1,"result":"%s"}' "$(cat "$FAKE/chain_hex" 2>/dev/null || echo 0x1863d)"; exit 0; fi
+rev="$(cat "$HYVRA_TEST_ROOT/opt/hyvra/current/REVISION" 2>/dev/null)"
+okv=true; [[ -n "$rev" && "$rev" == "$(cat "$FAKE/bad_sha" 2>/dev/null)" ]] && okv=false
+printf '{"ok":%s,"version":"%s","chainId":99901,"db":"ok","redis":"ok","chain":"ok"}\n200' "$okv" "$rev"
+EOF
+printf '#!/usr/bin/env bash\nexit 0\n' >"$T/bin/journalctl"
+chmod +x "$T/bin/"*
+export PATH="$T/bin:$PATH" FAKE="$T"
+
+# ---- a repo with two commits of a small app
+R="$T/repo"; mkdir -p "$R/app/src/bin" "$R/app/scripts/server"
+git -C "$R" init -q; git -C "$R" config user.email t@t; git -C "$R" config user.name t; git -C "$R" config commit.gpgsign false
+printf '{}' >"$R/app/package.json"; printf 'lock' >"$R/app/bun.lock"
+echo 'x' >"$R/app/src/bin/server.ts"; echo 'x' >"$R/app/src/bin/worker.ts"; echo 'x' >"$R/app/src/migrate.ts"
+git -C "$R" add -A; git -C "$R" commit -qm one
+newsha() { echo "$1" >>"$R/app/src/bin/server.ts"; git -C "$R" commit -qam "$1"; git -C "$R" rev-parse HEAD; }
+S1="$(git -C "$R" rev-parse HEAD)"
+
+# ---- the fake root
+P="$T/root"
+mkdir -p "$P/opt/hyvra/releases" "$P/opt/hyvra/bin" "$P/etc/hyvra" "$T/dep"
+cat >"$P/opt/hyvra/bin/bun" <<'EOF'
+#!/usr/bin/env bash
+FAKE="$(cd "$(dirname "$0")/../../../.." && pwd)"   # deploy.sh runs the config check under env -i
+case "$1" in
+  install) [[ -e "$FAKE/bun_fail" ]] && exit 1; mkdir -p node_modules/hono; echo '{}' >node_modules/hono/package.json ;;
+  -e) [[ -e "$FAKE/config_fail" ]] && { echo "Invalid backend configuration: PIMLICO_API_KEY" >&2; exit 1; }; exit 0 ;;
+  --version) echo 1.4.5 ;;
+esac
+EOF
+chmod +x "$P/opt/hyvra/bin/bun"
+sed -n '/^## file: api.env/,/^## file: worker.env/p' "$HERE/env.example" | grep -v '^## file' >"$P/etc/hyvra/api.env"
+sed -n '/^## file: worker.env/,$p' "$HERE/env.example" | grep -v '^## file' >"$P/etc/hyvra/worker.env"
+printf 'DATABASE_URL=postgres://x@127.0.0.1/hyvra\nREDIS_URL=redis://127.0.0.1:6379/0\n' >"$P/etc/hyvra/db.env"
+printf 'NODE_ENV=development\n' >"$P/etc/hyvra/rehearsal.env"
+touch "$T/allow"
+export HYVRA_TEST_ROOT="$P" HYVRA_SETTLE=0 HYVRA_PRE_SLEEP=0 HYVRA_HEALTH_TIMEOUT=0 DEPLOY_RETRY_WAITS=0
+dep() { (umask 077; cp "$T/out" "$T/out.prev" 2>/dev/null; HYVRA_ALLOW_REAL_DEPLOY=1 HYVRA_ALLOW_FILE="$T/allow" HYVRA_DEPLOYMENTS_SRC="$T/dep" bash "$DEPLOY" --local --repo "$R" --ref "$1" >"$T/out" 2>&1); }
+cur() { cat "$P/opt/hyvra/current/REVISION" 2>/dev/null; }
+nrel() { ls -1 "$P/opt/hyvra/releases" | wc -l | tr -d ' '; }
+mode() { if stat -c '%a' "$1" >/dev/null 2>&1; then stat -c '%a' "$1"; else stat -f '%Lp' "$1"; fi; }
+
+# ---- guards
+(bash "$DEPLOY" --local --repo "$R" --ref "$S1" >"$T/out" 2>&1); rc=$?
+check "refused without HYVRA_ALLOW_REAL_DEPLOY (exit 1, nothing staged)" '[[ $rc == 1 && $(nrel) == 0 ]] && grep -q "real-deploy guard" "$T/out"'
+(HYVRA_ALLOW_REAL_DEPLOY=1 HYVRA_ALLOW_FILE="$T/nope" bash "$DEPLOY" --local --repo "$R" --ref "$S1" >"$T/out" 2>&1); rc=$?
+check "refused without the arming file" '[[ $rc == 1 && $(nrel) == 0 ]] && grep -q "arming file" "$T/out"'
+(bash "$DEPLOY" --ref "$S1" >"$T/out" 2>&1); rc=$?
+check "only --local is supported (usage exit 2)" '[[ $rc == 2 ]]'
+dep "main" ; rc=$?
+check "a branch name is refused (40-hex sha only)" '[[ $rc == 1 && $(nrel) == 0 ]]'
+(bash "$DEPLOY" --local --check >"$T/out" 2>&1); rc=$?
+check "--check with nothing deployed is unhealthy" '[[ $rc == 1 ]] && grep -q "nothing deployed" "$T/out"'
+
+# ---- first deploy: rehearsal state (owner lines left, no deployment record)
+: >"$T/systemctl.log"
+dep "$S1"; rc=$?
+R1="$(readlink "$P/opt/hyvra/current" | xargs basename 2>/dev/null)"
+check "rehearsal deploy of S1 succeeds" '[[ $rc == 0 && "$(cur)" == "$S1" ]]'
+check "rehearsal is named in the log (owner lines listed)" 'grep -q "REHEARSAL: .*owner lines still to fill: .*PIMLICO_API_KEY" "$T/out" && grep -q "not-deployed-yet" "$T/out"'
+check "release dir is 0755 under the caller umask 077" '[[ "$(mode "$P/opt/hyvra/releases/$R1")" == 755 ]]'
+check "files are world-readable (0644) and dirs 0755" '[[ "$(mode "$P/opt/hyvra/releases/$R1/app/src/bin/server.ts")" == 644 && "$(mode "$P/opt/hyvra/releases/$R1/app/src/bin")" == 755 && "$(mode "$P/opt/hyvra/releases/$R1/release.env")" == 644 ]]'
+check "release.env carries APP_VERSION=<sha>" 'grep -qx "APP_VERSION=$S1" "$P/opt/hyvra/releases/$R1/release.env"'
+check "release marked .healthy" '[[ -e "$P/opt/hyvra/releases/$R1/.healthy" ]]'
+check "migrate runs before any restart; api restarts before worker; units enabled" \
+  'awk "/start hyvra-migrate/{m=NR} /restart hyvra-api/{a=NR} /restart hyvra-worker/{w=NR} /enable/{e=NR} END{exit !(m && a>m && w>a && e)}" "$T/systemctl.log"'
+(bash "$DEPLOY" --local --check >"$T/out" 2>&1); rc=$?
+check "--check healthy (version matches REVISION)" '[[ $rc == 0 ]] && grep -q "all healthy" "$T/out"'
+echo "$S1" >"$T/bad_sha"; (bash "$DEPLOY" --local --check >"$T/out" 2>&1); rc=$?; rm -f "$T/bad_sha"
+check "--check unhealthy when /health says ok=false" '[[ $rc == 1 ]] && grep -q "down" "$T/out"'
+
+# ---- production state: owner lines and the deployment record are required
+mv "$P/etc/hyvra/rehearsal.env" "$T/rehearsal.env.off"
+S2="$(newsha two)"; sleep 1
+dep "$S2"; rc=$?
+check "owner lines left without rehearsal.env: exit 75, nothing switched" '[[ $rc == 75 && "$(cur)" == "$S1" && $(nrel) == 1 ]] && grep -q "fill these owner lines" "$T/out"'
+sed -i.bak 's/^#OWNER \([A-Z0-9_]*\)=$/\1=filled/' "$P/etc/hyvra/api.env" "$P/etc/hyvra/worker.env"
+dep "$S2"; rc=$?
+check "no deployment record in production: exit 75" '[[ $rc == 75 && "$(cur)" == "$S1" && $(nrel) == 1 ]] && grep -q "no deployment record 99901.json" "$T/out"'
+printf '{"chainId": 99801, "contracts": {}}' >"$T/dep/99901.json"
+dep "$S2"; rc=$?
+check "a deployment record for another chain: exit 75" '[[ $rc == 75 && "$(cur)" == "$S1" ]]'
+printf '{"chainId": 99901, "deployBlock": 1, "contracts": {}}' >"$T/dep/99901.json"
+echo 0x1 >"$T/chain_hex"; dep "$S2"; rc=$?; rm -f "$T/chain_hex"
+check "the RPC answers another chain id: exit 75" '[[ $rc == 75 && "$(cur)" == "$S1" ]] && grep -q "not CHAIN_ID 99901" "$T/out"'
+touch "$T/bun_fail"; dep "$S2"; rc=$?; rm -f "$T/bun_fail"
+check "bun install fails: exit 75, staged release removed" '[[ $rc == 75 && "$(cur)" == "$S1" && $(nrel) == 1 ]]'
+touch "$T/config_fail"; dep "$S2"; rc=$?; rm -f "$T/config_fail"
+check "environment does not load through config.ts: exit 75" '[[ $rc == 75 && "$(cur)" == "$S1" && $(nrel) == 1 ]] && grep -q "environment does not load" "$T/out"'
+dep "$S2"; rc=$?
+R2="$(readlink "$P/opt/hyvra/current" | xargs basename)"
+check "production deploy of S2 with the record succeeds" '[[ $rc == 0 && "$(cur)" == "$S2" ]] && ! grep -q REHEARSAL "$T/out"'
+check "the deployment record ships in the release" 'cmp -s "$T/dep/99901.json" "$P/opt/hyvra/releases/$R2/app/deployments/99901.json"'
+check "node_modules reused when bun.lock is unchanged" 'grep -q "reused node_modules" "$T/out"'
+
+# ---- failures after the switch go back to the previous release
+S3="$(newsha three)"; sleep 1
+touch "$T/fail_migrate"; : >"$T/systemctl.log"; dep "$S3"; rc=$?; rm -f "$T/fail_migrate"
+check "migration fails: exit 1, current back on S2, nothing restarted" '[[ $rc == 1 && "$(cur)" == "$S2" ]] && ! grep -q restart "$T/systemctl.log"'
+sleep 1; echo "$S3" >"$T/bad_sha"; dep "$S3"; rc=$?; rm -f "$T/bad_sha"
+check "API unhealthy by content: exit 1, back on S2 and healthy" '[[ $rc == 1 && "$(cur)" == "$S2" ]] && grep -q "went back to .* (healthy)" "$T/out"'
+sleep 1; touch "$T/worker_loop"; dep "$S3"; rc=$?; rm -f "$T/worker_loop"
+check "worker restarting in a loop: exit 1, back on S2" '[[ $rc == 1 && "$(cur)" == "$S2" ]] && grep -q "FAIL  worker" "$T/out"'
+check "a release that failed is not marked healthy" '! ls "$P"/opt/hyvra/releases/*-"${S3:0:12}"/.healthy >/dev/null 2>&1'
+
+# ---- pruning: 5 healthy releases kept, failed ones dropped
+for i in 4 5 6 7 8 9; do s="$(newsha "n$i")"; sleep 1; dep "$s" || no "deploy n$i"; done
+check "after 8 good deploys 5 releases are kept, all healthy" '[[ $(nrel) == 5 && $(ls "$P"/opt/hyvra/releases/*/.healthy | wc -l | tr -d " ") == 5 ]]'
+check "the newest release is current" '[[ "$(cur)" == "$(git -C "$R" rev-parse HEAD)" ]]'
+
+# ---- the files around deploy.sh
+check "deploy.sh has the runner's --local mode and a MemoryMax-capped build (install-runner.sh checks)" 'grep -q -- "--local" "$DEPLOY" && grep -q MemoryMax "$DEPLOY"'
+names="$(grep -hoE '^(#OWNER )?[A-Z][A-Z0-9_]+=' "$HERE/env.example" | sed 's/^#OWNER //; s/=$//' | sort -u)"
+missing=""; for n in $names; do grep -qE "^    $n:" "$APP/src/config.ts" || missing+="$n "; done
+check "every env.example name is read in src/config.ts${missing:+ (unknown: $missing)}" '[[ -z "$missing" ]]'
+check "units run the app's real entry points with the pinned Bun" 'grep -q "ExecStart=/opt/hyvra/bin/bun src/bin/server.ts" "$HERE/systemd/hyvra-api.service" && grep -q "ExecStart=/opt/hyvra/bin/bun src/bin/worker.ts" "$HERE/systemd/hyvra-worker.service" && grep -q "ExecStart=/opt/hyvra/bin/bun src/migrate.ts" "$HERE/systemd/hyvra-migrate.service" && [[ -f "$APP/src/bin/server.ts" && -f "$APP/src/bin/worker.ts" && -f "$APP/src/migrate.ts" ]]'
+check "services are memory-capped and part of hyvra.target (rollback restarts it)" 'grep -q MemoryMax "$HERE/systemd/hyvra-api.service" && grep -q MemoryMax "$HERE/systemd/hyvra-worker.service" && grep -q PartOf=hyvra.target "$HERE/systemd/hyvra-api.service" && grep -q PartOf=hyvra.target "$HERE/systemd/hyvra-worker.service"'
+check "release.env is the last env file (APP_VERSION wins)" '[[ "$(grep EnvironmentFile "$HERE/systemd/hyvra-api.service" | tail -1)" == "EnvironmentFile=/opt/hyvra/current/release.env" ]]'
+tc="$APP/scripts/token-ca/settings.example.json"
+check "token-ca apiEnv matches (api.env, hyvra-api.service, 127.0.0.1:8080/health)" 'python3 -c "import json,sys; a=json.load(open(sys.argv[1]))[\"apiEnv\"]; sys.exit(0 if (a[\"file\"],a[\"unit\"],a[\"healthUrl\"])==(\"/etc/hyvra/api.env\",\"hyvra-api.service\",\"http://127.0.0.1:8080/health\") else 1)" "$tc" && grep -q "^PORT=8080$" "$HERE/env.example" && grep -q "EnvironmentFile=/etc/hyvra/api.env" "$HERE/systemd/hyvra-api.service"'
+check "the token address is never set in env.example (the token bot writes it)" '! grep -q "^HYVR_TOKEN_ADDRESS=" "$HERE/env.example"'
+check "Caddy proxies api.get-hyvra.com to the API port" 'grep -q "^api.get-hyvra.com {" "$HERE/Caddyfile" && grep -q "reverse_proxy 127.0.0.1:8080" "$HERE/Caddyfile"'
+check "no secret value in env.example (owner lines are empty)" '! grep -E "^(#OWNER )?[A-Z0-9_]*(KEY|SECRET|TOKEN|PASSWORD)=." "$HERE/env.example"'
+awk_api="$(awk -v want="## file: api.env" '/^## file: /{on=($0==want); next} on' "$HERE/env.example")"
+check "provision.sh section split gives api.env without the worker section" '[[ -n "$awk_api" ]] && ! grep -q WORKER_JOBS <<<"$awk_api" && grep -q "^NODE_ENV=production" <<<"$awk_api"'
+for f in deploy.sh provision.sh backup.sh; do bash -n "$HERE/$f" || no "bash -n $f"; done
+
+echo "deploy-local: $pass passed, $fail failed"
+[[ "$fail" == 0 ]]

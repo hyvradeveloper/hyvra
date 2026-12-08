@@ -143,6 +143,7 @@ jobs:
           persist-credentials: false
       - run: .githooks/public-guard.sh
       - run: bash .github/scripts/guard.test.sh
+      - run: bash app/scripts/server/deploy-local.test.sh
 
   semgrep:
     name: semgrep

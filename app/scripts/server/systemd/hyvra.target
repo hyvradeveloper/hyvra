@@ -1,0 +1,6 @@
+[Unit]
+Description=Hyvra app (API and worker); hyvra-release-rollback restarts this target
+Wants=hyvra-api.service hyvra-worker.service
+
+[Install]
+WantedBy=multi-user.target

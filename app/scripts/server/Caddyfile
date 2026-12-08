@@ -1,0 +1,30 @@
+# Hyvra API site for Caddy. provision.sh installs it as /etc/caddy/hyvra-api.caddy (STAGED: not imported, so Caddy does
+# not ask for a certificate before DNS points here). After the A record api.get-hyvra.com -> this server exists:
+#   bash /opt/hyvra/current/app/scripts/server/provision.sh --enable-caddy
+# which adds "import /etc/caddy/hyvra-api.caddy" to /etc/caddy/Caddyfile, validates and reloads Caddy.
+api.get-hyvra.com {
+	encode zstd gzip
+	# the API sees the client address in X-Forwarded-For (TRUST_PROXY=true in /etc/hyvra/api.env)
+	reverse_proxy 127.0.0.1:8080 {
+		header_up -X-Forwarded-For
+		header_up X-Forwarded-For {remote_host}
+		health_uri /health
+		health_interval 30s
+		health_timeout 5s
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		-Server
+	}
+	request_body {
+		max_size 2MB
+	}
+	log {
+		output file /var/log/caddy/hyvra-api.log {
+			roll_size 20MiB
+			roll_keep 5
+		}
+	}
+}

@@ -1,0 +1,10 @@
+[Unit]
+Description=Hyvra nightly database backup (installed disabled; enable after launch: systemctl enable --now hyvra-backup.timer)
+
+[Timer]
+OnCalendar=*-*-* 03:30:00 UTC
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

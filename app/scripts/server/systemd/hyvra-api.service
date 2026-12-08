@@ -1,0 +1,35 @@
+[Unit]
+Description=Hyvra API (Bun, src/bin/server.ts, 127.0.0.1:8080 behind Caddy)
+After=network-online.target postgresql.service redis-server.service
+Wants=network-online.target
+PartOf=hyvra.target
+
+[Service]
+Type=simple
+User=hyvra-api
+Group=hyvra-api
+WorkingDirectory=/opt/hyvra/current/app
+# order matters: a later file wins. api.env is the file the token bot edits (HYVR_TOKEN_ADDRESS); rehearsal.env exists
+# only in the not-deployed-yet rehearsal state; release.env (APP_VERSION=<sha>) is written by deploy.sh per release.
+EnvironmentFile=/etc/hyvra/db.env
+EnvironmentFile=/etc/hyvra/api.env
+EnvironmentFile=-/etc/hyvra/rehearsal.env
+EnvironmentFile=/opt/hyvra/current/release.env
+Environment=ROLE=api TZ=UTC HOME=/tmp BUN_RUNTIME_TRANSPILER_CACHE_PATH=0
+ExecStart=/opt/hyvra/bin/bun src/bin/server.ts
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+MemoryMax=1G
+TasksMax=200
+
+[Install]
+WantedBy=hyvra.target

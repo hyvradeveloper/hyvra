@@ -1,0 +1,10 @@
+[Unit]
+Description=Hyvra nightly database backup (pg_dump to /opt/hyvra/backups, keeps 14)
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/sbin/hyvra-backup
+Nice=10
+MemoryMax=512M
