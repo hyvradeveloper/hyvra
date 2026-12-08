@@ -29,6 +29,8 @@ const publicSchema = z.object({
   NEXT_PUBLIC_API_ORIGIN: optionalUrl(),
   /** 99901 prod, 99801 testnet, 31337 fork. */
   NEXT_PUBLIC_CHAIN_ID: z.preprocess((v) => (v === "" || v === undefined ? 99901 : Number(v)), z.number().int().positive()),
+  /** "1" keeps every page out of search (pre-launch); unset it at launch. */
+  NEXT_PUBLIC_NOINDEX: z.preprocess((v) => v === "1" || v === "true", z.boolean()),
 });
 
 /** An optional string, empty treated as unset (same reason as `optionalUrl`). */
@@ -60,6 +62,7 @@ export const publicEnv = publicSchema.parse({
   NEXT_PUBLIC_SITE_URL: process.env.NEXT_PUBLIC_SITE_URL,
   NEXT_PUBLIC_API_ORIGIN: process.env.NEXT_PUBLIC_API_ORIGIN,
   NEXT_PUBLIC_CHAIN_ID: process.env.NEXT_PUBLIC_CHAIN_ID,
+  NEXT_PUBLIC_NOINDEX: process.env.NEXT_PUBLIC_NOINDEX,
 });
 
 let cachedServerEnv: z.infer<typeof serverSchema> | undefined;

@@ -14,6 +14,7 @@
 
 import { Metadata, Viewport } from "next";
 
+import { publicEnv } from "@/env";
 import { siteConfig } from "@/lib/site";
 
 interface MetadataProps {
@@ -131,8 +132,8 @@ export function generateMetadata({
     },
     // `src/app/manifest.ts` is linked automatically.
     robots: {
-      index: !noIndex,
-      follow: true,
+      index: !noIndex && !publicEnv.NEXT_PUBLIC_NOINDEX,
+      follow: !publicEnv.NEXT_PUBLIC_NOINDEX,
     },
     // Search Console / Bing Webmaster ownership — only the codes that are set.
     ...(verification.google || verification.bing

@@ -1,5 +1,6 @@
 import type { MetadataRoute } from "next";
 
+import { publicEnv } from "@/env";
 import { siteConfig } from "@/lib/site";
 
 /**
@@ -39,6 +40,10 @@ const NEVER_CRAWLED = ["/robot-view"];
 export const dynamic = "force-static";
 
 export default function robots(): MetadataRoute.Robots {
+  // Pre-launch: nothing is crawled until NEXT_PUBLIC_NOINDEX is unset.
+  if (publicEnv.NEXT_PUBLIC_NOINDEX) {
+    return { rules: [{ userAgent: "*", disallow: "/" }] };
+  }
   const aiRules = (Object.keys(AI_CRAWLERS) as (keyof typeof AI_CRAWLERS)[]).map(
     (purpose) =>
       siteConfig.aiCrawlers[purpose]
