@@ -80,7 +80,7 @@ export type KeeperDeps = {
   /** Read client (nonce, gas, receipts). */
   client: Pick<
     PublicClient,
-    'getTransactionCount' | 'estimateGas' | 'getGasPrice' | 'waitForTransactionReceipt'
+    'getTransactionCount' | 'estimateGas' | 'getGasPrice' | 'waitForTransactionReceipt' | 'getTransaction'
   >;
   wallet: (account: Account) => Pick<WalletClient, 'sendRawTransaction'> & {
     signTransaction: (args: never) => Promise<Hex>;
@@ -98,7 +98,24 @@ function defaultWallet(acct: Account) {
   }) as unknown as ReturnType<KeeperDeps['wallet']>;
 }
 
+/** `<nonce>:<tx hash>` (a bare `<nonce>` from an older process is still read; it never triggers a resync). */
+function parseLastSent(raw: string | null): { nonce: number; hash: Hex | null } | null {
+  const m = raw === null ? null : /^(\d+)(?::(0x[0-9a-fA-F]{64}))?$/.exec(raw);
+  if (!m) return null;
+  return { nonce: Number(m[1]), hash: (m[2] as Hex | undefined) ?? null };
+}
+
 export function createKeeper(deps: KeeperDeps) {
+  /** True when the node knows the tx (pending or mined). Read errors count as known: never resync on a flaky read. */
+  async function txKnown(hash: Hex): Promise<boolean> {
+    try {
+      await deps.client.getTransaction({ hash });
+      return true;
+    } catch (err) {
+      return !(err instanceof Error && err.name === 'TransactionNotFoundError');
+    }
+  }
+
   async function sendKeeperTx(input: KeeperTxInput): Promise<KeeperTxResult> {
     const acct = deps.account();
     // The lock covers nonce read -> broadcast only (pending nonce already counts in-flight txs);
@@ -113,12 +130,19 @@ export function createKeeper(deps: KeeperDeps) {
       ]);
       // Rotating backends can return a stale pending nonce: never go below last sent + 1.
       const redis = deps.redis();
-      const lastRaw = await redis.get(KEEPER_LAST_NONCE_KEY);
+      const last = parseLastSent(await redis.get(KEEPER_LAST_NONCE_KEY));
       let nonce = pending;
-      if (lastRaw !== null && /^\d+$/.test(lastRaw)) {
-        const last = Number(lastRaw);
-        if (latest > last) await redis.del(KEEPER_LAST_NONCE_KEY);
-        else nonce = Math.max(pending, last + 1);
+      if (last) {
+        if (latest > last.nonce) await redis.del(KEEPER_LAST_NONCE_KEY);
+        else if (last.nonce + 1 > pending && last.hash && !(await txKnown(last.hash))) {
+          // BACKLOG 57: the remembered tx is gone (a reorg or rollback dropped it, or another process used the key),
+          // so last + 1 would be a future nonce that sits queued. Resync to the chain's pending nonce.
+          logger.warn(
+            { label: input.label, remembered: last.nonce, hash: last.hash, pending },
+            'keeper nonce resync: remembered tx unknown to the node',
+          );
+          await redis.del(KEEPER_LAST_NONCE_KEY);
+        } else nonce = Math.max(pending, last.nonce + 1);
       }
       const gas =
         input.gas ??
@@ -143,7 +167,7 @@ export function createKeeper(deps: KeeperDeps) {
         gasPrice: price,
       } as never);
       const expectedHash = keccak256(serialized);
-      await redis.set(KEEPER_LAST_NONCE_KEY, String(nonce), 'EX', LAST_NONCE_TTL_S);
+      await redis.set(KEEPER_LAST_NONCE_KEY, `${nonce}:${expectedHash}`, 'EX', LAST_NONCE_TTL_S);
       try {
         const sent = await wallet.sendRawTransaction({ serializedTransaction: serialized });
         logger.info({ label: input.label, hash: sent, nonce, gas: gas.toString() }, 'keeper tx broadcast');
