@@ -5,6 +5,7 @@ import { setupTestDb, type TestDb } from '../../../test/db-setup';
 import { accounts, auditLog, indexedLogs, kv, reloadOrders, riskEvents, usdcInflows } from '../../db/schema';
 import { closeRedis, getRedis } from '../../lib/redis';
 import { CURSOR_KEY } from './cursor';
+import { HANDLERS, jsonSafe } from './handlers';
 import { fetchChunk, type IndexerDeps, MIN_CHUNK, POLL_MS, runLoop, runOnce } from './indexer';
 import { mockChain, openedArgs, rawLog, reloadEscrowAbi } from './testkit';
 
@@ -267,5 +268,46 @@ describe('indexer', () => {
     expect(r.reorg).toBe(true);
     expect(await t.db.select().from(usdcInflows)).toHaveLength(0);
     expect(await t.db.select().from(indexedLogs)).toHaveLength(0);
+  });
+});
+
+describe('audit details are JSON-safe at any depth (BACKLOG 71.5)', () => {
+  test('PolicyInstalled with its uint128 config tuple writes the audit row', async () => {
+    const cfg = {
+      cardRef: `0x${'11'.repeat(32)}`,
+      floor: 5_000_000n,
+      target: 20_000_000n,
+      dailyCap: 100_000_000n,
+    };
+    expect(JSON.parse(JSON.stringify(jsonSafe({ a: [1n, { b: 2n }], cfg })))).toEqual({
+      a: ['1', { b: '2' }],
+      cfg: { cardRef: cfg.cardRef, floor: '5000000', target: '20000000', dailyCap: '100000000' },
+    });
+    const handler = HANDLERS['autoreload:PolicyInstalled'];
+    if (!handler) throw new Error('no PolicyInstalled handler');
+    await t.db.transaction(async (tx) => {
+      await handler(
+        {
+          contract: 'autoreload',
+          address: ESCROW,
+          eventName: 'PolicyInstalled',
+          args: { account: ALICE, permissionId: `0x${'22'.repeat(32)}`, config: cfg },
+          blockNumber: 7,
+          blockHash: `0x${'33'.repeat(32)}`,
+          logIndex: 0,
+          transactionHash: `0x${'44'.repeat(32)}`,
+        },
+        tx as never,
+        {
+          blockTime: () => new Date(),
+          reads: new Map(),
+          tokens: { usdc: USDC, khype: USDC },
+          chainId: 31337,
+        },
+      );
+    });
+    const [row] = await t.db.select().from(auditLog);
+    expect(row?.action).toBe('autoreload.PolicyInstalled');
+    expect((row?.details as { config: Record<string, string> }).config.dailyCap).toBe('100000000');
   });
 });

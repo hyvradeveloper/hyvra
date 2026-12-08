@@ -46,15 +46,26 @@ async function accountId(tx: Tx, address: unknown): Promise<string> {
 }
 
 /** audit_log row for an event the app only records (the keeper reads that state on chain). */
+/**
+ * BACKLOG 71.5: bigints become decimal strings at any depth. A top-level-only conversion left the nested
+ * AutoReloadPolicy.PolicyInstalled `config` tuple (uint128 floor, target, dailyCap) as bigints, and the jsonb insert
+ * threw "JSON.stringify cannot serialize BigInt" in the worker on every policy install.
+ */
+export function jsonSafe(v: unknown): unknown {
+  if (typeof v === 'bigint') return v.toString();
+  if (Array.isArray(v)) return v.map(jsonSafe);
+  if (v && typeof v === 'object')
+    return Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [k, jsonSafe(x)]));
+  return v;
+}
+
 async function audit(
   tx: Tx,
   log: IndexedLog,
   subject?: unknown,
   extra: Record<string, unknown> = {},
 ): Promise<Undo[]> {
-  const details = Object.fromEntries(
-    Object.entries(log.args).map(([k, v]) => [k, typeof v === 'bigint' ? v.toString() : v]),
-  );
+  const details = jsonSafe(log.args) as Record<string, unknown>;
   const [row] = await tx
     .insert(auditLog)
     .values({

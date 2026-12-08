@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test';
+import pino from 'pino';
 import { getRedis } from '../../lib/redis';
 import {
   CONSTANT_PRICE_AT,
@@ -47,6 +48,27 @@ describe('sponsor live HYPE price (audit fix L-6)', () => {
 });
 
 describe('runner:price job body (BACKLOG 51.1)', () => {
+  test('BACKLOG 71.5: the job body and its log line run once with no BigInt serialisation error', async () => {
+    // the worker returns the handler's value to BullMQ (JSON) and logs through pino: run both once, as the worker does
+    const lines: string[] = [];
+    const log = pino({ base: { role: 'worker' } }, { write: (l: string) => void lines.push(l) });
+    for (const guard of [
+      async () => ({ ok: true as const, twapUsdPerUnitE18: 58_123_456n, poolsAgreeBps: 4 }),
+      async () => ({ ok: false as const, reason: 'stale' as const }),
+    ]) {
+      priceDeps.guard = guard;
+      const r = await priceJob(new Date(1_800_000_000_000));
+      const stored = JSON.stringify({ returnvalue: r });
+      log.info({ jobName: 'runner:price', result: r }, 'queue job done');
+      expect(
+        JSON.parse(stored).returnvalue === null ||
+          typeof JSON.parse(stored).returnvalue.usdMicros === 'string',
+      ).toBe(true);
+    }
+    expect(lines).toHaveLength(2);
+    for (const l of lines) expect(JSON.parse(l).msg).toBe('queue job done');
+  });
+
   test('the job result is JSON-serialisable and the stored price decodes back', async () => {
     priceDeps.guard = async () => ({ ok: true, twapUsdPerUnitE18: 58_123_456n, poolsAgreeBps: 4 });
     const now = new Date(1_800_000_000_000);
