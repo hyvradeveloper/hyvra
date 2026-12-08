@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { createSiweMessage } from 'viem/siwe';
 import { setupTestDb, type TestDb } from '../../../test/db-setup';
-import { type Call, call, data, freshIp, testApp } from '../../api/testing';
+import { type Call, call, data, freshIp, signIn, testApp } from '../../api/testing';
 import { passkeys, sessions } from '../../db/schema';
 import { closeRedis } from '../../lib/redis';
 import { setAccountsDeps } from '../accounts/service';
@@ -151,5 +151,21 @@ describe('admin SIWE', () => {
     expect((await call(app, 'auth.adminSiwe', await signedMessage(n2, other))).status).toBe(401);
     // an admin session is not a user session
     expect((await call(app, 'auth.me', undefined, { type: 'query', cookie: cookieOf(ok) })).status).toBe(401);
+  });
+});
+
+describe('auth.session (BACKLOG 71.9)', () => {
+  test('signed out is a 200 signedIn false (no 401 for the browser to log); signed in carries me', async () => {
+    const anon = await call(app, 'auth.session', undefined, { type: 'query' });
+    expect(anon.status).toBe(200);
+    expect(data(anon)).toEqual({ signedIn: false, me: null });
+    const bogus = await call(app, 'auth.session', undefined, { type: 'query', cookie: 'hyvra_session=nope' });
+    expect([bogus.status, data(bogus)]).toEqual([200, { signedIn: false, me: null }]);
+    const u = await signIn(t.db);
+    const r = await call(app, 'auth.session', undefined, { type: 'query', cookie: u.cookie });
+    const me = await call(app, 'auth.me', undefined, { type: 'query', cookie: u.cookie });
+    expect(data(r)).toEqual({ signedIn: true, me: data(me) });
+    // auth.me keeps its 401 for other callers
+    expect((await call(app, 'auth.me', undefined, { type: 'query' })).status).toBe(401);
   });
 });

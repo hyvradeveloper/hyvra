@@ -61,6 +61,8 @@ export type StatusPublic = {
 type Q<I, O> = { in: I; out: O };
 export type ApiShapes = {
   "auth.me": Q<undefined, Me>;
+  /** BACKLOG 71.9: public; signed out is { signedIn: false, me: null } with a 200. */
+  "auth.session": Q<undefined, { signedIn: boolean; me: Me | null }>;
   "auth.loginOptions": Q<{ address?: Hex } | undefined, Record<string, unknown> & { challenge: string }>;
   "auth.login": Q<{ assertion: unknown }, { accountId: string; address: Hex }>;
   "auth.logout": Q<undefined, { ok: true }>;

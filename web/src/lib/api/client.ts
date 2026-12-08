@@ -54,7 +54,7 @@ export type ApiClient = {
 };
 
 const KINDS: Record<keyof ApiShapes, Kind> = {
-  "auth.me": "query", "auth.loginOptions": "mutation", "auth.login": "mutation", "auth.logout": "mutation",
+  "auth.me": "query", "auth.session": "query", "auth.loginOptions": "mutation", "auth.login": "mutation", "auth.logout": "mutation",
   "account.registerOptions": "mutation", "account.register": "mutation", "account.prepare": "mutation",
   "account.submit": "mutation", "account.opStatus": "query",
   "account.get": "query", "account.settings": "mutation", "account.claimNumber": "mutation",

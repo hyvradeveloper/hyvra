@@ -45,7 +45,11 @@ export type AccountView = {
 };
 
 export async function loadAccount(): Promise<AccountView> {
-  const me = await api["auth.me"]();
+  // BACKLOG 71.9: auth.session answers a signed-out visitor with 200 { signedIn: false }, so the gate view no longer
+  // costs a 401 that Chromium logs as a console error. A 401 from it still means signed out (ApiError.signedOut).
+  const s = await api["auth.session"]();
+  if (!s.signedIn || !s.me) throw new ApiError("UNAUTHENTICATED", 401, "Sign in first.");
+  const me = s.me;
   const [card, autoreload, balance] = await Promise.all([
     api["card.get"](),
     api["autoreload.get"]().catch((e) => { if (e instanceof ApiError && !e.signedOut) return null; throw e; }),

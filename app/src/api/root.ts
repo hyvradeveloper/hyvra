@@ -80,6 +80,7 @@ export const ROUTE_AUTH: Record<string, 'public' | 'authed' | 'fresh' | 'admin'>
   'auth.login': 'public',
   'auth.logout': 'public',
   'auth.me': 'authed',
+  'auth.session': 'public',
   'auth.siweNonce': 'public',
   'auth.adminSiwe': 'public',
   'account.registerOptions': 'public',

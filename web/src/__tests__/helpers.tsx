@@ -20,6 +20,7 @@ export const fixtureAccount = (over: Partial<AccountView> = {}): AccountView => 
 
 export const baseHandlers = (): Record<string, Handler> => ({
   "auth.me": () => fixtureAccount().me,
+  "auth.session": () => ({ signedIn: true, me: fixtureAccount().me }),
   "card.get": () => fixtureAccount().card,
   "autoreload.get": () => fixtureAccount().autoreload,
   "account.get": () => recordedAccountGet,

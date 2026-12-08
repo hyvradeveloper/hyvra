@@ -34,6 +34,12 @@ export const assertionSchema = z
 
 const authLimited = publicProcedure.use(limit('auth', AUTH_LIMIT.points, AUTH_LIMIT.windowSec, ipLimitKey));
 
+async function meOf(accountId: string, address: string) {
+  const [row] = await authDb.db.select().from(accounts).where(eq(accounts.id, accountId));
+  if (!row) return null;
+  return { accountId: row.id, address, number: row.number, tier: row.tier, frozen: row.frozen };
+}
+
 export const authRouter = t.router({
   /** Mutation: stores a single-use challenge (300 s). */
   loginOptions: authLimited
@@ -66,15 +72,19 @@ export const authRouter = t.router({
   }),
 
   me: authedProcedure.query(async ({ ctx }) => {
-    const [row] = await authDb.db.select().from(accounts).where(eq(accounts.id, ctx.session.accountId));
-    if (!row) throw new AppError('UNAUTHENTICATED', 'Sign in first.');
-    return {
-      accountId: row.id,
-      address: ctx.session.address,
-      number: row.number,
-      tier: row.tier,
-      frozen: row.frozen,
-    };
+    const me = await meOf(ctx.session.accountId, ctx.session.address);
+    if (!me) throw new AppError('UNAUTHENTICATED', 'Sign in first.');
+    return me;
+  }),
+
+  /**
+   * BACKLOG 71.9: the site's first read. A signed-out visitor gets 200 `{ signedIn: false }` instead of auth.me's 401,
+   * which Chromium logs as a console error on every gate view. auth.me keeps its 401 for every other caller.
+   */
+  session: publicProcedure.query(async ({ ctx }) => {
+    const s = ctx.session;
+    const me = s?.kind === 'user' && s.accountId ? await meOf(s.accountId, s.address) : null;
+    return me ? { signedIn: true as const, me } : { signedIn: false as const, me: null };
   }),
 
   /** Admin SIWE step 1: a single-use nonce (300 s). */
