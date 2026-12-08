@@ -2,6 +2,7 @@
  * Canonical ABI generator: reads `contracts/out/<Name>.sol/<Name>.json` (forge build) and writes
  * `src/shared/abi/<Name>.ts` as `export const <name>Abi = [...] as const`. ABIs are never hand-written.
  * Run: `bun run abi:export` (builds the contracts first; SKIP_FORGE_BUILD=1 skips the build).
+ * Check: `bun run abi:check` (CI) fails when an exported ABI differs from `contracts/out` (run `forge build` first).
  */
 import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -49,4 +50,28 @@ export function exportAbis(build = true): void {
   spawnSync('bunx', ['biome', 'check', '--write', ...files], { cwd: appDir });
 }
 
-if (import.meta.main) exportAbis(process.env.SKIP_FORGE_BUILD !== '1');
+const artifactAbi = (name: string): unknown =>
+  (JSON.parse(readFileSync(`${contractsDir}out/${name}.sol/${name}.json`, 'utf8')) as { abi: unknown }).abi;
+
+/** Names of the contracts whose exported ABI (src/shared/abi) differs from the forge artifact. */
+export async function staleAbis(): Promise<string[]> {
+  const stale: string[] = [];
+  for (const name of ABI_CONTRACTS) {
+    const mod = (await import(new URL(`${name}.ts`, abiDir).pathname)) as Record<string, unknown>;
+    if (JSON.stringify(mod[exportName(name)]) !== JSON.stringify(artifactAbi(name))) stale.push(name);
+  }
+  return stale;
+}
+
+if (import.meta.main) {
+  if (process.argv.includes('--check')) {
+    const stale = await staleAbis();
+    if (stale.length > 0) {
+      console.error(
+        `abi:check: stale ABIs ${stale.join(', ')}; run \`bun run abi:export\` and commit the result`,
+      );
+      process.exit(1);
+    }
+    console.log(`abi:check: ${ABI_CONTRACTS.length} ABIs match contracts/out`);
+  } else exportAbis(process.env.SKIP_FORGE_BUILD !== '1');
+}

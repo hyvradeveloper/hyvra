@@ -416,12 +416,38 @@ export const rewardDistributorAbi = [
   },
   {
     type: 'function',
+    name: 'surplusSweepableAt',
+    inputs: [],
+    outputs: [
+      {
+        name: '',
+        type: 'uint64',
+        internalType: 'uint64',
+      },
+    ],
+    stateMutability: 'view',
+  },
+  {
+    type: 'function',
     name: 'sweepExpired',
     inputs: [
       {
         name: 'epoch',
         type: 'uint64',
         internalType: 'uint64',
+      },
+    ],
+    outputs: [],
+    stateMutability: 'nonpayable',
+  },
+  {
+    type: 'function',
+    name: 'sweepSurplus',
+    inputs: [
+      {
+        name: 'asset',
+        type: 'address',
+        internalType: 'address',
       },
     ],
     outputs: [],
@@ -537,6 +563,25 @@ export const rewardDistributorAbi = [
   },
   {
     type: 'event',
+    name: 'SurplusSwept',
+    inputs: [
+      {
+        name: 'asset',
+        type: 'address',
+        indexed: true,
+        internalType: 'address',
+      },
+      {
+        name: 'amount',
+        type: 'uint256',
+        indexed: false,
+        internalType: 'uint256',
+      },
+    ],
+    anonymous: false,
+  },
+  {
+    type: 'event',
     name: 'Swept',
     inputs: [
       {
@@ -613,6 +658,11 @@ export const rewardDistributorAbi = [
   },
   {
     type: 'error',
+    name: 'NoSurplus',
+    inputs: [],
+  },
+  {
+    type: 'error',
     name: 'NotAllowed',
     inputs: [
       {
@@ -630,6 +680,11 @@ export const rewardDistributorAbi = [
   {
     type: 'error',
     name: 'NotGuardian',
+    inputs: [],
+  },
+  {
+    type: 'error',
+    name: 'NotIdle',
     inputs: [],
   },
   {

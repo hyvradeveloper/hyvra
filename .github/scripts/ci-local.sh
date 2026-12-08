@@ -42,7 +42,8 @@ job_contracts() {
 }
 job_app() {
   need bun "curl -fsSL https://bun.sh/install | bash -s bun-v1.4.5" || return 1
-  (cd app && bun install --frozen-lockfile --ignore-scripts && bunx tsc --noEmit && bunx biome check . && bun test)
+  (cd app && bun install --frozen-lockfile --ignore-scripts && bunx tsc --noEmit && bunx biome check . \
+    && (cd ../contracts && forge build) && bun run abi:check && bun test)
 }
 job_web() {
   need bun "curl -fsSL https://bun.sh/install | bash -s bun-v1.4.5" || return 1

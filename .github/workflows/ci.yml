@@ -105,6 +105,9 @@ jobs:
           version: ${{ env.FOUNDRY_VERSION }}
       - run: forge build
         working-directory: contracts
+      # the exported ABIs (src/shared/abi) must match contracts/out; fails on drift
+      - run: bun run abi:check
+        working-directory: app
       - run: bun test
         working-directory: app
 

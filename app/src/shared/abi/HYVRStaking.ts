@@ -43,6 +43,19 @@ export const hyvrStakingAbi = [
   },
   {
     type: 'function',
+    name: 'MAX_UNSTAKE_DELAY',
+    inputs: [],
+    outputs: [
+      {
+        name: '',
+        type: 'uint64',
+        internalType: 'uint64',
+      },
+    ],
+    stateMutability: 'view',
+  },
+  {
+    type: 'function',
     name: 'beginUnstake',
     inputs: [
       {
@@ -324,6 +337,11 @@ export const hyvrStakingAbi = [
       },
     ],
     anonymous: false,
+  },
+  {
+    type: 'error',
+    name: 'BadConfig',
+    inputs: [],
   },
   {
     type: 'error',

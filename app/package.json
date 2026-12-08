@@ -16,6 +16,7 @@
     "contracts:test": "cd ../contracts && forge test",
     "db:generate": "drizzle-kit generate",
     "abi:export": "bun scripts/export-abis.ts",
+    "abi:check": "bun scripts/export-abis.ts --check",
     "test:int": "bun test --path-ignore-patterns='node_modules/**' .int.test",
     "migrate": "bun src/migrate.ts"
   },
