@@ -171,28 +171,54 @@ contract RewardDistributorTest is Test {
     }
 
     function test_PostEpochMustIncrease() public {
-        _postStandard(5);
+        _postStandard(1);
         uint256[] memory zero = new uint256[](3);
         vm.startPrank(publisher);
         vm.expectRevert(IRewardDistributor.EpochNotIncreasing.selector);
-        dist.postEpoch(5, root, zero);
+        dist.postEpoch(1, bytes32(uint256(1)), zero);
         vm.expectRevert(IRewardDistributor.EpochNotIncreasing.selector);
-        dist.postEpoch(4, root, zero);
+        dist.postEpoch(0, bytes32(uint256(1)), zero);
         vm.stopPrank();
         // a vetoed epoch still counts
         vm.prank(guardian);
-        dist.veto(5);
+        dist.veto(1);
         vm.prank(publisher);
         vm.expectRevert(IRewardDistributor.EpochNotIncreasing.selector);
-        dist.postEpoch(5, root, zero);
+        dist.postEpoch(1, bytes32(uint256(1)), zero);
         vm.prank(publisher);
-        dist.postEpoch(6, root, zero);
-        assertEq(dist.lastEpoch(), 6);
-        // epoch 0 is never valid
+        dist.postEpoch(2, bytes32(uint256(1)), zero);
+        assertEq(dist.lastEpoch(), 2);
+        // epoch 0 is never valid; the first epoch is 1
         RewardDistributor fresh = _deploy(publisher, guardian, vault, VETO, CLAIM, _assets(), _caps());
         vm.prank(publisher);
         vm.expectRevert(IRewardDistributor.EpochNotIncreasing.selector);
         fresh.postEpoch(0, root, zero);
+    }
+
+    /// Regression for audit quick-1 L-2 (PoC test_L_MaxEpochBricksDistributor, inverted): a publisher key cannot
+    /// jump ahead (to type(uint64).max or by any gap), so the next epoch stays postable.
+    function test_L2_EpochJumpReverts() public {
+        uint256[] memory zero = new uint256[](3);
+        vm.startPrank(publisher);
+        vm.expectRevert(IRewardDistributor.EpochNotIncreasing.selector);
+        dist.postEpoch(type(uint64).max, bytes32(uint256(1)), zero);
+        vm.expectRevert(IRewardDistributor.EpochNotIncreasing.selector);
+        dist.postEpoch(2, bytes32(uint256(1)), zero);
+        dist.postEpoch(1, bytes32(uint256(1)), zero);
+        vm.expectRevert(IRewardDistributor.EpochNotIncreasing.selector);
+        dist.postEpoch(3, bytes32(uint256(1)), zero);
+        vm.expectRevert(IRewardDistributor.EpochNotIncreasing.selector);
+        dist.postEpoch(type(uint64).max, bytes32(uint256(1)), zero);
+        dist.postEpoch(2, bytes32(uint256(1)), zero);
+        vm.stopPrank();
+        assertEq(dist.lastEpoch(), 2);
+    }
+
+    function testFuzz_OnlyNextEpochAccepted(uint64 epoch) public {
+        uint256[] memory zero = new uint256[](3);
+        vm.prank(publisher);
+        if (epoch != 1) vm.expectRevert(IRewardDistributor.EpochNotIncreasing.selector);
+        dist.postEpoch(epoch, bytes32(uint256(1)), zero);
     }
 
     function test_PostZeroRootReverts() public {
@@ -221,11 +247,11 @@ contract RewardDistributorTest is Test {
             _fund(t);
             vm.prank(publisher);
             vm.expectRevert(abi.encodeWithSelector(IRewardDistributor.OverCap.selector, a[i]));
-            dist.postEpoch(uint64(10 + i), bytes32(uint256(1)), t);
+            dist.postEpoch(uint64(1 + i), bytes32(uint256(1)), t);
             // exactly the cap is fine
             t[i] = caps[i];
             vm.prank(publisher);
-            dist.postEpoch(uint64(10 + i), bytes32(uint256(1)), t);
+            dist.postEpoch(uint64(1 + i), bytes32(uint256(1)), t);
             assertEq(dist.capPerEpoch(a[i]), caps[i]);
         }
     }

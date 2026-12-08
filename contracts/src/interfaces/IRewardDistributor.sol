@@ -27,6 +27,7 @@ interface IRewardDistributor {
 
     error NotPublisher();
     error NotGuardian();
+    /// @notice `postEpoch` got an epoch other than `lastEpoch + 1`.
     error EpochNotIncreasing();
     error ZeroRoot();
     error BadTotalsLength();

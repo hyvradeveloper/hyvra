@@ -88,6 +88,7 @@ contract RewardDistributorHandler is Test {
         } catch {
             delete _leaves[epoch];
             delete _hashes[epoch];
+            --nextEpoch; // epochs are consecutive (L-2): the next post reuses this number
         }
     }
 

@@ -13,7 +13,7 @@ import {IRewardDistributor} from "./interfaces/IRewardDistributor.sol";
 ///         the distributor's own balance net of everything still owed. An immutable guardian may veto an epoch
 ///         inside the veto window and do nothing else. After the window anyone may submit a claim; funds go only to
 ///         the leaf's account. After the claim window the unclaimed remainder moves to the immutable vault.
-/// @dev Ported from an earlier owner-less cumulative claims contract (poster/guardian immutables, strictly increasing epochs, veto during the
+/// @dev Ported from an earlier owner-less cumulative claims contract (poster/guardian immutables, consecutive epochs, veto during the
 ///      delay, insolvency check, OZ verifyCalldata, double-hash leaf). Changes: per-epoch leaves (not cumulative),
 ///      asset in the leaf, per-asset reserved accounting, claim pays `account`, sweep after expiry.
 contract RewardDistributor is IRewardDistributor, ReentrancyGuardTransient {
@@ -99,11 +99,13 @@ contract RewardDistributor is IRewardDistributor, ReentrancyGuardTransient {
         return _claimed[epoch][account][asset];
     }
 
-    /// @notice Post one epoch's root. `totals[i]` is the sum of that epoch's leaves for `assetAt(i)`.
-    /// @custom:privileged can: post a root whose per-asset totals are within the cap and backed by unreserved balance | cannot: edit or replace a posted epoch, exceed a cap, reserve funds the contract does not hold, move funds
+    /// @notice Post one epoch's root. `totals[i]` is the sum of that epoch's leaves for `assetAt(i)`. Epochs are
+    ///         consecutive: `epoch` must be `lastEpoch + 1` (so the first is 1), which stops a stolen publisher key
+    ///         from jumping to `type(uint64).max` and blocking every later epoch (audit quick-1 L-2).
+    /// @custom:privileged can: post the next epoch's root, with per-asset totals within the cap and backed by unreserved balance | cannot: edit or replace a posted epoch, skip epoch numbers, exceed a cap, reserve funds the contract does not hold, move funds
     function postEpoch(uint64 epoch, bytes32 root, uint256[] calldata totals) external {
         if (msg.sender != publisher) revert NotPublisher();
-        if (epoch <= lastEpoch) revert EpochNotIncreasing();
+        if (epoch != lastEpoch + 1) revert EpochNotIncreasing();
         if (root == bytes32(0)) revert ZeroRoot();
         uint256 n = _assets.length;
         if (totals.length != n) revert BadTotalsLength();
@@ -123,8 +125,8 @@ contract RewardDistributor is IRewardDistributor, ReentrancyGuardTransient {
         emit EpochPosted(epoch, root, totals);
     }
 
-    /// @notice Veto an epoch inside its veto window; releases its reserved amounts. The runner re-posts under a new
-    ///         higher epoch number.
+    /// @notice Veto an epoch inside its veto window; releases its reserved amounts. The runner re-posts under the
+    ///         next epoch number.
     /// @custom:privileged can: cancel a posted epoch before its veto window closes | cannot: edit a root, move funds, block claims after the window
     function veto(uint64 epoch) external {
         if (msg.sender != guardian) revert NotGuardian();
