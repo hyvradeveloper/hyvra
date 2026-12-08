@@ -7,6 +7,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Reward engine: eligible spend from the card feed (refunds netted, excluded MCCs) or the spent-reload fallback,
+  tier multipliers, one even scale when the vault pool is short, the 2,000 USDC per-run cap, per-tier mixes split
+  exactly, canonical leaves file and the RewardDistributor Merkle tree, and the `rewards` API (menu, setMix,
+  history, preview).
 - Deploy scripts in two phases (phase 1 without $HYVR, phase 2 when the launch token exists) with a real-deploy
   guard, per-chain config files, the owner wrapper and the one set-once Safe wiring batch, the deployment record with
   generated copies, the read-only post-deploy check, and a full rehearsal on anvil and on an Elysium fork.

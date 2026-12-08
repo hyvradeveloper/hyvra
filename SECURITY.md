@@ -195,6 +195,8 @@ return 401 and that non-admin sessions get 403 on admin procedures.
 | `reload.quote` | authed (fee and caps read from the escrow) | |
 | `reload.build` | authed (own issued card only; exact approve) | 20/min per account |
 | `reload.status` | authed (falls back to the escrow's `orders(id)` when the index lags) | |
+| `rewards.menu`, `rewards.history`, `rewards.preview` | authed (own account only) | |
+| `rewards.setMix` | authed (validated against the account's tier; stock and unconfigured routes refused) | 10/min per account |
 | `admin.indexerStatus` | admin | |
 
 - Levels: `public`; `authed` (a passkey session); `fresh` (a passkey assertion in the last 5 min);
@@ -208,6 +210,39 @@ return 401 and that non-admin sessions get 403 on admin procedures.
 - CSRF: a mutation (POST) must carry an `Origin` listed in `CORS_ORIGINS` (https only in production); batching is off.
 - Errors: AppError codes and their fixed messages only; anything else is `Internal server error` with no stack, SQL or
   RPC URL.
+
+## Reward maths
+
+Todo 13, `app/src/modules/rewards/`. All amounts are integer micros (USD and USDC, 6 dp) or base units; no floats.
+
+- Eligible spend, with a card feed: settled (`settled`, `success`, `completed`) USD `card_txns` in `[start, end)`.
+  Purchases add, merchant refunds (a credit with an MCC) subtract, card loads (a credit with no MCC) are ignored, MCCs
+  in `REWARD_EXCLUDED_MCCS` (default 4829, 6010, 6011, 6012, 6050, 6051, 6211, 7995) are removed; floored at 0.
+- Without a feed (no rows in the window, or a sync gap over `REWARD_FEED_GAP_SEC` = 2 h): spec 6.1.1 spent-reload,
+  `(balance before reload + reload) - balance before the next reload` per interval, floored at 0, the last interval
+  closed by the latest balance at window end. Reloads with no balance sample between them are merged; an interval
+  with no later sample counts 0; the total is capped at the sum reloaded in the window (it never credits spend of
+  older money). The leaves file marks these accounts `method: spent_reload`.
+- `owed = floor(spend * REWARD_BASE_RATE_BPS * tierMultiplierBps(tier) / 1e8)`; base 100 bps, tiers 10000, 12500,
+  15000, 20000 (1.0% to 2.0%). Tier is `accounts.tier` (from staking events) when the run computes.
+- Pool = `RewardVault` USDC `balanceOf` minus reserved (unpaid HyperCore fallback credits + route totals drawn for an
+  epoch not yet posted). The vault balance is the only source; a failed read stops the run (fail closed). Rewards
+  never come from user balances (test `engine.test.ts: pool source is the vault only`).
+- `payable = min(pool, demand, REWARD_MAX_PER_RUN_MICROS = 2,000 USDC)`. When `demand > payable` every account is
+  scaled by the same exact ratio: `paid = floor(owed * payable / demand)`; `scaleE18 = floor(payable * 1e18 / demand)`
+  is the reported value (it differs from the exact ratio by at most 1 micro per account; the exact ratio is used so
+  the dust bound below holds for every input). Proven by fuzz: `sum(paid) <= payable`, `paid <= owed`,
+  `payable - sum(paid) < accounts`. Dust stays in the vault.
+- Mix split: `floor(paid * pct / 100)` per route, remainder to the largest-percent route (ties: USDC first), so the
+  routes sum to `paid` exactly. USDC to Hyperliquid without a verified link, or with a link change pending, goes to
+  Elysium USDC. The mix is the one in force at the window end (history in `audit_log` action `rewards.setMix`).
+- Fallback credits (HyperCore delivery failures, todo 15) are added unscaled to the account's next Elysium USDC
+  leaf; they are reserved out of the pool until paid. A swap route whose price guard fails moves its USD to Elysium
+  USDC in the leaves file. Swap units per account = `floor(usd_i * executedUnits / routeUsd)`; the remainder is the
+  route's `unitDust`.
+- Merkle leaf = `keccak256(bytes.concat(keccak256(abi.encode(account, asset, amount))))`, asset `address(0)` = native
+  HYPE, the same as `RewardDistributor._claim`; checked against the Solidity vector file and by a claim on anvil.
+- 10,000-account simulation with a 37% short pool, a failed guard and a HyperCore failure reconciles to the micro.
 
 ## Accepted risks
 

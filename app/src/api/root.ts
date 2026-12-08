@@ -11,6 +11,8 @@ import { loadSession, tokenFromCookie } from '../modules/auth/service';
 import { cardRouter } from '../modules/cards/router';
 import { readStatus } from '../modules/indexer/cursor';
 import { reloadRouter } from '../modules/reload/router';
+// todo 13
+import { rewardsRouter } from '../modules/rewards/router';
 import { adminProcedure, type Ctx, t } from './trpc';
 
 // reload.* lives in modules/reload/router.ts (todo 11); re-exported for the root tests.
@@ -30,6 +32,7 @@ export const appRouter = t.router({
   account: accountRouter,
   card: cardRouter,
   reload: reloadRouter,
+  rewards: rewardsRouter,
   admin: adminRouter,
 });
 export type AppRouter = typeof appRouter;
@@ -55,6 +58,11 @@ export const ROUTE_AUTH: Record<string, 'public' | 'authed' | 'fresh' | 'admin'>
   'reload.quote': 'authed',
   'reload.build': 'authed',
   'reload.status': 'authed',
+  // todo 13
+  'rewards.menu': 'authed',
+  'rewards.setMix': 'authed',
+  'rewards.history': 'authed',
+  'rewards.preview': 'authed',
   'admin.indexerStatus': 'admin',
 };
 

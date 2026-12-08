@@ -1,0 +1,320 @@
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
+import { readdirSync, readFileSync } from 'node:fs';
+import fc from 'fast-check';
+import type { Address } from 'viem';
+import { setupTestDb, type TestDb } from '../../../test/db-setup';
+import {
+  accounts,
+  cardBalances,
+  cardOperations,
+  cards,
+  cardTxns,
+  epochRoutes,
+  epochs,
+  hyperLinks,
+  reloadOrders,
+  rewardLeaves,
+} from '../../db/schema';
+import {
+  computeCore,
+  computeEpoch,
+  E18,
+  engineDeps,
+  finalWindow,
+  lastClosedWindow,
+  openEpoch,
+  readPool,
+  windowFor,
+} from './engine';
+import { storeMix } from './mix';
+import { acct } from './testkit';
+import { resetRewardSettings, rewardSettings } from './tiers';
+import { ROUTES } from './types';
+
+let t: TestDb;
+const savedDeps = { ...engineDeps };
+beforeAll(async () => {
+  t = await setupTestDb();
+});
+beforeEach(async () => {
+  await t.reset();
+});
+afterEach(() => {
+  resetRewardSettings();
+  Object.assign(engineDeps, savedDeps);
+});
+afterAll(async () => {
+  await t.close();
+});
+
+const MAX = 2_000_000_000n;
+
+test('scaling fuzz', () => {
+  fc.assert(
+    fc.property(
+      fc.array(fc.bigInt({ min: 0n, max: 5_000_000_000n }), { minLength: 1, maxLength: 2000 }),
+      fc.bigInt({ min: 0n, max: 20_000_000_000n }),
+      (owed, pool) => {
+        const accts = owed.map((o, i) => acct(i, o));
+        const r = computeCore(accts, new Map(), pool, MAX);
+        const sum = r.perAccount.reduce((s, a) => s + a.paidMicros, 0n);
+        const demand = owed.reduce((s, o) => s + o, 0n);
+        // biome-ignore lint/complexity/useMathMinMax: bigint operands (Math.min is for numbers)
+        let payable = pool < demand ? pool : demand;
+        if (MAX < payable) payable = MAX;
+        // the same scale for everyone: paid_i = floor(owed_i * payable / demand)
+        const sameScale = r.perAccount.every(
+          (a) => a.paidMicros === (demand > payable ? (a.owedMicros * payable) / demand : a.owedMicros),
+        );
+        return (
+          r.payableMicros === payable &&
+          sum <= payable &&
+          r.perAccount.every((a) => a.paidMicros <= a.owedMicros && a.paidMicros >= 0n) &&
+          payable - sum < BigInt(accts.length) &&
+          r.dustMicros === payable - sum &&
+          sameScale &&
+          r.scaleE18 <= E18 &&
+          r.perAccount.every((a) => ROUTES.reduce((s, k) => s + a.byRoute[k], 0n) === a.paidMicros)
+        );
+      },
+    ),
+    { numRuns: 1000 },
+  );
+});
+
+test('run capped at 2000 USDC', () => {
+  // pool 10,000 USDC, demand 5,000 USDC: payable 2,000, scale 0.4
+  const accts = [acct(0, 3_000_000_000n), acct(1, 1_500_000_000n), acct(2, 500_000_000n)];
+  const r = computeCore(accts, new Map(), 10_000_000_000n, MAX);
+  expect(r.demandMicros).toBe(5_000_000_000n);
+  expect(r.payableMicros).toBe(2_000_000_000n);
+  expect(r.scaleE18).toBe(400_000_000_000_000_000n);
+  expect(r.perAccount.map((a) => a.paidMicros)).toEqual([1_200_000_000n, 600_000_000n, 200_000_000n]);
+  expect(r.dustMicros).toBe(0n);
+  // no shortage: scale 1, everyone paid in full
+  const full = computeCore(accts, new Map(), 10_000_000_000n, 10_000_000_000n);
+  expect(full.scaleE18).toBe(E18);
+  expect(full.payableMicros).toBe(5_000_000_000n);
+  // empty pool pays nothing; credits still ride on USDC
+  const none = computeCore([acct(0, 10n, { creditMicros: 7n })], new Map(), 0n, MAX);
+  expect(none.perAccount[0]?.paidMicros).toBe(0n);
+  expect(none.routeTotals['elysium:USDC']).toBe(7n);
+});
+
+test('pool source is the vault only', async () => {
+  const VAULT = '0x00000000000000000000000000000000000000aa' as Address;
+  const calls: string[] = [];
+  engineDeps.vaultAddress = () => VAULT;
+  engineDeps.usdcBalanceOf = async (holder) => {
+    calls.push(holder);
+    return 5_000_000_000n;
+  };
+  // reserved: an unpaid fallback credit (15) and a drawn-but-unposted epoch's route total
+  const [a] = await t.db
+    .insert(accounts)
+    .values({ address: '0x00000000000000000000000000000000000000b1' })
+    .returning();
+  const id = (a as { id: string }).id;
+  await t.db.insert(rewardLeaves).values({
+    epoch: 1,
+    accountId: id,
+    route: 'hypercore:USDC',
+    usd: '3000000',
+    units: '3000000',
+    status: 'fallback',
+  });
+  await t.db.insert(rewardLeaves).values({
+    epoch: 1,
+    accountId: id,
+    route: 'elysium:USDC',
+    usd: '9000000',
+    units: '9000000',
+    status: 'posted',
+  });
+  await t.db.insert(epochs).values([
+    { epoch: 2, status: 'drawn' },
+    { epoch: 1, status: 'published' },
+  ]);
+  await t.db.insert(epochRoutes).values([
+    { epoch: 2, route: 'elysium:HYPE', usd: '100000000', units: '0', tx: '0x01' },
+    { epoch: 2, route: 'elysium:USDC', usd: '50000000', units: '0' }, // not drawn yet
+    { epoch: 1, route: 'elysium:USDC', usd: '70000000', units: '70000000', tx: '0x02' }, // posted
+  ]);
+  expect(await readPool(3, t.db)).toBe(5_000_000_000n - 3_000_000n - 100_000_000n);
+  expect(calls).toEqual([VAULT]);
+  // RPC failure: fail closed
+  engineDeps.usdcBalanceOf = async () => {
+    throw new Error('rpc down');
+  };
+  await expect(readPool(3, t.db)).rejects.toThrow('vault balance read failed');
+  engineDeps.vaultAddress = () => null;
+  await expect(readPool(3, t.db)).rejects.toThrow('REWARD_VAULT_ADDRESS');
+  // static: no reward code reads escrow or account balances as a pool source
+  const dir = new URL('.', import.meta.url).pathname;
+  for (const f of readdirSync(dir).filter(
+    (n) => n.endsWith('.ts') && !n.includes('.test.') && n !== 'testkit.ts',
+  )) {
+    const src = readFileSync(`${dir}${f}`, 'utf8');
+    expect(src).not.toMatch(/reload\/escrow|ReloadEscrow|reloadEscrowAbi|escrowAbi/);
+    if (f !== 'spend.ts') expect(src).not.toMatch(/cardBalances|card_balances|getBalance\(/);
+  }
+  const engineSrc = readFileSync(`${dir}engine.ts`, 'utf8');
+  expect(engineSrc.match(/functionName: '(\w+)'/g)).toEqual(["functionName: 'balanceOf'"]);
+});
+
+test('epoch windows and final run', () => {
+  const L = '2026-12-14T15:00:00Z';
+  const l = Date.parse(L);
+  const H = 3_600_000;
+  expect(windowFor(1, L)).toEqual({ epoch: 1, start: new Date(l), end: new Date(l + 24 * H) });
+  expect(windowFor(2, L).start).toEqual(new Date(l + 24 * H));
+  expect(openEpoch(new Date(l - 1), L)).toBe(0);
+  expect(openEpoch(new Date(l), L)).toBe(1);
+  expect(openEpoch(new Date(l + 24 * H), L)).toBe(2);
+  expect(lastClosedWindow(new Date(l + 23 * H), L)).toBeNull();
+  expect(lastClosedWindow(new Date(l + 30 * H), L)?.epoch).toBe(1);
+  // epoch = floor((end - L) / 24h) for a full window
+  const w2 = windowFor(2, L);
+  expect(Math.floor((w2.end.getTime() - l) / (24 * H))).toBe(2);
+  // final run: closes the open window at shutdown (shorter window)
+  const shut = new Date(l + 40 * H);
+  expect(finalWindow(shut, L)).toEqual({ epoch: 2, start: new Date(l + 24 * H), end: shut, final: true });
+  // shutdown exactly on a boundary: the window that just closed, marked final
+  expect(finalWindow(new Date(l + 48 * H), L)).toEqual({
+    epoch: 2,
+    start: new Date(l + 24 * H),
+    end: new Date(l + 48 * H),
+    final: true,
+  });
+  expect(() => windowFor(0, L)).toThrow();
+  expect(() => windowFor(1, '')).toThrow('LAUNCH_EPOCH_START');
+  expect(() => finalWindow(new Date(l), L)).toThrow();
+});
+
+test('computeEpoch reads feed, spent-reload, tiers, links, credits and mixes from the database', async () => {
+  rewardSettings.launchEpochStart = '2026-12-14T00:00:00Z';
+  const w = windowFor(1);
+  const at = (min: number) => new Date(w.start.getTime() + min * 60_000);
+  const mk = async (n: number, tier: number) => {
+    const [a] = await t.db
+      .insert(accounts)
+      .values({ address: `0x${n.toString(16).padStart(40, '0')}`, tier })
+      .returning();
+    const id = (a as { id: string }).id;
+    const [c] = await t.db
+      .insert(cards)
+      .values({ accountId: id, provider: 'mock', status: 'issued' })
+      .returning();
+    return { id, card: (c as { id: string }).id };
+  };
+  // A: tier 2, feed (synced hourly), 200 USD spend - 20 refund = 180 -> 1.5% = 2.70 USD, mix HYPE 50 / USDC 50
+  const A = await mk(0xa1, 2);
+  for (let h = 1; h <= 24; h++)
+    await t.db.insert(cardBalances).values({ cardId: A.card, at: at(h * 60), balance: '0' });
+  await t.db.insert(cardTxns).values([
+    {
+      id: 'a1',
+      cardId: A.card,
+      at: at(10),
+      amount: '-200000000',
+      currency: 'USD',
+      mcc: '5411',
+      status: 'completed',
+    },
+    {
+      id: 'a2',
+      cardId: A.card,
+      at: at(20),
+      amount: '20000000',
+      currency: 'USD',
+      mcc: '5411',
+      status: 'completed',
+    },
+  ]);
+  await storeMix(A.id, { HYPE: 50, USDC: 50 }, at(5));
+  // B: tier 0, no feed: reload 100 at 60 min with balance 0 before, 40 at window end -> 60 spent -> 0.60 USD
+  const B = await mk(0xb2, 0);
+  await t.db.insert(cardBalances).values([
+    { cardId: B.card, at: at(30), balance: '0' },
+    { cardId: B.card, at: at(600), balance: '40000000' },
+  ]);
+  await t.db.insert(reloadOrders).values({
+    id: 1n,
+    accountId: B.id,
+    cardId: B.card,
+    amount: '100000000',
+    fee: '0',
+    status: 'filled',
+    deadline: at(75),
+  });
+  await t.db.insert(cardOperations).values({
+    cardId: B.card,
+    accountId: B.id,
+    reloadOrderId: 1n,
+    kind: 'reload',
+    amount: '100000000',
+    status: 'filled',
+    updatedAt: at(60),
+  });
+  // B picked USDC_HL but has no verified link: goes to elysium:USDC
+  rewardSettings.hypercoreRoute = true;
+  await storeMix(B.id, { USDC_HL: 100 }, at(1));
+  // C: nothing spent, but an unpaid HyperCore fallback credit of 5 USD from epoch 0
+  const C = await mk(0xc3, 1);
+  await t.db.insert(rewardLeaves).values({
+    epoch: 0,
+    accountId: C.id,
+    route: 'hypercore:USDC',
+    usd: '5000000',
+    units: '5000000',
+    status: 'fallback',
+  });
+  // D: linked Hyperliquid, feed 10 USD at tier 3 -> 0.20 USD to hypercore
+  const D = await mk(0xd4, 3);
+  for (let h = 1; h <= 24; h++)
+    await t.db.insert(cardBalances).values({ cardId: D.card, at: at(h * 60), balance: '0' });
+  await t.db.insert(cardTxns).values({
+    id: 'd1',
+    cardId: D.card,
+    at: at(100),
+    amount: '-10000000',
+    currency: 'USD',
+    mcc: '5812',
+    status: 'settled',
+  });
+  await t.db
+    .insert(hyperLinks)
+    .values({ accountId: D.id, hyperAddress: '0x00000000000000000000000000000000000000d4', linkedAt: at(0) });
+  await storeMix(D.id, { USDC_HL: 100 }, at(2));
+  // E: spent nothing, no credit: left out
+  await mk(0xe5, 0);
+
+  const r = await computeEpoch(w, 1_000_000_000n, t.db);
+  const by = new Map(r.perAccount.map((a) => [a.accountId, a]));
+  expect(r.perAccount.length).toBe(4);
+  expect(by.get(A.id)).toMatchObject({
+    spendMicros: 180_000_000n,
+    owedMicros: 2_700_000n,
+    method: 'feed',
+    tier: 2,
+  });
+  expect(by.get(A.id)?.byRoute).toMatchObject({ 'elysium:HYPE': 1_350_000n, 'elysium:USDC': 1_350_000n });
+  expect(by.get(B.id)).toMatchObject({
+    spendMicros: 60_000_000n,
+    owedMicros: 600_000n,
+    method: 'spent_reload',
+    linked: false,
+  });
+  expect(by.get(B.id)?.byRoute['elysium:USDC']).toBe(600_000n);
+  expect(by.get(C.id)).toMatchObject({ owedMicros: 0n, creditMicros: 5_000_000n });
+  expect(by.get(D.id)).toMatchObject({ owedMicros: 200_000n, linked: true });
+  expect(by.get(D.id)?.byRoute['hypercore:USDC']).toBe(200_000n);
+  expect(r.demandMicros).toBe(3_500_000n);
+  expect(r.scaleE18).toBe(E18);
+  expect(r.routeTotals).toEqual({
+    'elysium:HYPE': 1_350_000n,
+    'elysium:kHYPE': 0n,
+    'elysium:USDC': 1_350_000n + 600_000n + 5_000_000n,
+    'hypercore:USDC': 200_000n,
+  });
+});

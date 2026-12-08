@@ -138,6 +138,35 @@ const envSchema = z
     CARD_SYNC_MAX_PER_PASS: z.coerce.number().int().min(1).max(500).default(50),
     /** Live izipay invoices are paid from this float wallet. Empty: live invoices are refused and orders refund. */
     FLOAT_PAYER_ADDRESS: optionalAddress,
+
+    // Todo 13: reward engine (eligible spend, tiers, scaling, mixes). Rule zero: daily runs, caps fixed at deploy.
+    /** Base cashback in bps of eligible spend (spec 1.0%). */
+    REWARD_BASE_RATE_BPS: z.coerce.number().int().min(0).max(1000).default(100),
+    /** Tier 0..3 multipliers in bps: 1.0x, 1.25x, 1.5x, 2.0x (1.0% to 2.0% at the base rate). */
+    REWARD_TIER_MULTIPLIER_BPS: z
+      .string()
+      .regex(/^\d{1,5}(,\d{1,5}){3}$/)
+      .default('10000,12500,15000,20000'),
+    /** Mix entries allowed per tier 0..3. */
+    REWARD_MIX_SLOTS: z
+      .string()
+      .regex(/^[1-4](,[1-4]){3}$/)
+      .default('2,4,4,4'),
+    /** MCCs never eligible: money transfer, cash, quasi-cash, securities, gambling (spec names no list: a reported gap). */
+    REWARD_EXCLUDED_MCCS: z
+      .string()
+      .regex(/^(\d{4})?(,\d{4})*$/)
+      .default('4829,6010,6011,6012,6050,6051,6211,7995'),
+    /** Most USDC (micros) one run pays (Rule zero: 2,000 USDC). */
+    REWARD_MAX_PER_RUN_MICROS: micros(2_000_000_000n),
+    /** Start of epoch 0's window (ISO 8601, set at deploy). Empty: the engine refuses to compute. */
+    LAUNCH_EPOCH_START: z.union([z.iso.datetime({ offset: true }), z.literal('')]).default(''),
+    /** Stock-token route: OFF for v1 (Rule zero); no other value is accepted. */
+    STOCK_ROUTE: z.enum(['off']).default('off'),
+    /** USDC to Hyperliquid (todo 15) shown as offered only when true. */
+    HYPERCORE_ROUTE_ENABLED: boolean(false),
+    /** A card with no sync for longer than this inside the window uses the spent-reload method. */
+    REWARD_FEED_GAP_SEC: z.coerce.number().int().min(60).max(86_400).default(7200),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV !== 'production') return;
