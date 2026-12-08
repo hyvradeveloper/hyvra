@@ -50,3 +50,14 @@ to 2 days). 200 runs x depth 500 = 100,000 calls.
 | --- | --------- | ---------------------------- |
 | V1  | For every day used, the vault's day total equals the ghost total and is `<= maxDrawPerDay`; the HypercoreUsdc part is `<= maxBridgePerDay` | `invariant/RewardVaultInvariant.t.sol : invariant_DrawsWithinCaps` |
 | V2  | Vault outflow == sum of `Draw` amounts, and only the distributor, swap executor and reserve bridge balances rise (by exactly that sum) | `invariant/RewardVaultInvariant.t.sol : invariant_VaultOutflowsOnlyToRouteDestinations` |
+
+### Links and numbers (`src/HyperAddressRegistry.sol`, `src/NumberRegistry.sol`)
+
+Handler: `RegistryHandler` (10 accounts, 5 HyperCore keys; valid links signed by the linked key, forged links by the
+wrong key, for another account or at a stale nonce, confirm, cancel, unlink, warp up to 8 h, number registration from
+a narrow window and from the full uint32 range). 200 runs x depth 500 = 100,000 calls.
+
+| #   | Invariant | Checked by (file : function) |
+| --- | --------- | ---------------------------- |
+| L1  | Every `current` and `pending` link was produced by a `link` whose signature the handler made with that address's key for that account (ghost set); `current` only changes by a first link, a confirm at or after `pendingUntil`, or an unlink; a forged signature or an early confirm is never accepted; the contract's state equals the ghost model | `invariant/RegistryInvariant.t.sol : invariant_CurrentOnlyFromConsent` |
+| L2  | `accountOf(numberOf(a)) == a` for every account with a number, `numberOf(accountOf(n)) == n` for every registered number, every number is in [MIN, MAX], and a register call succeeds exactly when the number is in range and free and the caller has none | `invariant/RegistryInvariant.t.sol : invariant_NumberMappingBijective` |

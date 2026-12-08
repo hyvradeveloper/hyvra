@@ -9,6 +9,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - FeeSplitter (80/10/5/5, permissionless split), PerksBucket (perks and burn slices, set-once targets) and
   RewardVault (runner draws to route-fixed destinations, day caps, guardian pause).
+- HyperAddressRegistry (HyperCore link with EIP-712 consent from the linked key, 6 h change delay, instant unlink)
+  and NumberRegistry (one permanent 8-digit pay-a-user number per account); no owner or privileged function.
 - ReloadEscrow: reloads that fill or refund, with caps fixed at deploy.
 - Repository base: Bun and Hono API with a health route, Postgres and Redis plumbing, RPC pool and keeper helpers.
 - Chain definitions for Elysium (99901), Elysium testnet (99801), HyperEVM (999 and 998) and a local fork (31337).

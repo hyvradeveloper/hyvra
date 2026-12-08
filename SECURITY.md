@@ -35,6 +35,13 @@ vendors, the Hyperliquid and Elysium chains themselves, Kyber's router, and thir
 - Passkey accounts are ZeroDev Kernel v3.3 accounts (factory 0x2577...F2E9) whose root validator is the ZeroDev
   WebAuthn validator v0.0.3 (0x7ab1...9e69, same bytecode on 99901, 99801 and 999). The validator refuses high-s
   signatures (proved on a fork); the backend also normalises s and refuses high s before sending.
+- HyperCore link (`HyperAddressRegistry`): a link needs an EIP-712 `LinkHyperAddress(account, hyperAddress, nonce)`
+  signature from the HyperCore key (domain `HyvraHyperAddressRegistry` v1, chain id and contract address bound; per
+  account nonce). A first link is immediate; a change waits `CHANGE_DELAY`, and only the current address ever
+  receives rewards. The 6 h change delay replaces the spec's 72 h for the 2-day run (72 h is longer than the life);
+  it is a constructor argument bounded to [1 h, 7 days] and fixed at deploy. Unlink is immediate and also drops a
+  pending change, so a user whose account key is taken over can stop a redirect at once. `HyperAddressRegistry` and
+  `NumberRegistry` have no owner, pause or privileged function.
 - Remaining rows are added by each contract and service as it lands: card supplier.
 
 ## Threat model
@@ -110,6 +117,7 @@ A change means a new deployment.
 | PerksBucket burn slice may stay held | $HYVR arrives on launch day and may have no pool on Elysium | The burn counter stays in the bucket, reported by `burnHeld()`; no function can send it anywhere but a burn target set once by the admin Safe |
 | USDC sent straight to the PerksBucket (outside `credit`) | Not part of the fee flow | It is not counted and stays in the bucket; `credit` can count it only when the splitter credits a real split, so it can never be counted twice |
 | Native HYPE in the RewardVault | The distributor (04) sweeps native HYPE back here | `RewardVault` has no native outflow, so swept HYPE stays in the vault for this run |
+| Account key taken over (passkey or session) and the HyperCore link changed | A link change must stay possible for users who move funds | The new address is only pending for 6 h and never receives rewards while pending; the user unlinks at once (`test_TakeoverRedirectWaitsDelay`). The app holds earmarked USDC during the delay (todo 15) |
 | Blacklisted USDC holder (if the token is ever upgraded to add a blacklist) | The token's beacon owner, not this project, controls the token | A blocked account's refund reverts only for that order; it stays Open and can be refunded by anyone once the block is lifted. No other order, fill or open is affected (`test_BlacklistedAccountOnlyBlocksItself`) |
 | RewardDistributor: a stolen publisher (runner) key can post a wrong root that pays itself | The runner must post daily without a human; a key on a hot service is needed | Each post is bounded by the fixed per-asset cap (2,000 USD a run) and by funds already in the distributor net of what earlier epochs owe; the guardian Safe vetoes inside the window; the runner re-posts under a higher epoch |
 | RewardDistributor: the veto window is 1 h, not the spec's 24 h | Rule zero: the run lasts 2 days with a reward run every 24 h, so a 24 h window would leave a single claimable run | The guardian watches each post (alert from the runner) and can veto for the full hour; the window is a constructor argument in [60 s, 1 day] |
