@@ -1,0 +1,31 @@
+# Pinned libraries (installed with `forge install --no-git`, vendored under lib/):
+#   forge-std              foundry-rs/forge-std @ 9964d28dd139cbceb8a7c7c3e182c29cd9888bfd (master HEAD at install, 2026-10-23)
+#   openzeppelin-contracts OpenZeppelin/openzeppelin-contracts @ v5.7.0 (cab19933c33c2ad1d4c7a84864a3601dddfd16f3)
+#   permit2                Uniswap/permit2 @ cc56ad0f3439c502c246fc5cfcc3db92bb8b7219 (main HEAD at install, 2026-10-23)
+[profile.default]
+src = "src"
+out = "out"
+libs = ["lib"]
+test = "test"
+script = "script"
+solc = "0.8.28"
+# Elysium 99901 and 99801 support cancun (TSTORE/TLOAD, MCOPY, PUSH0): chain-facts F1, F2, 2026-12-07.
+evm_version = "cancun"
+optimizer = true
+optimizer_runs = 10_000
+# Reproducible builds: no metadata hash in the bytecode, so VerifyDeploy compares like with like.
+bytecode_hash = "none"
+fs_permissions = [{ access = "read-write", path = "../app/deployments" }, { access = "read-write", path = "./config" }, { access = "read", path = "./test/fixtures" }]
+
+[fuzz]
+runs = 512
+
+[invariant]
+# 200 runs x depth 500 = 100,000 calls per suite (audit minimum).
+runs = 200
+depth = 500
+
+[rpc_endpoints]
+elysium = "${ELYSIUM_RPC_URL}"
+elysium_testnet = "${ELYSIUM_TESTNET_RPC_URL}"
+hyperevm = "${HYPEREVM_RPC_URL}"

@@ -1,9 +1,17 @@
 node_modules/
-.env
-.env.*
+.env*
 !.env.example
+/docs/
+AGENTS.md
+*.keystore
+*.log
+.next/
+.ci-local/
 cache/
 out/
 broadcast/
-.next/
-*.log
+contracts/out
+contracts/cache
+contracts/broadcast
+# local fork deployment records stay local; the real <chain>.json files are committed
+app/deployments/*-fork.json

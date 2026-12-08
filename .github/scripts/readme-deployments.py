@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Keep the README's "## Deployment" section equal to app/deployments/<chain>.json (the files the services read).
+
+    python3 .github/scripts/readme-deployments.py           # rewrite the section body in README.md
+    python3 .github/scripts/readme-deployments.py --check   # CI: exit 1 if README.md differs from the files
+
+The section is the text between the `## Deployment` heading and the next heading (or the end of the file). Only chain
+files count (<chainId>.json, or mainnet.json / testnet.json); `*-fork.json` and anvil records are local and never
+published. A chain is listed once its file names at least one contract address. With none, the section reads
+"Not deployed yet." After a deploy, run it without --check and commit README.md together with the deployment file.
+"""
+import json
+import pathlib
+import re
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+DEPLOY = ROOT / "app" / "deployments"
+README = ROOT / "README.md"
+HEADING = "## Deployment\n"
+NOT_DEPLOYED = "Not deployed yet."
+FILE_CHAIN = {"mainnet": 99901, "testnet": 99801}
+NAMES = {99901: "Elysium mainnet", 99801: "Elysium testnet", 999: "HyperEVM", 998: "HyperEVM testnet"}
+ADDRESS = re.compile(r"^0x[0-9a-fA-F]{40}$")
+
+
+def chains():
+    out = []
+    if not DEPLOY.is_dir():
+        return out
+    for path in sorted(DEPLOY.glob("*.json")):
+        stem = str(FILE_CHAIN.get(path.stem, path.stem))
+        if not re.fullmatch(r"\d+", stem):
+            continue  # <chain>-fork.json and other local records
+        d = json.loads(path.read_text())
+        if int(d.get("chainId", -1)) != int(stem):
+            sys.exit(f"{path.relative_to(ROOT)}: chainId {d.get('chainId')} does not match the file name")
+        if any(isinstance(a, str) and a for a in (d.get("contracts") or {}).values()):
+            out.append((int(stem), path, d))
+    return out
+
+
+def section(chain, path, d):
+    rel = path.relative_to(ROOT).as_posix()
+    name = NAMES.get(chain, f"chain {chain}")
+    rows = [
+        f"**{name} (`{chain}`)**, deployed at block {int(d['startBlock']):,} from commit `{d['commit']}`. "
+        f"Every address is in [`{rel}`]({rel}).",
+        "",
+        "| Contract | Address |",
+        "| --- | --- |",
+    ]
+    for cname, addr in (d.get("contracts") or {}).items():
+        if addr:
+            if not ADDRESS.match(addr):
+                sys.exit(f"chain {chain}: '{addr}' is not an address")
+            rows.append(f"| `{cname}` | `{addr}` |")
+    return rows
+
+
+def render():
+    found = chains()
+    if not found:
+        return NOT_DEPLOYED + "\n"
+    out = []
+    for chain, path, d in found:
+        out += section(chain, path, d) + [""]
+    out.append("This section is generated from the files (`python3 .github/scripts/readme-deployments.py`).")
+    return "\n".join(out) + "\n"
+
+
+def main():
+    text = README.read_text()
+    if text.count(HEADING) != 1:
+        sys.exit(f"README.md must have exactly one '{HEADING.strip()}' heading")
+    head, rest = text.split(HEADING, 1)
+    m = re.search(r"^#{1,6} ", rest, re.M)
+    tail = rest[m.start():] if m else ""
+    new = head + HEADING + "\n" + render() + ("\n" + tail if tail else "")
+    if "--check" in sys.argv:
+        if new != text:
+            sys.exit("README.md deployment section differs from app/deployments: run python3 .github/scripts/readme-deployments.py")
+        print("README deployment section matches app/deployments/")
+        return
+    README.write_text(new)
+    print("README deployment section rewritten from app/deployments/")
+
+
+if __name__ == "__main__":
+    main()

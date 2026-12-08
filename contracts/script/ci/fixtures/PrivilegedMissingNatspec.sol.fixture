@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.28;
+
+// Fixture: a privileged function without the @custom:privileged line must fail the script.
+contract Missing {
+    address internal guardian;
+
+    function guardianPause() external {
+        if (msg.sender != guardian) revert();
+    }
+}

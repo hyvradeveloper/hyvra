@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.28;
+
+// Fixture for test_privileged_functions.py: one function per guard pattern.
+contract Fixture {
+    address internal guardian;
+    address internal owner_;
+    bytes32 internal constant PAUSER = keccak256("PAUSER");
+
+    modifier onlyRole(bytes32) { _; }
+    modifier onlyOwner() { _; }
+    modifier onlyFiller() { _; }
+
+    /// @custom:privileged can: pause new reloads | cannot: move user funds
+    function pause() external onlyRole(PAUSER) {}
+
+    /// @custom:privileged can: set the fee | cannot: exceed the cap
+    function setFee() external {
+        _checkRole(PAUSER);
+    }
+
+    /// @custom:privileged can: rotate the filler | cannot: touch escrow
+    function rotate() external {
+        require(hasRole(PAUSER, msg.sender), "no");
+    }
+
+    /// @custom:privileged can: transfer ownership | cannot: be undone
+    function handOver() external onlyOwner {}
+
+    /// @custom:privileged can: fill an order | cannot: pick the recipient
+    function fill() external onlyFiller {}
+
+    /// @custom:privileged can: pause everything | cannot: unpause alone
+    function guardianPause() external {
+        if (msg.sender != guardian) revert();
+    }
+
+    function open() external {} // not privileged
+
+    function readOnly() external view onlyOwner returns (uint256) { return 1; } // view: skipped
+
+    function _checkRole(bytes32) internal view {}
+    function hasRole(bytes32, address) internal view returns (bool) { return true; }
+}
