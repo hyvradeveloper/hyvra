@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isoBase64URL } from '@simplewebauthn/server/helpers';
-import { bytesToHex, encodeAbiParameters, encodeFunctionData, erc20Abi, type Address, type Hex } from 'viem';
+import { type Address, bytesToHex, encodeAbiParameters, encodeFunctionData, erc20Abi, type Hex } from 'viem';
 import { BACKEND, env, FACTS, FORK_DIR, hevmUrl } from '../lib';
 import type { Ctx } from './ctx';
 
