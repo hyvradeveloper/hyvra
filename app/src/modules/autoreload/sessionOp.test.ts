@@ -6,7 +6,7 @@ import { sponsorSpend } from '../../db/schema';
 import { closeRedis } from '../../lib/redis';
 import type { UnsignedUserOp } from '../accounts/userop';
 import { seedCard } from '../cards/testkit';
-import { sendSessionOp, sessionOpDeps } from './sessionOp';
+import { bundlerUrl, sendSessionOp, sessionOpDeps } from './sessionOp';
 
 // ind1-M2: the policy reverts (Kernel PolicyFailed) in simulation for an op without its paymaster, so the keeper must
 // get the gas from the sponsor (paymaster attached), never from a bare eth_estimateUserOperationGas first.
@@ -110,5 +110,22 @@ describe('sendSessionOp', () => {
     }
     expect(sent).toHaveLength(0);
     expect(await t.db.select().from(sponsorSpend)).toHaveLength(0);
+  });
+});
+
+describe('keeper bundler URL (BACKLOG 76)', () => {
+  const base = { CHAIN_ID: 31337, ALTO_URL: 'http://127.0.0.1:4337' };
+  test('pimlico mode follows PIMLICO_BASE_URL (the fork sponsor proxy), default the real host', () => {
+    expect(
+      bundlerUrl({ ...base, BUNDLER_MODE: 'pimlico', PIMLICO_BASE_URL: 'http://127.0.0.1:8728/' }, 'k'),
+    ).toBe('http://127.0.0.1:8728/v2/31337/rpc?apikey=k');
+    expect(
+      bundlerUrl({ ...base, BUNDLER_MODE: 'pimlico', PIMLICO_BASE_URL: 'https://api.pimlico.io' }, 'k'),
+    ).toBe('https://api.pimlico.io/v2/31337/rpc?apikey=k');
+  });
+  test('alto mode uses ALTO_URL', () => {
+    expect(
+      bundlerUrl({ ...base, BUNDLER_MODE: 'alto', PIMLICO_BASE_URL: 'https://api.pimlico.io' }, 'k'),
+    ).toBe('http://127.0.0.1:4337');
   });
 });

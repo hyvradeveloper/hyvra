@@ -9,7 +9,7 @@ import { reloadEscrowAbi } from '../../shared/abi';
 import { redactUrl } from '../accounts/bundler';
 import { opGasRefusal } from '../accounts/callPolicy';
 import { ENTRYPOINT } from '../accounts/kernel';
-import { currentBundler, PAYMASTER_GAS_ALLOWANCE } from '../accounts/service';
+import { currentBundler, PAYMASTER_GAS_ALLOWANCE, pimlicoUrl } from '../accounts/service';
 import { attachUserOpHash, hypePrice, priceFresh, releaseSponsor, reserveSponsor } from '../accounts/sponsor';
 import { encodeExecute, toRpcUserOp, type UnsignedUserOp, userOpHash } from '../accounts/userop';
 import { PERMISSION_NONCE_KEY } from './install';
@@ -41,10 +41,12 @@ export function sessionSignature(day: number, ecdsa: Hex): Hex {
 
 type RpcFn = (method: string, params: unknown[]) => Promise<unknown>;
 
-function bundlerUrl(): string {
-  return config.BUNDLER_MODE === 'pimlico'
-    ? `https://api.pimlico.io/v2/${config.CHAIN_ID}/rpc?apikey=${secrets.PIMLICO_API_KEY}`
-    : config.ALTO_URL;
+/** BACKLOG 76: the same Pimlico URL as the API (PIMLICO_BASE_URL, default the real host), so the fork's sponsor proxy works. */
+export function bundlerUrl(
+  c: Pick<typeof config, 'BUNDLER_MODE' | 'PIMLICO_BASE_URL' | 'CHAIN_ID' | 'ALTO_URL'> = config,
+  apiKey: string = secrets.PIMLICO_API_KEY,
+): string {
+  return c.BUNDLER_MODE === 'pimlico' ? pimlicoUrl(c.PIMLICO_BASE_URL, c.CHAIN_ID, apiKey) : c.ALTO_URL;
 }
 
 const defaultRpc: RpcFn = async (method, params) => {
