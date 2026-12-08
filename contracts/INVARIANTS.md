@@ -61,3 +61,15 @@ a narrow window and from the full uint32 range). 200 runs x depth 500 = 100,000 
 | --- | --------- | ---------------------------- |
 | L1  | Every `current` and `pending` link was produced by a `link` whose signature the handler made with that address's key for that account (ghost set); `current` only changes by a first link, a confirm at or after `pendingUntil`, or an unlink; a forged signature or an early confirm is never accepted; the contract's state equals the ghost model | `invariant/RegistryInvariant.t.sol : invariant_CurrentOnlyFromConsent` |
 | L2  | `accountOf(numberOf(a)) == a` for every account with a number, `numberOf(accountOf(n)) == n` for every registered number, every number is in [MIN, MAX], and a register call succeeds exactly when the number is in range and free and the caller has none | `invariant/RegistryInvariant.t.sol : invariant_NumberMappingBijective` |
+
+### Auto-reload policy (`src/AutoReloadPolicy.sol`)
+
+Handler: `AutoReloadPolicyHandler` (3 accounts with their own card, target, per-reload and daily caps; random UserOps of
+every shape: valid open, other card, batch, delegatecall, try mode, executeUserOp prefix, installModule, USDC
+transfer, value, trailing bytes, random bytes; days only move forward). 200 runs x depth 500 = 100,000 calls.
+
+| #   | Invariant | Checked by (file : function) |
+| --- | --------- | ---------------------------- |
+| A-1 | Auto-reload: the only UserOp that passes is `execute(single, default)` -> `escrow.open` with value 0 for the caller's own configured card and `amount <= min(maxPerReload, target)`; every other shape returns 1 | `invariant/AutoReloadPolicyInvariant.t.sol : invariant_OnlyOpenOnOwnCardPasses`, `unit/AutoReloadPolicy.t.sol : testFuzz_RejectsAnyOtherCall` |
+| A-2 | Auto-reload: per account and UTC day, the sum of amounts that passed validation never exceeds that account's `dailyCap` | `invariant/AutoReloadPolicyInvariant.t.sol : invariant_DailySpendWithinCap`, `unit/AutoReloadPolicy.t.sol : testFuzz_SpendNeverExceedsDailyCap` |
+| A-3 | Auto-reload: validation reads no TIMESTAMP/NUMBER and touches only storage keyed by the sender (ERC-7562); its result does not depend on time | `unit/AutoReloadPolicy.t.sol : test_NoTimeOpcodesInValidation`, `unit/AutoReloadPolicy.t.sol : test_ValidationStorageAssociatedWithSender`, `unit/AutoReloadPolicy.t.sol : testFuzz_ValidationIgnoresTime` |

@@ -18,5 +18,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - RewardDistributor: multi-asset (USDC, native HYPE, kHYPE) per-epoch Merkle rewards with a 1-hour guardian veto
   window, fixed per-asset caps per epoch, per-asset solvency against everything still owed, claims anyone may submit
   that pay only the leaf's account, and a sweep of unclaimed amounts to the RewardVault after 180 days.
+- AutoReloadPolicy: Kernel v3.3 policy for the auto-reload session key; it may only call `ReloadEscrow.open` for the
+  user's own card within a per-reload amount, a daily cap and a 90-day expiry (day window enforced by the
+  EntryPoint, no time reads in validation). Kernel v3.3, solady and ExcessivelySafeCall vendored for tests.
 - Repository checks: hygiene gate, privileged-function table generator, invariants document checker, public guard,
   secret scan, static analysis and one local CI script that runs them all.

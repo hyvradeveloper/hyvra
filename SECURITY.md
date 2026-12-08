@@ -42,11 +42,18 @@ vendors, the Hyperliquid and Elysium chains themselves, Kyber's router, and thir
   it is a constructor argument bounded to [1 h, 7 days] and fixed at deploy. Unlink is immediate and also drops a
   pending change, so a user whose account key is taken over can stop a redirect at once. `HyperAddressRegistry` and
   `NumberRegistry` have no owner, pause or privileged function.
+- Auto-reload (`AutoReloadPolicy`, a Kernel v3.3 policy module paired with the ZeroDev ECDSA signer
+  0x6A6F...D4FF): the chain enforces the card (the user's own `cardRef`), the per-reload amount
+  (`min(maxPerReload, target)`), the daily cap, and the expiry (at most 90 days after install). The floor and the
+  target balance are enforced off chain by the keeper (it decides when to reload and how much); the chain does not
+  read the card balance. The escrow's own per-account day cap (250 USD) and card binding still apply on top. The
+  passkey grants the escrow a USDC approval once when auto-reload is turned on; `open` pulls only from its caller.
+  Install and uninstall go through the passkey's own UserOp (execution phase), never Kernel enable mode.
 - Remaining rows are added by each contract and service as it lands: card supplier.
 
 ## Threat model
 
-Actors: user, filler key, runner key, guardian Safe, card supplier, Elysium sequencer.
+Actors: user, filler key, runner key, auto-reload session key (keeper), guardian Safe, card supplier, Elysium sequencer.
 Assets: escrowed USDC, the reward pool, reward assets held in the distributor, linked HyperCore addresses.
 
 | Actor             | Can                                                                                   | Must not be able to                                              |
@@ -55,6 +62,7 @@ Assets: escrowed USDC, the reward pool, reward assets held in the distributor, l
 | Filler key        | fill an open reload to the card supplier's float                                      | choose a different recipient, or take funds without filling      |
 | Runner key        | post a reward root; draw pool USDC to the route's fixed destination                   | exceed the epoch cap or the day draw caps, choose a draw recipient, or post during a veto window without delay |
 | Guardian Safe     | pause and veto                                                                        | withdraw, upgrade or change caps                                 |
+| Session key (keeper) | sign UserOps that call `ReloadEscrow.open` for the user's own card, up to `min(maxPerReload, target)` each and `dailyCap` a day, until expiry | call any other contract or selector, batch, delegatecall, send value, change modules, sign ERC-1271 messages, reload another card, or act after uninstall |
 | Card supplier     | receive filled reloads                                                                | affect refunds                                                   |
 | Elysium sequencer | reorder or delay                                                                      | forge state                                                      |
 
@@ -119,6 +127,8 @@ A change means a new deployment.
 | Native HYPE in the RewardVault | The distributor (04) sweeps native HYPE back here | `RewardVault` has no native outflow, so swept HYPE stays in the vault for this run |
 | Account key taken over (passkey or session) and the HyperCore link changed | A link change must stay possible for users who move funds | The new address is only pending for 6 h and never receives rewards while pending; the user unlinks at once (`test_TakeoverRedirectWaitsDelay`). The app holds earmarked USDC during the delay (todo 15) |
 | Blacklisted USDC holder (if the token is ever upgraded to add a blacklist) | The token's beacon owner, not this project, controls the token | A blocked account's refund reverts only for that order; it stays Open and can be refunded by anyone once the block is lifted. No other order, fill or open is affected (`test_BlacklistedAccountOnlyBlocksItself`) |
+| Auto-reload session key stolen from the keeper | The keeper must sign reloads without the user present | It can only open reloads on the user's own card, within the per-reload amount and the user's daily cap, until expiry (<= 90 days); the money goes to the user's card or is refunded to the user. The user uninstalls with the passkey (instant); the escrow guardian can pause `open` for everyone |
+| Auto-reload spend counts at validation | ERC-4337 validation state is kept even if execution reverts (for example the escrow is paused) | Conservative: a failed reload still counts against that day's cap, never the other way round |
 | RewardDistributor: a stolen publisher (runner) key can post a wrong root that pays itself | The runner must post daily without a human; a key on a hot service is needed | Each post is bounded by the fixed per-asset cap (2,000 USD a run) and by funds already in the distributor net of what earlier epochs owe; the guardian Safe vetoes inside the window; the runner re-posts under a higher epoch |
 | RewardDistributor: the veto window is 1 h, not the spec's 24 h | Rule zero: the run lasts 2 days with a reward run every 24 h, so a 24 h window would leave a single claimable run | The guardian watches each post (alert from the runner) and can veto for the full hour; the window is a constructor argument in [60 s, 1 day] |
 | RewardDistributor: the asset allowlist and caps cannot change | Rule zero: no 48 h timelock in a 2-day life | A change means a new deployment; nothing can add an asset that would let a root drain another |

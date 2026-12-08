@@ -35,6 +35,7 @@ job_contracts() {
       && forge fmt --check \
       && forge build \
       && forge test --no-match-path 'test/fork/*' \
+      && forge test --match-test test_NoTimeOpcodesInValidation -vvv | grep -q 'R5 opcode recorder: ran' \
       && python3 script/ci/privileged-functions.py --check \
       && python3 script/ci/check-invariants.py)
 }
