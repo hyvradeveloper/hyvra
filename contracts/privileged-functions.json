@@ -1,1 +1,28 @@
-{}
+{
+ "src/ReloadEscrow.sol": [
+  {
+   "access": [
+    "filler"
+   ],
+   "function": "bindCard"
+  },
+  {
+   "access": [
+    "filler"
+   ],
+   "function": "fill"
+  },
+  {
+   "access": [
+    "guardian"
+   ],
+   "function": "pause"
+  },
+  {
+   "access": [
+    "guardian"
+   ],
+   "function": "unpause"
+  }
+ ]
+}
