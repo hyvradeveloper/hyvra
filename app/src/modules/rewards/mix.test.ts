@@ -113,3 +113,14 @@ test('default mix', async () => {
   expect((await mixesAt([id], new Date(), t.db)).get(id)).toEqual({ USDC: 100 });
   expect(splitByMix(12_345n, DEFAULT_MIX, false, false)['elysium:USDC']).toBe(12_345n);
 });
+
+test('BACKLOG 71.6: mix slots follow the spec (any split such as 50/50 for everyone; $HYVR tiers add slots)', () => {
+  // Overview 1: "Mix: any split, e.g. 50% HYPE / 50% NVDAon"; Overview 6: $HYVR gives "extra reward-mix slots".
+  // The spec names no counts; todo 13 R6 set MIX_SLOTS "2,4,4,4". Tier 0 takes a two-asset split, refuses a third.
+  resetRewardSettings();
+  expect(rewardSettings.mixSlots).toEqual([2, 4, 4, 4]);
+  expect(validateMix({ HYPE: 50, USDC: 50 }, 0)).toBeTruthy();
+  expect(() => validateMix({ HYPE: 50, USDC: 30, kHYPE: 20 }, 0)).toThrow('tier 0 allows at most 2 assets');
+  for (const tier of [1, 2, 3] as const)
+    expect(validateMix({ HYPE: 50, USDC: 30, kHYPE: 20 }, tier)).toBeTruthy();
+});
