@@ -6,6 +6,7 @@ import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IER
 import {stdJson} from "forge-std/StdJson.sol";
 import {DeployConfig, Config, Deployed, Phase2} from "./DeployConfig.sol";
 import {DeployGuard} from "./lib/DeployGuard.sol";
+import {SafeRoleCheck} from "./lib/SafeRoleCheck.sol";
 import {HYVRStaking} from "../src/HYVRStaking.sol";
 import {HyvrBurner} from "../src/HyvrBurner.sol";
 
@@ -30,12 +31,37 @@ contract DeployPhase2 is DeployConfig {
         require(json.readUint(".chainId") == block.chainid, "record chainId differs from the RPC chain");
         require(!json.keyExists(".phase2.addresses"), "record exists");
         Deployed memory p1 = readPhase1(json);
+        checkRoleSafes(json, c.roles.burnKeeper);
 
         vm.startBroadcast();
         Phase2 memory d = deployPhase2(c, p1, hyvr);
         vm.stopBroadcast();
 
         if (broadcasting()) vm.writeJson(phase2Json(c, p1, d), path, ".phase2");
+    }
+
+    /// @notice The phase 1 hot roles from the record plus BURN_KEEPER (audit r2-L2, BACKLOG 48): the burn keeper signs
+    ///         from a server, so it must never be a GUARDIAN or ADMIN Safe owner either.
+    function hotRoles(string memory json, address burnKeeper) public pure returns (address[] memory hot) {
+        hot = new address[](6);
+        hot[0] = json.readAddress(".phase1.args.filler");
+        hot[1] = json.readAddress(".phase1.args.runner");
+        hot[2] = json.readAddress(".phase1.args.swapExecutor");
+        hot[3] = json.readAddress(".phase1.args.reserveBridge");
+        hot[4] = json.readAddress(".phase1.args.settlement");
+        hot[5] = burnKeeper;
+    }
+
+    /// @notice Re-runs the phase 1 Safe check (ind2-L2) on the recorded GUARDIAN and ADMIN with BURN_KEEPER in the hot
+    ///         list. ALLOW_EOA_ROLES=1 skips it on anvil and the testnet only (SafeRoleCheck).
+    function checkRoleSafes(string memory json, address burnKeeper) public {
+        SafeRoleCheck.check(
+            vm,
+            json.readAddress(".phase1.args.guardian"),
+            json.readAddress(".phase1.args.admin"),
+            vm.envOr("DEPLOYER", msg.sender),
+            hotRoles(json, burnKeeper)
+        );
     }
 
     function readPhase1(string memory json) internal pure returns (Deployed memory p1) {

@@ -183,7 +183,9 @@ README list each wiring and its transaction.
 - **GUARDIAN and ADMIN must be Safes** (audit ind2-L2). `DeployPhase1` (`script/lib/SafeRoleCheck.sol`) refuses
   either role unless it has code, `getThreshold() >= 2`, distinct owners, and neither the role nor any owner is the
   deployer or a hot role (FILLER, RUNNER, SWAP_EXECUTOR, RESERVE_BRIDGE, SETTLEMENT) (`test_L2_RefusesWeakSafes`,
-  `testFork_L2_RealSafes` on real Safe v1.4.1 proxies). `ALLOW_EOA_ROLES=1` skips it for anvil accounts and the
+  `testFork_L2_RealSafes` on real Safe v1.4.1 proxies). `DeployPhase2` runs the same check again with BURN_KEEPER
+  added to the hot list, and `verify-deploy.ts` adds the recorded `phase2.args.keeper` (audit r2-L2,
+  `test_R2L2_Phase2HotListHasBurnKeeper`). `ALLOW_EOA_ROLES=1` skips it for anvil accounts and the
   testnet (no Safe on 99801) and is refused on 99901 and 999 unless the RPC is a local anvil fork; `deploy.sh` refuses
   it on mainnet before any network call. `app/scripts/verify-deploy.ts` runs the same checks on the deployed roles and
   prints `FAIL` (exit 1); `--allow-eoa-roles` is refused on a mainnet chain id; `--deployer 0x...` adds the deployer

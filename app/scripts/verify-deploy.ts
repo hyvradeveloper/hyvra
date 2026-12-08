@@ -181,6 +181,8 @@ export type VerifyOptions = { allowEoaRoles?: boolean; deployer?: string };
 export const SAFE_ROLES = ['guardian', 'admin'] as const;
 /** Hot keys that must never be a Safe owner (they sign from servers). */
 export const HOT_ROLES = ['filler', 'runner', 'swapExecutor', 'reserveBridge', 'settlement'] as const;
+/** Phase 2 hot keys, by their phase2.args key: the burn keeper (BURN_KEEPER, audit r2-L2, BACKLOG 48). */
+export const HOT_ROLES_PHASE2 = ['keeper'] as const;
 
 const lower = (v: unknown) => String(v).toLowerCase();
 
@@ -197,6 +199,8 @@ export async function safeProblems(
   }
   const g = record.phase1.args;
   const hot = new Set(HOT_ROLES.map((k) => lower(g[k])));
+  const p2 = record.phase2?.args;
+  if (p2) for (const k of HOT_ROLES_PHASE2) if (typeof p2[k] === 'string') hot.add(lower(p2[k]));
   const deployer = opts.deployer ? lower(opts.deployer) : null;
   const out: string[] = [];
   for (const role of SAFE_ROLES) {

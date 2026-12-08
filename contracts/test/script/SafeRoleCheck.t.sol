@@ -4,6 +4,7 @@ pragma solidity 0.8.28;
 import {Test} from "forge-std/Test.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {SafeRoleCheck} from "../../script/lib/SafeRoleCheck.sol";
+import {DeployPhase2} from "../../script/DeployPhase2.s.sol";
 
 /// @dev Answers the two Safe getters the check reads.
 contract MockSafe {
@@ -92,6 +93,38 @@ contract SafeRoleCheckTest is Test {
         assertFalse(h.eoaAllowed(999, false));
     }
 
+    address internal constant KEEPER = address(0xB0);
+
+    /// @dev A phase 1 record with the five hot roles and the two Safes.
+    function _record(address guardian, address admin) internal returns (string memory) {
+        string memory k = "p1args";
+        vm.serializeAddress(k, "filler", address(0xF1));
+        vm.serializeAddress(k, "runner", address(0xF2));
+        vm.serializeAddress(k, "swapExecutor", address(0xF3));
+        vm.serializeAddress(k, "reserveBridge", address(0xF4));
+        vm.serializeAddress(k, "settlement", address(0xF5));
+        vm.serializeAddress(k, "guardian", guardian);
+        string memory args = vm.serializeAddress(k, "admin", admin);
+        string memory p1 = vm.serializeString("p1", "args", args);
+        return vm.serializeString("rec", "phase1", p1);
+    }
+
+    /// @notice Audit r2-L2 (BACKLOG 48): DeployPhase2 adds BURN_KEEPER to the hot list, so a Safe owned by it is refused.
+    function test_R2L2_Phase2HotListHasBurnKeeper() public {
+        DeployPhase2 s2 = new DeployPhase2();
+        string memory json = _record(address(0x61), address(0xAD));
+        address[] memory list = s2.hotRoles(json, KEEPER);
+        assertEq(list.length, 6);
+        assertEq(list[0], address(0xF1));
+        assertEq(list[4], address(0xF5));
+        assertEq(list[5], KEEPER);
+        address keeperOwned = _safe(2, address(0xA1), KEEPER, address(0));
+        assertEq(h.problem(keeperOwned, DEPLOYER, list), "has a hot role as an owner");
+        assertEq(h.problem(KEEPER, DEPLOYER, list), "is a hot role");
+        // without the keeper in the list (the old phase 1 list) the same Safe passed
+        assertEq(h.problem(keeperOwned, DEPLOYER, hot), "");
+    }
+
     /// @dev The only test that sets ALLOW_EOA_ROLES (the process env is shared by parallel tests).
     function test_L2_CheckReadsEnv() public {
         address good = _safe(2, address(0xA1), address(0xA2), address(0xA3));
@@ -102,6 +135,12 @@ contract SafeRoleCheckTest is Test {
         vm.expectRevert(bytes("refused: ADMIN threshold is below 2"));
         h.check(good, weak, DEPLOYER, hot);
         h.check(good, good, DEPLOYER, hot);
+        // r2-L2: DeployPhase2 runs the same check with BURN_KEEPER as a hot role
+        DeployPhase2 s2 = new DeployPhase2();
+        address keeperOwned = _safe(2, address(0xA1), KEEPER, address(0));
+        vm.expectRevert(bytes("refused: ADMIN has a hot role as an owner"));
+        s2.checkRoleSafes(_record(good, keeperOwned), KEEPER);
+        s2.checkRoleSafes(_record(good, good), KEEPER);
         vm.setEnv("ALLOW_EOA_ROLES", "1");
         h.check(address(0xBEEF), address(0xBEEF), DEPLOYER, hot); // chain 31337
         vm.chainId(99901);

@@ -277,4 +277,16 @@ describe('verify-deploy Safe roles (ind2-L2)', () => {
       `ADMIN ${hot.phase1.args.admin} is a hot role`,
     );
   });
+
+  test('r2-L2: the burn keeper (phase2.args.keeper) is a hot role too', async () => {
+    const keeper = O(9);
+    const { r, chain } = safeCase({ threshold: 2n, owners: [O(4), keeper] });
+    expect(await safeProblems(r, chain)).toEqual([]); // keeper not an owner yet
+    const p2 = (r.phase2 ?? { addresses: {}, args: {} }) as NonNullable<typeof r.phase2>;
+    p2.args.keeper = keeper;
+    r.phase2 = p2;
+    expect(await safeProblems(r, chain)).toEqual([`GUARDIAN ${GUARD} has a hot role ${keeper} as an owner`]);
+    r.phase1.args.admin = keeper;
+    expect(await safeProblems(r, chain)).toContain(`ADMIN ${keeper} is a hot role`);
+  });
 });

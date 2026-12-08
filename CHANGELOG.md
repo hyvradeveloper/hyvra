@@ -7,6 +7,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Deploy: BURN_KEEPER is a hot role in the GUARDIAN/ADMIN Safe check. `DeployPhase2` re-runs the check on the recorded
+  Safes with the burn keeper added, and `verify-deploy.ts` adds the recorded `phase2.args.keeper`, so the burner's
+  server key can no longer be a Safe owner (audit r2-L2, BACKLOG 48).
 - Relay: the float refill and the HyperEVM fund quote no longer trust the quote's echoed `details.recipient` alone.
   The deposit call is decoded (`depositErc20` depositor, token, exact amount, `bytes32 id`) and must match the quote's
   `protocol.v2.orderId`, and that order must pay only the expected recipient on the expected chain and currency with a
