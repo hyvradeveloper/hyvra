@@ -5,6 +5,8 @@ import type { Env } from '../lib/http';
 import { logger } from '../lib/logger';
 import { clientIp, ipBucket } from '../lib/ratelimit';
 import { accountRouter } from '../modules/accounts/router';
+// BACKLOG 38
+import { accountViewRouter, reloadRefundRouter } from '../modules/accountview/router';
 import { settings } from '../modules/auth/constants';
 import { authRouter } from '../modules/auth/router';
 import { loadSession, tokenFromCookie } from '../modules/auth/service';
@@ -49,9 +51,10 @@ const adminRouter = t.router({
 export const appRouter = t.router({
   auth: authRouter,
   // todo 17: account.claimNumber
-  account: t.mergeRouters(accountRouter, payAccountRouter),
+  account: t.mergeRouters(accountRouter, payAccountRouter, accountViewRouter),
   card: cardRouter,
-  reload: reloadRouter,
+  // BACKLOG 38: reload.refund
+  reload: t.mergeRouters(reloadRouter, reloadRefundRouter),
   // Todo 12
   autoreload: autoreloadRouter,
   rewards: t.mergeRouters(rewardsRouter, runnerRewardsRouter),
@@ -84,6 +87,9 @@ export const ROUTE_AUTH: Record<string, 'public' | 'authed' | 'fresh' | 'admin'>
   'account.prepare': 'authed',
   'account.submit': 'authed',
   'account.opStatus': 'authed',
+  // BACKLOG 38
+  'account.get': 'authed',
+  'reload.refund': 'authed',
   'card.create': 'authed',
   'card.get': 'authed',
   'card.secrets': 'fresh',
