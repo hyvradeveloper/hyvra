@@ -24,7 +24,18 @@ vendors, the Hyperliquid and Elysium chains themselves, Kyber's router, and thir
   contracts (see the table below), not by the backend.
 - The guardian Safe can pause; it cannot move funds.
 - Price quotes (Kyber) are checked against an on-chain price guard before any swap is accepted.
-- Remaining rows are added by each contract and service as it lands: bundler, paymaster, card supplier.
+- Bundler (Pimlico, free tier; a local Alto only in tests). It sees every UserOp before it is mined and can delay,
+  drop or reorder it; it cannot change one: the passkey signs the EntryPoint userOpHash, and the backend sends the
+  same bytes on any retry. If it is down the API answers `UPSTREAM_UNAVAILABLE`; escrow refunds stay callable by
+  anyone. The API key sits in the bundler URL, is a secret config key and is redacted from logs and errors.
+- Paymaster (Pimlico verifying paymaster). It decides whether to pay gas; it cannot move user funds. Our spend is
+  capped in the backend (`SPONSOR_DAILY_BUDGET_USD_MICROS`, `SPONSOR_TOTAL_BUDGET_USD_MICROS`, per-account daily
+  ops), reserved before send and settled from the receipt under a row lock. A refused, exhausted or stale-priced
+  sponsorship falls back to an unsponsored op (the user pays gas in HYPE); it never blocks the action.
+- Passkey accounts are ZeroDev Kernel v3.3 accounts (factory 0x2577...F2E9) whose root validator is the ZeroDev
+  WebAuthn validator v0.0.3 (0x7ab1...9e69, same bytecode on 99901, 99801 and 999). The validator refuses high-s
+  signatures (proved on a fork); the backend also normalises s and refuses high s before sending.
+- Remaining rows are added by each contract and service as it lands: card supplier.
 
 ## Threat model
 

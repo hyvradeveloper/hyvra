@@ -19,6 +19,7 @@
   "dependencies": {
     "@noble/hashes": "2.4.0",
     "@openzeppelin/merkle-tree": "1.0.8",
+    "@simplewebauthn/server": "14.1.0",
     "bullmq": "6.4.0",
     "drizzle-orm": "0.45.4",
     "hono": "4.13.13",
@@ -30,6 +31,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.2",
+    "@pimlico/alto": "0.0.21",
     "@types/bun": "1.4.4",
     "drizzle-kit": "0.31.11",
     "fast-check": "3.23.2",

@@ -8,6 +8,13 @@
       "when": 1796693712585,
       "tag": "0000_schema_meta",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796694516102,
+      "tag": "0001_accounts_sponsor",
+      "breakpoints": true
     }
   ]
 }

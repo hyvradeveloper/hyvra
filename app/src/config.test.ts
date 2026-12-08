@@ -42,3 +42,30 @@ test('csv and booleans', () => {
   expect(config.CORS_ORIGINS).toEqual(['a', 'b', 'c']);
   expect(config.TRUST_PROXY).toBe(false);
 });
+
+test('production refuses alto and empty validator', () => {
+  const base = {
+    NODE_ENV: 'production',
+    ROLE: 'api',
+    BUNDLER_MODE: 'pimlico',
+    PIMLICO_API_KEY: 'k',
+    WEBAUTHN_VALIDATOR_ADDRESS: '0x7ab16Ff354AcB328452F1D445b3Ddee9a91e9e69',
+  };
+  expect(loadConfig(base).config.BUNDLER_MODE).toBe('pimlico');
+  expect('PIMLICO_API_KEY' in loadConfig(base).config).toBe(false);
+  expect(loadConfig(base).secrets.PIMLICO_API_KEY).toBe('k');
+  const fails = (over: Record<string, string>, name: string) => {
+    try {
+      loadConfig({ ...base, ...over });
+      throw new Error('should fail');
+    } catch (e) {
+      expect(e).toBeInstanceOf(ConfigError);
+      expect((e as ConfigError).variables).toContain(name);
+    }
+  };
+  fails({ BUNDLER_MODE: 'alto' }, 'BUNDLER_MODE');
+  fails({ PIMLICO_API_KEY: '' }, 'PIMLICO_API_KEY');
+  fails({ WEBAUTHN_VALIDATOR_ADDRESS: '' }, 'WEBAUTHN_VALIDATOR_ADDRESS');
+  // development keeps the local bundler and needs no key
+  expect(loadConfig({ BUNDLER_MODE: 'alto' }).config.SPONSOR_TOTAL_BUDGET_USD_MICROS).toBe(50_000_000n);
+});

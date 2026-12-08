@@ -1,0 +1,317 @@
+import { randomUUID } from 'node:crypto';
+import { eq } from 'drizzle-orm';
+import { type Address, getAddress, type Hex, type PublicClient } from 'viem';
+import { entryPoint07Abi } from 'viem/account-abstraction';
+import { config, secrets } from '../../config';
+import { db } from '../../db/client';
+import { passkeys } from '../../db/schema';
+import { AppError } from '../../lib/errors';
+import { logger } from '../../lib/logger';
+import { getRedis } from '../../lib/redis';
+import { publicClient } from '../../lib/viem';
+import { altoBundler, type Bundler, NotSponsoredError, pimlicoBundler } from './bundler';
+import { ENTRYPOINT, initCode, predictAddress } from './kernel';
+import {
+  attachUserOpHash,
+  hypePrice,
+  priceFresh,
+  releaseSponsor,
+  reserveSponsor,
+  type SponsorRefusal,
+} from './sponsor';
+import {
+  type Call,
+  encodeExecute,
+  hashChallenge,
+  opFromJson,
+  opToJson,
+  type UnsignedUserOp,
+  userOpHash,
+  webauthnSignature,
+} from './userop';
+import {
+  type AuthenticationResponseJSON,
+  challengeOf,
+  consumeChallenge,
+  type PasskeyCredential,
+  type RegistrationResponseJSON,
+  uncompressedKey,
+  verifyAssertion,
+  verifyRegistration,
+} from './webauthn';
+
+export type SponsorPurpose =
+  | 'deploy'
+  | 'reload'
+  | 'autoreload_install'
+  | 'claim'
+  | 'link'
+  | 'pay'
+  | 'number'
+  | 'fund';
+export const SPONSOR_PURPOSES: readonly SponsorPurpose[] = [
+  'deploy',
+  'reload',
+  'autoreload_install',
+  'claim',
+  'link',
+  'pay',
+  'number',
+  'fund',
+];
+
+export const PREP_TTL_S = 120;
+/** Gas allowed for the paymaster's validation and postOp when reserving budget before the paymaster answers. */
+export const PAYMASTER_GAS_ALLOWANCE = 200_000n;
+export const SPONSOR_QUOTA_MESSAGE = 'You can still send this; you pay the gas in HYPE.';
+
+type Deps = {
+  client: Pick<PublicClient, 'readContract' | 'getCode' | 'estimateFeesPerGas'>;
+  bundler: Bundler;
+  chainId: number;
+};
+
+function defaultBundler(): Bundler {
+  if (config.BUNDLER_MODE === 'pimlico') {
+    return pimlicoBundler(
+      `https://api.pimlico.io/v2/${config.CHAIN_ID}/rpc?apikey=${secrets.PIMLICO_API_KEY}`,
+    );
+  }
+  return altoBundler(config.ALTO_URL);
+}
+
+let deps: Deps | undefined;
+const getDeps = (): Deps => {
+  deps ??= { client: publicClient, bundler: defaultBundler(), chainId: config.CHAIN_ID };
+  return deps;
+};
+/** Test hook: inject the chain client, bundler and chain id. */
+export function setAccountsDeps(next: Partial<Deps> | undefined): void {
+  deps = next ? { ...getDeps(), ...next } : undefined;
+  deployedCache.clear();
+}
+
+// ---------- accounts ----------
+
+type AccountRow = typeof passkeys.$inferSelect;
+
+export function credentialOf(row: AccountRow): PasskeyCredential {
+  return {
+    credentialId: row.credentialId,
+    pubX: row.pubX as Hex,
+    pubY: row.pubY as Hex,
+    rpId: row.rpId,
+    counter: row.counter,
+  };
+}
+
+export async function getAccount(accountId: string): Promise<AccountRow> {
+  if (!/^[0-9a-f-]{36}$/i.test(accountId)) throw new AppError('NOT_FOUND', 'Account not found.');
+  const [row] = await db.select().from(passkeys).where(eq(passkeys.id, accountId));
+  if (!row) throw new AppError('NOT_FOUND', 'Account not found.');
+  return row;
+}
+
+export async function accountByAddress(address: string): Promise<AccountRow | undefined> {
+  const [row] = await db.select().from(passkeys).where(eq(passkeys.address, address.toLowerCase()));
+  return row;
+}
+
+/** Registration: single-use challenge, attestation verified, address read from the factory (salt 0). */
+export async function registerAccount(
+  resp: RegistrationResponseJSON,
+): Promise<{ accountId: string; address: Address }> {
+  const challenge = challengeOf(resp);
+  if (!(await consumeChallenge('reg', challenge))) {
+    throw new AppError('VALIDATION', 'This sign-up request expired or was already used. Start again.');
+  }
+  const cred = await verifyRegistration(resp, {
+    challenge,
+    origin: config.WEBAUTHN_ORIGINS,
+    rpId: config.WEBAUTHN_RP_ID,
+  });
+  const address = await predictAddress(getDeps().client, cred, 0n);
+  const rows = await db
+    .insert(passkeys)
+    .values({
+      credentialId: cred.credentialId,
+      rpId: cred.rpId,
+      pubX: cred.pubX,
+      pubY: cred.pubY,
+      devicePubkey: uncompressedKey(cred),
+      counter: cred.counter ?? 0,
+      address: address.toLowerCase(),
+      salt: '0',
+    })
+    .onConflictDoNothing()
+    .returning({ id: passkeys.id });
+  const row = rows[0];
+  if (!row) throw new AppError('CONFLICT', 'This passkey is already registered.');
+  return { accountId: row.id, address };
+}
+
+const deployedCache = new Set<string>();
+/** eth_getCode at the account; cached only once non-empty (an account never becomes undeployed). */
+export async function isDeployed(address: Address): Promise<boolean> {
+  const key = address.toLowerCase();
+  if (deployedCache.has(key)) return true;
+  const code = await getDeps().client.getCode({ address });
+  if (code && code !== '0x') {
+    deployedCache.add(key);
+    return true;
+  }
+  return false;
+}
+
+// ---------- prepare / submit ----------
+
+type Prepared = {
+  accountId: string;
+  op: Record<string, string>;
+  hash: Hex;
+  challenge: string;
+  sponsored: boolean;
+};
+const prepKey = (id: string) => `userop:prep:${id}`;
+
+export type SponsorNotice = { code: 'SPONSOR_QUOTA' | 'SPONSOR_PAUSED'; message: string };
+
+function noticeFor(reason: SponsorRefusal | 'declined'): SponsorNotice {
+  if (reason === 'per_account') return { code: 'SPONSOR_QUOTA', message: SPONSOR_QUOTA_MESSAGE };
+  return { code: 'SPONSOR_PAUSED', message: 'Gas sponsoring is paused right now. You pay the gas in HYPE.' };
+}
+
+const maxCostWei = (op: UnsignedUserOp, paymasterGas: bigint): bigint =>
+  (op.callGasLimit + op.verificationGasLimit + op.preVerificationGas + paymasterGas) * op.maxFeePerGas;
+
+export async function prepareUserOp(
+  accountId: string,
+  calls: Call[],
+  opts: { purpose: SponsorPurpose; now?: Date },
+): Promise<{
+  id: string;
+  userOp: UnsignedUserOp;
+  hash: Hex;
+  challenge: string;
+  sponsored: boolean;
+  notice?: SponsorNotice;
+}> {
+  const now = opts.now ?? new Date();
+  const { client, bundler, chainId } = getDeps();
+  const account = await getAccount(accountId);
+  const sender = getAddress(account.address);
+  const deployed = await isDeployed(sender);
+  const [nonce, fees] = await Promise.all([
+    client.readContract({
+      address: ENTRYPOINT,
+      abi: entryPoint07Abi,
+      functionName: 'getNonce',
+      args: [sender, 0n],
+    }),
+    client.estimateFeesPerGas(),
+  ]);
+  let op: UnsignedUserOp = {
+    sender,
+    nonce,
+    ...(deployed ? {} : initCode(credentialOf(account), BigInt(account.salt))),
+    callData: encodeExecute(calls),
+    callGasLimit: 0n,
+    verificationGasLimit: 0n,
+    preVerificationGas: 0n,
+    maxFeePerGas: fees.maxFeePerGas,
+    maxPriorityFeePerGas: fees.maxPriorityFeePerGas,
+  };
+  op = { ...op, ...(await bundler.estimate(op)) };
+
+  const id = randomUUID();
+  let sponsored = false;
+  let notice: SponsorNotice | undefined;
+  const price = hypePrice(now);
+  if (!priceFresh(price.at, now)) {
+    notice = noticeFor('price_stale');
+  } else {
+    const reserved = await reserveSponsor({
+      prepId: id,
+      accountId,
+      purpose: opts.purpose,
+      estimatedCostWei: maxCostWei(op, PAYMASTER_GAS_ALLOWANCE),
+      hypeUsdMicros: price.usdMicros,
+      now,
+    });
+    if (!reserved.ok) {
+      notice = noticeFor(reserved.reason);
+    } else {
+      try {
+        op = { ...op, ...(await bundler.sponsor(op)) };
+        sponsored = true;
+      } catch (err) {
+        await releaseSponsor(id);
+        if (!(err instanceof NotSponsoredError))
+          logger.warn({ err: (err as Error).message }, 'sponsor request failed');
+        notice = noticeFor('declined');
+      }
+    }
+  }
+
+  const hash = userOpHash(op, chainId);
+  const challenge = hashChallenge(hash);
+  const prepared: Prepared = { accountId, op: opToJson(op), hash, challenge, sponsored };
+  await getRedis().set(prepKey(id), JSON.stringify(prepared), 'EX', PREP_TTL_S);
+  return { id, userOp: op, hash, challenge, sponsored, ...(notice ? { notice } : {}) };
+}
+
+// GET, check the owner, DEL: atomic, so a wrong account cannot burn someone else's prepared op.
+const TAKE_PREP = `local v = redis.call('GET', KEYS[1])
+if not v then return false end
+local o = cjson.decode(v)
+if o.accountId ~= ARGV[1] then return 'WRONG' end
+redis.call('DEL', KEYS[1])
+return v`;
+
+async function takePrepared(accountId: string, id: string): Promise<Prepared> {
+  if (!/^[0-9a-f-]{36}$/i.test(id))
+    throw new AppError('NOT_FOUND', 'This operation expired. Prepare it again.');
+  const raw = (await getRedis().eval(TAKE_PREP, 1, prepKey(id), accountId)) as string | null;
+  if (raw === 'WRONG') throw new AppError('FORBIDDEN', 'This operation belongs to another account.');
+  if (!raw) throw new AppError('NOT_FOUND', 'This operation expired. Prepare it again.');
+  return JSON.parse(raw) as Prepared;
+}
+
+export async function submitUserOp(
+  accountId: string,
+  id: string,
+  assertion: AuthenticationResponseJSON,
+): Promise<{ userOpHash: Hex }> {
+  const prepared = await takePrepared(accountId, id);
+  const op = opFromJson(prepared.op);
+  try {
+    const account = await getAccount(accountId);
+    const { counter } = await verifyAssertion(assertion, credentialOf(account), {
+      challenge: prepared.challenge,
+      origin: config.WEBAUTHN_ORIGINS,
+      rpId: account.rpId,
+    });
+    const signature = webauthnSignature(assertion);
+    await db.update(passkeys).set({ counter }).where(eq(passkeys.id, accountId));
+    const sent = await getDeps().bundler.send({ ...op, signature });
+    if (sent !== '0x' && sent.toLowerCase() !== prepared.hash.toLowerCase()) {
+      logger.error({ sent, expected: prepared.hash }, 'bundler returned a different userOpHash');
+    }
+    if (prepared.sponsored) await attachUserOpHash(id, prepared.hash);
+    return { userOpHash: prepared.hash };
+  } catch (err) {
+    if (prepared.sponsored) await releaseSponsor(id);
+    throw err;
+  }
+}
+
+export async function opStatus(
+  hash: Hex,
+): Promise<{ status: 'pending' | 'success' | 'failed'; txHash: Hex | null }> {
+  const r = await getDeps().bundler.receipt(hash);
+  if (!r) return { status: 'pending', txHash: null };
+  return { status: r.success ? 'success' : 'failed', txHash: r.txHash };
+}
+
+/** For the settle job: the bundler in use. */
+export const currentBundler = (): Bundler => getDeps().bundler;

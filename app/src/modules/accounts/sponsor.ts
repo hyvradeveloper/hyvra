@@ -1,0 +1,235 @@
+import { and, eq, inArray, sql } from 'drizzle-orm';
+import type { Hex } from 'viem';
+import { config } from '../../config';
+import { db } from '../../db/client';
+import { sponsorBudget, sponsorSpend } from '../../db/schema';
+import type { Db, Tx } from '../../db/types';
+import { logger } from '../../lib/logger';
+
+export type SponsorLimits = { totalMicros: bigint; dailyMicros: bigint; perAccountDailyOps: number };
+export type SponsorRefusal = 'daily_budget' | 'total_budget' | 'per_account' | 'price_stale';
+
+export const defaultLimits = (): SponsorLimits => ({
+  totalMicros: config.SPONSOR_TOTAL_BUDGET_USD_MICROS,
+  dailyMicros: config.SPONSOR_DAILY_BUDGET_USD_MICROS,
+  perAccountDailyOps: config.SPONSOR_PER_ACCOUNT_DAILY_OPS,
+});
+
+/** Sponsorship pauses (ops go unsponsored) when the HYPE price is older than this. */
+export const PRICE_MAX_AGE_S = 600;
+const WEI = 10n ** 18n;
+
+/** USD micros for a cost in wei at a HYPE price in USD micros, rounded up (the budget never under-counts). */
+export function usdMicrosOf(costWei: bigint, hypeUsdMicros: bigint): bigint {
+  if (costWei <= 0n || hypeUsdMicros <= 0n) return 0n;
+  return (costWei * hypeUsdMicros + WEI - 1n) / WEI;
+}
+
+export const utcDay = (now: Date): string => now.toISOString().slice(0, 10);
+
+let warned = false;
+/**
+ * HYPE price for sponsor costs. Until todo 14's guarded price source lands this is the SPONSOR_HYPE_USD_MICROS
+ * constant (a warning is logged once). Todo 14 replaces the body; callers already check freshness.
+ */
+export function hypePrice(now = new Date()): { usdMicros: bigint; at: Date } {
+  if (!warned) {
+    warned = true;
+    logger.warn(
+      { usdMicros: String(config.SPONSOR_HYPE_USD_MICROS) },
+      'sponsor uses the constant HYPE price',
+    );
+  }
+  return { usdMicros: config.SPONSOR_HYPE_USD_MICROS, at: now };
+}
+
+export function priceFresh(at: Date, now: Date): boolean {
+  return now.getTime() - at.getTime() <= PRICE_MAX_AGE_S * 1000 && at.getTime() <= now.getTime() + 5_000;
+}
+
+type Budget = { spent: bigint; reserved: bigint };
+
+async function lockBudget(tx: Tx, key: string): Promise<Budget> {
+  await tx.insert(sponsorBudget).values({ key }).onConflictDoNothing();
+  const rows = await tx.execute<{ spent_micros: string; reserved_micros: string }>(
+    sql`select spent_micros, reserved_micros from sponsor_budget where key = ${key} for update`,
+  );
+  const row = rows[0];
+  if (!row) throw new Error('budget row missing');
+  return { spent: BigInt(row.spent_micros), reserved: BigInt(row.reserved_micros) };
+}
+
+async function addToBudget(tx: Tx, key: string, spent: bigint, reserved: bigint): Promise<void> {
+  await tx
+    .update(sponsorBudget)
+    .set({
+      spentMicros: sql`${sponsorBudget.spentMicros} + ${spent.toString()}::bigint`,
+      reservedMicros: sql`${sponsorBudget.reservedMicros} + ${reserved.toString()}::bigint`,
+      updatedAt: new Date(),
+    })
+    .where(eq(sponsorBudget.key, key));
+}
+
+async function accountOpsToday(tx: Pick<Db, 'select'>, accountId: string, day: string): Promise<number> {
+  const [row] = await tx
+    .select({ n: sql<string>`count(*)` })
+    .from(sponsorSpend)
+    .where(
+      and(
+        eq(sponsorSpend.accountId, accountId),
+        eq(sponsorSpend.day, day),
+        inArray(sponsorSpend.status, ['reserved', 'settled']),
+      ),
+    );
+  return Number(row?.n ?? 0);
+}
+
+function check(
+  total: Budget,
+  day: Budget,
+  cost: bigint,
+  ops: number,
+  limits: SponsorLimits,
+): SponsorRefusal | null {
+  if (ops >= limits.perAccountDailyOps) return 'per_account';
+  if (total.spent + total.reserved + cost > limits.totalMicros) return 'total_budget';
+  if (day.spent + day.reserved + cost > limits.dailyMicros) return 'daily_budget';
+  return null;
+}
+
+/** Read-only pre-check (no reservation). The binding check is reserveSponsor. */
+export async function sponsorAllowed(
+  estimatedCostWei: bigint,
+  hypeUsdMicros: bigint,
+  now: Date,
+  accountId?: string,
+  limits: SponsorLimits = defaultLimits(),
+): Promise<{ ok: true } | { ok: false; reason: 'daily_budget' | 'total_budget' | 'per_account' }> {
+  const cost = usdMicrosOf(estimatedCostWei, hypeUsdMicros);
+  const day = utcDay(now);
+  const rows = await db
+    .select()
+    .from(sponsorBudget)
+    .where(inArray(sponsorBudget.key, ['total', day]));
+  const get = (k: string): Budget => {
+    const r = rows.find((x) => x.key === k);
+    return { spent: r?.spentMicros ?? 0n, reserved: r?.reservedMicros ?? 0n };
+  };
+  const ops = accountId ? await accountOpsToday(db, accountId, day) : 0;
+  const reason = check(get('total'), get(day), cost, ops, limits);
+  return reason
+    ? { ok: false, reason: reason as 'daily_budget' | 'total_budget' | 'per_account' }
+    : { ok: true };
+}
+
+/**
+ * Reserves the estimated cost under the daily and all-time caps and the per-account quota, in one transaction with
+ * the budget rows locked FOR UPDATE ('total' first, then the day, always in that order).
+ */
+export async function reserveSponsor(input: {
+  prepId: string;
+  accountId: string;
+  purpose: string;
+  estimatedCostWei: bigint;
+  hypeUsdMicros: bigint;
+  now: Date;
+  limits?: SponsorLimits;
+}): Promise<{ ok: true; reservedMicros: bigint } | { ok: false; reason: SponsorRefusal }> {
+  const limits = input.limits ?? defaultLimits();
+  const cost = usdMicrosOf(input.estimatedCostWei, input.hypeUsdMicros);
+  const day = utcDay(input.now);
+  return db.transaction(async (tx) => {
+    const total = await lockBudget(tx, 'total');
+    const today = await lockBudget(tx, day);
+    const ops = await accountOpsToday(tx, input.accountId, day);
+    const reason = check(total, today, cost, ops, limits);
+    if (reason) return { ok: false as const, reason };
+    await tx.insert(sponsorSpend).values({
+      prepId: input.prepId,
+      accountId: input.accountId,
+      purpose: input.purpose,
+      day,
+      status: 'reserved',
+      reservedMicros: cost,
+      hypeUsdMicros: input.hypeUsdMicros,
+    });
+    await addToBudget(tx, 'total', 0n, cost);
+    await addToBudget(tx, day, 0n, cost);
+    return { ok: true as const, reservedMicros: cost };
+  });
+}
+
+/** Links a reservation to the UserOp hash once the op is sent. */
+export async function attachUserOpHash(prepId: string, userOpHash: Hex): Promise<void> {
+  try {
+    await db
+      .update(sponsorSpend)
+      .set({ userOpHash: userOpHash.toLowerCase(), updatedAt: new Date() })
+      .where(and(eq(sponsorSpend.prepId, prepId), eq(sponsorSpend.status, 'reserved')));
+  } catch (err) {
+    // the identical op (same hash) was prepared and sent twice: the first reservation covers it, free this one
+    const code =
+      (err as { code?: string; cause?: { code?: string } }).cause?.code ?? (err as { code?: string }).code;
+    if (code !== '23505') throw err;
+    await releaseSponsor(prepId);
+  }
+}
+
+type Finish = { kind: 'settle'; actualWei: bigint; hypeUsdMicros?: bigint } | { kind: 'release' };
+
+async function finish(where: { prepId: string } | { userOpHash: Hex }, how: Finish): Promise<boolean> {
+  const cond =
+    'prepId' in where
+      ? eq(sponsorSpend.prepId, where.prepId)
+      : eq(sponsorSpend.userOpHash, where.userOpHash.toLowerCase());
+  const [peek] = await db.select({ day: sponsorSpend.day }).from(sponsorSpend).where(cond);
+  if (!peek) return false;
+  return db.transaction(async (tx) => {
+    await lockBudget(tx, 'total');
+    await lockBudget(tx, peek.day);
+    const rows = await tx.select().from(sponsorSpend).where(cond).for('update');
+    const row = rows[0];
+    if (row?.status !== 'reserved') return false;
+    let actual = 0n;
+    if (how.kind === 'settle') {
+      actual = usdMicrosOf(how.actualWei, how.hypeUsdMicros ?? row.hypeUsdMicros);
+      if (actual > row.reservedMicros) {
+        logger.error(
+          { prepId: row.prepId, actual: String(actual), reserved: String(row.reservedMicros) },
+          'sponsored op cost more than reserved',
+        );
+      }
+    }
+    await tx
+      .update(sponsorSpend)
+      .set({
+        status: how.kind === 'settle' ? 'settled' : 'released',
+        actualMicros: how.kind === 'settle' ? actual : null,
+        updatedAt: new Date(),
+      })
+      .where(eq(sponsorSpend.id, row.id));
+    await addToBudget(tx, 'total', actual, -row.reservedMicros);
+    await addToBudget(tx, row.day, actual, -row.reservedMicros);
+    return true;
+  });
+}
+
+/** Settles a sponsored op to its actual on-chain cost (from the UserOp receipt). */
+export async function recordSponsored(
+  accountId: string,
+  userOpHash: Hex,
+  actualCostWei: bigint,
+  hypeUsdMicros: bigint,
+): Promise<void> {
+  const [row] = await db
+    .select({ accountId: sponsorSpend.accountId })
+    .from(sponsorSpend)
+    .where(eq(sponsorSpend.userOpHash, userOpHash.toLowerCase()));
+  if (!row || row.accountId !== accountId) return;
+  await finish({ userOpHash }, { kind: 'settle', actualWei: actualCostWei, hypeUsdMicros });
+}
+
+export const settleByPrep = (prepId: string, actualWei: bigint) =>
+  finish({ prepId }, { kind: 'settle', actualWei });
+/** Releases a reservation whose op was never sent or never mined. */
+export const releaseSponsor = (prepId: string) => finish({ prepId }, { kind: 'release' });
