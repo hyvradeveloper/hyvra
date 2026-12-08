@@ -5,3 +5,4 @@ kernel/=lib/kernel/src/
 kernel-test/=lib/kernel/test/
 solady/=lib/solady/src/
 ExcessivelySafeCall/=lib/ExcessivelySafeCall/src/
+account-abstraction/=lib/account-abstraction/

@@ -19,3 +19,8 @@ Kernel v3.3 is vendored from the GitHub tarball of the commit above (the source 
 against the implementation on 99901). Only `src/`, `LICENSE.txt` and `test/base/erc4337Util.sol` (EntryPoint v0.7
 creation code, deployed through the deterministic deployer in tests) are kept. Kernel is used only by tests: the
 policy imports its interfaces; nothing here deploys Kernel.
+
+account-abstraction: eth-infinitism/account-abstraction v0.7.0, from the npm package @account-abstraction/contracts@0.7.0
+(`npm pack`, 2026-12-08). Only `samples/VerifyingPaymaster.sol` and the core/interfaces files it imports are kept (GPL-3.0,
+see lib/account-abstraction/LICENSE.md). Fork only: todo 20's ForkDeploy deploys it on the local anvil (chain 31337) as
+the verifying paymaster the fork's sponsor proxy signs for; nothing here is deployed to a real chain.

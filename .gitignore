@@ -16,3 +16,6 @@ contracts/broadcast
 # local fork deployment records stay local; the real <chain>.json files are committed
 app/deployments/*-fork.json
 app/deployments/31337.json
+
+# todo 20: fork environment state, logs, keys and env files (local only)
+.fork/
