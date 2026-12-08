@@ -71,6 +71,32 @@ describe('hlClient', () => {
     expect(() => parseUsd('1.0000001')).toThrow();
   });
 
+  test('HL_API_URL override is used for every call, an explicit network or baseUrl wins (BACKLOG 51.3)', async () => {
+    const seen: string[] = [];
+    const f = async (u: string | URL | Request) => {
+      seen.push(String(u));
+      return new Response('{}');
+    };
+    const user = '0x1111111111111111111111111111111111111111';
+    const saved = hlSettings.apiUrl;
+    try {
+      hlSettings.apiUrl = 'http://127.0.0.1:8852';
+      await createHlClient({ user, fetch: f }).info({ type: 'meta' });
+      await createHlClient({ user, fetch: f, baseUrl: 'http://127.0.0.1:9' }).info({ type: 'meta' });
+      await createHlClient({ user, fetch: f, network: 'testnet' }).info({ type: 'meta' });
+      hlSettings.apiUrl = '';
+      await createHlClient({ user, fetch: f }).info({ type: 'meta' });
+    } finally {
+      hlSettings.apiUrl = saved;
+    }
+    expect(seen).toEqual([
+      'http://127.0.0.1:8852/info',
+      'http://127.0.0.1:9/info',
+      'https://api.hyperliquid-testnet.xyz/info',
+      'https://api.hyperliquid.xyz/info',
+    ]);
+  });
+
   test('usdSend signs the user-signed action with the rewards key', async () => {
     const signer = privateKeyToAccount(generatePrivateKey());
     type Sent = { action: Record<string, unknown>; nonce: number; signature: { r: Hex; s: Hex; v: number } };

@@ -164,6 +164,7 @@ export function decryptKeystore(json: string, password: string): Hex {
 export const hlSettings = {
   enabled: config.HYPERCORE_ROUTE_ENABLED,
   network: config.HL_NETWORK as HlNetwork,
+  apiUrl: config.HL_API_URL,
   keystore: config.HL_REWARDS_KEYSTORE,
   rewardsAddress: config.HL_REWARDS_ADDRESS,
   usdDecimals: config.HL_USD_DECIMALS,
@@ -210,6 +211,8 @@ export const FIND_WINDOW_MS = 10 * 60_000;
 
 export function createHlClient(opts: {
   network?: HlNetwork;
+  /** Explicit base URL; else the HL_API_URL override (only when no network is named), else the network's URL. */
+  baseUrl?: string;
   /** Rewards account (the `user` of ledger reads). */
   user: Address;
   signer?: LocalAccount;
@@ -217,7 +220,7 @@ export function createHlClient(opts: {
   timeoutMs?: number;
 }): HlClient {
   const net = opts.network ?? hlSettings.network;
-  const base = HL_NETWORKS[net].url;
+  const base = (opts.baseUrl ?? (opts.network ? '' : hlSettings.apiUrl)) || HL_NETWORKS[net].url;
   const doFetch: Fetch = opts.fetch ?? ((u, i) => fetch(u, i));
   const timeoutMs = opts.timeoutMs ?? hlSettings.timeoutMs;
 
