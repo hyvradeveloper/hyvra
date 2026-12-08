@@ -190,4 +190,28 @@ describe('buildReload', () => {
     execute(second);
     expect(allowance).toBe(maxUint256);
   });
+
+  test('BACKLOG 61: the sponsor notice reaches the caller with sponsored false', async () => {
+    const { accountId, card } = await seedCard(t.db);
+    const savedPrepare = buildDeps.prepare;
+    const notice = { code: 'SPONSOR_RELOAD_COOLDOWN' as const, message: 'cooldown' };
+    buildDeps.prepare = (async () => ({
+      id: crypto.randomUUID(),
+      userOp: {},
+      hash: `0x${'12'.repeat(32)}`,
+      challenge: 'c',
+      sponsored: false,
+      notice,
+    })) as unknown as typeof buildDeps.prepare;
+    try {
+      const r = await buildReload(accountId, card.id, 20_000_000n, false);
+      expect(r.sponsored).toBe(false);
+      expect(r.notice).toEqual(notice);
+    } finally {
+      buildDeps.prepare = savedPrepare;
+    }
+    // sponsored: no notice key
+    const ok = await buildReload(accountId, card.id, 20_000_000n, false);
+    expect(ok.notice).toBeUndefined();
+  });
 });

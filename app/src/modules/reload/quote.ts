@@ -5,6 +5,7 @@ import { accounts } from '../../db/schema';
 import { sendAlert } from '../../lib/alerts';
 import { AppError } from '../../lib/errors';
 import { publicClient } from '../../lib/viem';
+import { reloadOpenRefusal } from '../accounts/reloadGate';
 import { hypePrice, sponsorAllowed } from '../accounts/sponsor';
 import { microsToDecimal } from '../cards/domain';
 import { requireEscrow, utcDayOf } from './escrow';
@@ -27,9 +28,16 @@ export const feeOf = (amount: bigint, bps: number): bigint => (amount * BigInt(b
 const RELOAD_GAS = 400_000n;
 
 export const quoteDeps = {
+  gasPrice: (): Promise<bigint> => publicClient.getGasPrice(),
+  /**
+   * BACKLOG 61: the same answer reload.build gives. The build's sponsor also refuses a reload open while the account
+   * has an open order or a refund inside the cooldown (BACKLOG 56, reloadGate.ts); a quote that skipped that gate said
+   * "sponsored" for a build that came back unsponsored.
+   */
   async sponsored(accountId: string, now: Date): Promise<boolean> {
     try {
-      const gasPrice = await publicClient.getGasPrice();
+      if (await reloadOpenRefusal(accountId, now)) return false;
+      const gasPrice = await quoteDeps.gasPrice();
       return (await sponsorAllowed(RELOAD_GAS * gasPrice, hypePrice(now).usdMicros, now, accountId)).ok;
     } catch {
       return false;

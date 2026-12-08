@@ -14,7 +14,7 @@ import { accounts, cards } from '../../db/schema';
 import { AppError } from '../../lib/errors';
 import { publicClient } from '../../lib/viem';
 import { reloadEscrowAbi } from '../../shared/abi';
-import { prepareUserOp } from '../accounts/service';
+import { prepareUserOp, type SponsorNotice } from '../accounts/service';
 import type { Call, UnsignedUserOp } from '../accounts/userop';
 import { microsToDecimal } from '../cards/domain';
 import { FROZEN_MESSAGE } from '../cards/settings';
@@ -62,6 +62,8 @@ export async function buildReload(
   orderRef: Hex;
   challenge: string;
   sponsored: boolean;
+  /** Why the op is not sponsored (quota, paused, the BACKLOG 56 reload gate); absent when sponsored. */
+  notice?: SponsorNotice;
   quote: ReloadQuote;
 }> {
   const [card] = await db.select().from(cards).where(eq(cards.id, cardId));
@@ -132,6 +134,7 @@ export async function buildReload(
     orderRef,
     challenge: p.challenge,
     sponsored: p.sponsored,
+    ...(p.notice ? { notice: p.notice } : {}),
     quote,
   };
 }

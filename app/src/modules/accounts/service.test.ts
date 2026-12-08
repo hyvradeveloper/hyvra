@@ -214,6 +214,56 @@ describe('service', () => {
     expect((await t.db.select().from(sponsorSpend)).length).toBe(before);
   });
 
+  test('BACKLOG 61: a fresh 0-HYPE account reload (approve + open, initCode) is sponsored; a refund then gates it', async () => {
+    // 20c finding 4 on the fork: the account was the lifecycle row's, whose order had just been refunded, so the build
+    // hit the BACKLOG 56 cooldown (unsponsored by design) while sponsorAllowed (no gate) said ok. A really fresh
+    // account with no order must be sponsored on the 0-HYPE path.
+    const savedEscrow = reloadGateDeps.escrow;
+    const ESCROW = '0x00000000000000000000000000000000000000ee' as const;
+    reloadGateDeps.escrow = () => ESCROW;
+    chainMode = 'zeroHype';
+    code = '0x'; // counterfactual: the op carries initCode
+    try {
+      const a = await newAccount(0x6101);
+      const addr = `0x${(0x6101).toString(16).padStart(40, '0')}` as Hex;
+      await t.db.insert(accounts).values({ id: a.id, address: addr });
+      const RELOAD = [
+        {
+          to: '0x00000000000000000000000000000000000000ab' as Hex,
+          value: 0n,
+          data: `0x095ea7b3${'00'.repeat(64)}` as Hex,
+        },
+        { to: ESCROW, value: 0n, data: `${OPEN_SELECTOR}${'00'.repeat(96)}` as Hex },
+      ];
+      const r = await prepareUserOp(a.id, RELOAD, { purpose: 'reload' });
+      expect(r.userOp.factory).toBeDefined();
+      expect(r.notice).toBeUndefined();
+      expect(r.sponsored).toBe(true);
+      expect(r.userOp.paymaster).toBe(PM);
+      expect(r.userOp.verificationGasLimit).toBe(420_000n);
+      // the fork's sequence: that order is opened, then refunded; the next build is gated and says why
+      await t.db.insert(reloadOrders).values({
+        id: 61n,
+        accountId: a.id,
+        amount: '10000000',
+        fee: '50000',
+        status: 'open',
+        deadline: new Date(Date.now() + 600_000),
+      });
+      await seedRefund(t.db, 61n, new Date());
+      const g = await prepareUserOp(a.id, RELOAD, { purpose: 'reload' });
+      expect(g.sponsored).toBe(false);
+      expect(g.notice?.code).toBe('SPONSOR_RELOAD_COOLDOWN');
+      // a plain op from the same account stays sponsored (what the fork row saw)
+      expect((await prepareUserOp(a.id, CALL, { purpose: 'reload' })).sponsored).toBe(true);
+    } finally {
+      chainMode = 'ok';
+      reloadGateDeps.escrow = savedEscrow;
+      await t.db.delete(indexedLogs);
+      await t.db.delete(reloadOrders);
+    }
+  });
+
   test('BACKLOG 56: no sponsored reload open with an open order or within the refund cooldown', async () => {
     const savedEscrow = reloadGateDeps.escrow;
     const ESCROW = '0x00000000000000000000000000000000000000ee' as const;

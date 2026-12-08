@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test';
 import { setupTestDb, type TestDb } from '../../../test/db-setup';
+import { reloadOrders } from '../../db/schema';
 import type { AppError } from '../../lib/errors';
 import { closeRedis } from '../../lib/redis';
+import { seedRefund } from '../accounts/testkit';
 import { clearCardKeys, fakeEscrow, seedCard } from '../cards/testkit';
 import { setEscrow } from './escrow';
 import { feeOf, quoteDeps, quoteReload } from './quote';
@@ -76,4 +78,29 @@ test('a fee that differs from the rule is refused', async () => {
   const { accountId } = await seedCard(t.db);
   f.e.quote = async (amount) => ({ fee: 1n, total: amount + 1n });
   expect((await refusal(quoteReload(accountId, 5_000_000n))).code).toBe('UPSTREAM_UNAVAILABLE');
+});
+
+test('BACKLOG 61: the quote says unsponsored when the build would hit the reload gate (open order or cooldown)', async () => {
+  const { accountId } = await seedCard(t.db);
+  const savedGas = quoteDeps.gasPrice;
+  quoteDeps.gasPrice = async () => 1_000_000_000n;
+  try {
+    // the real check: no order yet, the gas pre-check passes
+    expect(await savedSponsored(accountId, new Date())).toBe(true);
+    await t.db.insert(reloadOrders).values({
+      id: 6101n,
+      accountId,
+      amount: '10000000',
+      fee: '50000',
+      status: 'open',
+      deadline: new Date(Date.now() + 600_000),
+    });
+    expect(await savedSponsored(accountId, new Date())).toBe(false);
+    await seedRefund(t.db, 6101n, new Date());
+    expect(await savedSponsored(accountId, new Date())).toBe(false);
+    // the cooldown passes: sponsored again
+    expect(await savedSponsored(accountId, new Date(Date.now() + 2 * 3600_000))).toBe(true);
+  } finally {
+    quoteDeps.gasPrice = savedGas;
+  }
 });

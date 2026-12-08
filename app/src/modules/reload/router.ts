@@ -63,6 +63,8 @@ export const reloadRouter = t.router({
         challenge: r.challenge,
         orderRef: r.orderRef,
         sponsored: r.sponsored,
+        // BACKLOG 61: the reason an op is not sponsored, so the site can say "pay the gas in HYPE" and why
+        notice: r.notice ?? null,
         quote: quoteView(r.quote),
       };
     }),
