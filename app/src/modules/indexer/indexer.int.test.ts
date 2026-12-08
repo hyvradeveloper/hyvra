@@ -16,7 +16,7 @@ import {
 } from 'viem';
 import { foundry } from 'viem/chains';
 import { setupTestDb, type TestDb } from '../../../test/db-setup';
-import { accounts, indexedLogs, reloadOrders } from '../../db/schema';
+import { accounts, indexedLogs, reloadOrders, usdcInflows } from '../../db/schema';
 import { closeRedis, getRedis } from '../../lib/redis';
 import { reloadEscrowAbi } from '../../shared/abi';
 import { type IndexerDeps, runLoop, viemIndexerClient } from './indexer';
@@ -181,6 +181,14 @@ const orderRow = async (id: bigint) =>
   (await t.db.select().from(reloadOrders).where(eq(reloadOrders.id, id)))[0];
 
 describe('indexer on anvil', () => {
+  test('USDC mint into the known account lands in usdc_inflows (real getLogs topic filter)', async () => {
+    const row = await waitFor(async () => (await t.db.select().from(usdcInflows))[0]);
+    expect(row.toAddress).toBe((user as string).toLowerCase() as Hex);
+    expect(row.fromAddress).toBe(`0x${'00'.repeat(20)}`);
+    expect(row.amount).toBe((10n ** 15n).toString());
+    expect(row.at.getTime()).toBeGreaterThan(Date.now() - 3_600_000);
+  });
+
   test('events land under 1s', async () => {
     const latencies: number[] = [];
     for (let i = 0; i < 20; i++) {

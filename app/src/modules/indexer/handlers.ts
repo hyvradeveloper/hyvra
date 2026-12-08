@@ -9,10 +9,10 @@ import {
   hyperLinks,
   reloadOrders,
   rewardLeaves,
+  usdcInflows,
 } from '../../db/schema';
 import type { Tx } from '../../db/types';
-import type { ContractKey } from '../../lib/contracts';
-import type { IndexedLog } from './abis';
+import type { IndexedLog, SourceKey } from './abis';
 import { snapshot, type Undo } from './pending';
 
 export type { IndexedLog } from './abis';
@@ -25,6 +25,7 @@ export type HandlerCtx = {
   /** Prefetched chain reads by key (`tier:<account>:<block>`, `float:<block>`). */
   reads: Map<string, unknown>;
   tokens: { usdc: Address; khype: Address };
+  chainId: number;
 };
 
 /** A log we decided not to apply (unknown account or order). Recorded as risk_events kind indexer_skip. */
@@ -122,7 +123,7 @@ export function routeOfAsset(asset: unknown, tokens: HandlerCtx['tokens']): stri
   return null;
 }
 
-export const HANDLERS: Partial<Record<`${ContractKey}:${string}`, Handler>> = {
+export const HANDLERS: Partial<Record<`${SourceKey}:${string}`, Handler>> = {
   // ---------------- ReloadEscrow
   'escrow:Opened': async (log, tx) => {
     const account = await accountId(tx, log.args.account);
@@ -256,6 +257,25 @@ export const HANDLERS: Partial<Record<`${ContractKey}:${string}`, Handler>> = {
   'staking:UnstakeStarted': setTier,
   'staking:Unstaked': setTier,
   'staking:PerksFunded': (log, tx) => audit(tx, log),
+
+  // ---------------- USDC Transfer into a known account (R4 inflow screening, BACKLOG 42)
+  'usdc:Transfer': async (log, tx, ctx) => {
+    await accountId(tx, log.args.to); // the fetch filters on known accounts; a removed one is skipped
+    const key = { chainId: ctx.chainId, txHash: hex(log.transactionHash), logIndex: log.logIndex };
+    const fresh = await tx
+      .insert(usdcInflows)
+      .values({
+        ...key,
+        blockNumber: log.blockNumber,
+        fromAddress: hex(log.args.from),
+        toAddress: hex(log.args.to),
+        amount: big(log.args.value).toString(),
+        at: ctx.blockTime(log.blockNumber),
+      })
+      .onConflictDoNothing()
+      .returning({ n: usdcInflows.logIndex });
+    return fresh.length ? [{ table: 'usdc_inflows', key, before: null }] : [];
+  },
 };
 
 /** Events whose handler needs `tierOf(account)` at the log's block. */

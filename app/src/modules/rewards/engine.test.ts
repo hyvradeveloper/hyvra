@@ -397,6 +397,7 @@ async function stakingEvent(eventName: 'Staked' | 'UnstakeStarted' | 'Unstaked',
   };
   const ctx: HandlerCtx = {
     blockTime: () => at,
+    chainId: 31337,
     reads: new Map([[`tier:${STAKER}:${blockNumber}`, tier]]),
     tokens: {
       usdc: '0x0000000000000000000000000000000000000001',

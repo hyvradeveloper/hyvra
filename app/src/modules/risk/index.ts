@@ -1,10 +1,9 @@
-import { eq } from 'drizzle-orm';
-import { type Address, getAddress, parseAbiItem } from 'viem';
+import { and, eq, gte } from 'drizzle-orm';
+import { type Address, getAddress } from 'viem';
 import { config } from '../../config';
 import { db } from '../../db/client';
-import { accounts, eligibility, riskEvents } from '../../db/schema';
+import { accounts, eligibility, riskEvents, usdcInflows } from '../../db/schema';
 import { logger } from '../../lib/logger';
-import { publicClient } from '../../lib/viem';
 import { cardCountryAllowed, stockCountryOpen } from './geofence';
 import { screenFor } from './screening';
 import { getProgramState } from './state';
@@ -22,30 +21,28 @@ export type RiskReason =
 type Ctx = { ipCountry: string | null };
 export type AllowReload = { ok: true } | { ok: false; reason: RiskReason; leftMicros?: bigint };
 
-const TRANSFER = parseAbiItem('event Transfer(address indexed from, address indexed to, uint256 value)');
-const CHUNK = 10_000n;
-const MAX_SOURCES = 50;
+/** R4: the inflow screening window, by block timestamp (Elysium RPC blocks are about 0.106 s, chain-facts F32). */
+export const INFLOW_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export const riskDeps = {
-  /** USDC senders to the account in the last RISK_INFLOW_LOOKBACK_BLOCKS blocks (R4, about 24 h). */
+  /**
+   * Distinct USDC senders into the account whose transfer block is at most 24 h old (R4). Read from `usdc_inflows`,
+   * which the indexer fills from USDC Transfer logs into known accounts (reorg-safe). No cap: a dust flood from many
+   * clean senders must not push a listed sender out of the screened set.
+   */
   async inflowSources(account: Address): Promise<Address[]> {
-    const back = BigInt(config.RISK_INFLOW_LOOKBACK_BLOCKS);
-    if (back === 0n || !config.USDC_ADDRESS) return [];
-    const head = await publicClient.getBlockNumber();
-    const from = head > back ? head - back : 0n;
-    const senders = new Set<Address>();
-    for (let start = from; start <= head && senders.size < MAX_SOURCES; start += CHUNK) {
-      const end = start + CHUNK - 1n > head ? head : start + CHUNK - 1n;
-      const logs = await publicClient.getLogs({
-        address: getAddress(config.USDC_ADDRESS),
-        event: TRANSFER,
-        args: { to: account },
-        fromBlock: start,
-        toBlock: end,
-      });
-      for (const l of logs) senders.add(getAddress(l.args.from as Address));
-    }
-    return [...senders].slice(0, MAX_SOURCES);
+    const since = new Date(Date.now() - INFLOW_WINDOW_MS);
+    const rows = await db
+      .selectDistinct({ from: usdcInflows.fromAddress })
+      .from(usdcInflows)
+      .where(
+        and(
+          eq(usdcInflows.chainId, config.CHAIN_ID),
+          eq(usdcInflows.toAddress, account.toLowerCase() as `0x${string}`),
+          gte(usdcInflows.at, since),
+        ),
+      );
+    return rows.map((r) => getAddress(r.from));
   },
 };
 
@@ -72,7 +69,7 @@ async function accountGate(accountId: string, where: string, screenInflow: boole
     try {
       sources = await riskDeps.inflowSources(getAddress(a.address));
     } catch (err) {
-      // the on-chain caps stay the limit; an RPC gap must not stop every reload
+      // the on-chain caps stay the limit; a DB read gap must not stop every reload
       logger.warn({ err: String(err), accountId }, 'risk: inflow sources unreadable, skipped');
     }
     for (const s of sources) {

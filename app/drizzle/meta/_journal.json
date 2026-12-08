@@ -50,6 +50,13 @@
       "when": 1796709829795,
       "tag": "0006_risk",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796711784255,
+      "tag": "0007_usdc_inflows",
+      "breakpoints": true
     }
   ]
 }

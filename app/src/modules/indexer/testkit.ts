@@ -6,17 +6,24 @@ import {
   type Hex,
   keccak256,
   type Log,
+  pad,
+  toEventSelector,
   toHex,
 } from 'viem';
+
+const TRANSFER_TOPIC = toEventSelector('Transfer(address,address,uint256)');
+
 import { reloadEscrowAbi } from '../../shared/abi';
 import type { IndexerClient } from './indexer';
 
 /** An in-memory chain for indexer unit tests: blocks with hashes, logs, and a movable head. */
-export function mockChain() {
+export function mockChain(opts: { timestamp?: (n: number) => bigint } = {}) {
   let forks = 0;
   const forkOf = new Map<number, number>();
   const hashOf = (n: number): Hex => keccak256(toHex(`block:${n}:${forkOf.get(n) ?? 0}`));
   const logs: Log[] = [];
+  const inRange = (from: bigint, to: bigint) =>
+    logs.filter((l) => (l.blockNumber ?? 0n) >= from && (l.blockNumber ?? 0n) <= to);
   const state = {
     head: 0,
     calls: { getBlockNumber: 0, getLogs: 0 },
@@ -37,11 +44,25 @@ export function mockChain() {
     async getBlock({ blockNumber }) {
       const n = Number(blockNumber);
       if (n > state.head) throw new Error('block not found');
-      return { number: blockNumber, hash: hashOf(n), timestamp: BigInt(1_800_000_000 + n) };
+      return {
+        number: blockNumber,
+        hash: hashOf(n),
+        timestamp: opts.timestamp?.(n) ?? BigInt(1_800_000_000 + n),
+      };
     },
-    async getLogs({ fromBlock, toBlock }) {
+    async getLogs({ address, fromBlock, toBlock }) {
       state.calls.getLogs++;
-      return logs.filter((l) => (l.blockNumber ?? 0n) >= fromBlock && (l.blockNumber ?? 0n) <= toBlock);
+      const want = new Set(address.map((a) => a.toLowerCase()));
+      return inRange(fromBlock, toBlock).filter((l) => want.has(l.address.toLowerCase()));
+    },
+    async getTransfersTo({ token, to, fromBlock, toBlock }) {
+      const want = new Set(to.map((a) => pad(a.toLowerCase() as Hex)));
+      return inRange(fromBlock, toBlock).filter(
+        (l) =>
+          l.address.toLowerCase() === token.toLowerCase() &&
+          l.topics[0] === TRANSFER_TOPIC &&
+          want.has(String(l.topics[2]).toLowerCase() as Hex),
+      );
     },
     async readTier() {
       return 1;

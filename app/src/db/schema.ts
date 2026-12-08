@@ -555,3 +555,30 @@ export const programState = pgTable(
   },
   (t) => [check('program_state_active_chk', sql`${t.active} in ('primary', 'backup', 'paused')`)],
 );
+
+// ------------------------------------------------------------- BACKLOG 42 (R4 inflow screening)
+
+/**
+ * USDC Transfer logs into a known Hyvra account, written by the indexer (reorg-safe through its undo journal).
+ * R4 screens the senders with `at >= now - 24 h`: a window by block TIMESTAMP, never by block count (chain-facts F32).
+ */
+export const usdcInflows = pgTable(
+  'usdc_inflows',
+  {
+    chainId: integer('chain_id').notNull(),
+    txHash: text('tx_hash').notNull(),
+    logIndex: integer('log_index').notNull(),
+    blockNumber: bigint('block_number', { mode: 'number' }).notNull(),
+    fromAddress: bytea('from_address').notNull(),
+    toAddress: bytea('to_address').notNull(),
+    /** USDC micros. */
+    amount: units('amount').notNull(),
+    /** Block timestamp of the transfer. */
+    at: ts('at').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.chainId, t.txHash, t.logIndex] }),
+    isInt('usdc_inflows_amount', t.amount),
+    index('usdc_inflows_to_at_idx').on(t.toAddress, t.at),
+  ],
+);

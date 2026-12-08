@@ -7,6 +7,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Risk: the reload-open inflow screen covers the last 24 h by block timestamp. The indexer now records USDC Transfer
+  logs into known accounts in `usdc_inflows` (reorg-safe), and the screen reads senders with `at >= now - 24 h`.
+  The old scan sized the window as 43,200 blocks, about 76 min on Elysium's 0.106 s blocks; `RISK_INFLOW_LOOKBACK_BLOCKS`
+  is removed (BACKLOG 42).
 - Reward engine: with the HyperCore route off, a saved Hyperliquid share is computed as Elysium USDC, so the leaves and
   the `rewards.preview` match what delivery pays (BACKLOG 40).
 - Reward engine: the tier is the minimum over the epoch from staking events, not the latest one, so staking just

@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import type { Redis } from 'ioredis';
-import { type Address, erc20Abi, getAddress, type Hex, type Log } from 'viem';
+import { type Address, erc20Abi, getAddress, type Hex, type Log, parseAbiItem } from 'viem';
 import { config } from '../../config';
 import { db as defaultDb } from '../../db/client';
-import { indexedLogs, riskEvents } from '../../db/schema';
+import { accounts, indexedLogs, riskEvents } from '../../db/schema';
 import type { Db } from '../../db/types';
 import { sendAlert } from '../../lib/alerts';
 import { type ContractKey, contractAddresses } from '../../lib/contracts';
@@ -12,7 +12,7 @@ import { logger as defaultLogger } from '../../lib/logger';
 import { getRedis } from '../../lib/redis';
 import { logsClient } from '../../lib/viem';
 import { hyvrStakingAbi } from '../../shared/abi';
-import { decodeLog, type IndexedLog } from './abis';
+import { decodeLog, type IndexedLog, type SourceKey, USDC_KEY } from './abis';
 import { type BlockRef, pushRecent, RECENT_KEEP, readCursor, writeCursor, writeStatus } from './cursor';
 import { HANDLERS, type HandlerCtx, SkipError, TIER_EVENTS } from './handlers';
 import { encodeUndo, rollbackAbove } from './pending';
@@ -25,6 +25,9 @@ export const LOCK_KEY = 'lock:indexer';
 export const LOCK_TTL_MS = 15_000;
 /** No new block for this long raises `indexer_stall` and the API marks reads stale. */
 export const STALL_MS = 10_000;
+/** Recipients per USDC Transfer getLogs call (an OR list on the `to` topic). */
+export const INFLOW_TO_BATCH = 100;
+const TRANSFER = parseAbiItem('event Transfer(address indexed from, address indexed to, uint256 value)');
 
 /** The slice of a viem public client the indexer needs (mockable). */
 export interface IndexerClient {
@@ -33,6 +36,8 @@ export interface IndexerClient {
     blockNumber: bigint;
   }): Promise<{ number: bigint | null; hash: Hex | null; timestamp: bigint }>;
   getLogs(args: { address: Address[]; fromBlock: bigint; toBlock: bigint }): Promise<Log[]>;
+  /** `token` Transfer logs whose `to` is in the list (R4 inflow screening). */
+  getTransfersTo(args: { token: Address; to: Address[]; fromBlock: bigint; toBlock: bigint }): Promise<Log[]>;
   readTier(account: Address, blockNumber: bigint): Promise<number>;
   readBalance(token: Address, holder: Address, blockNumber: bigint): Promise<bigint>;
 }
@@ -72,6 +77,15 @@ export function viemIndexerClient(
     getBlock: ({ blockNumber }) => logsClient.getBlock({ blockNumber }),
     getLogs: ({ address, fromBlock, toBlock }) =>
       logsClient.getLogs({ address, fromBlock, toBlock }) as Promise<Log[]>,
+    getTransfersTo: ({ token, to, fromBlock, toBlock }) =>
+      // the generic event typing does not survive the Pick<> above; the call shape is viem's getLogs with an event
+      logsClient.getLogs({
+        address: token,
+        event: TRANSFER,
+        args: { to },
+        fromBlock,
+        toBlock,
+      } as never) as Promise<Log[]>,
     async readTier(account, blockNumber) {
       if (!contracts.staking) throw new Error('staking not configured');
       const tier = await logsClient.readContract({
@@ -131,8 +145,17 @@ export class LockLostError extends Error {
 const sleeper = (deps: IndexerDeps) =>
   deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
 
-/** R3: getLogs for [from, min(from+chunk-1, head)], halving on a range error, backing off on 429. */
-export async function fetchChunk(deps: IndexerDeps, from: number, head: number, size: number) {
+/**
+ * R3: getLogs for [from, min(from+chunk-1, head)], halving on a range error, backing off on 429. `inflowTo` adds the
+ * USDC Transfer logs into those accounts over the same range (BACKLOG 42), under the same retry rules.
+ */
+export async function fetchChunk(
+  deps: IndexerDeps,
+  from: number,
+  head: number,
+  size: number,
+  inflowTo: Address[] = [],
+) {
   let chunk = size;
   let backoffs = 0;
   for (;;) {
@@ -144,6 +167,17 @@ export async function fetchChunk(deps: IndexerDeps, from: number, head: number, 
         fromBlock: BigInt(from),
         toBlock: BigInt(to),
       });
+      for (let i = 0; i < inflowTo.length; i += INFLOW_TO_BATCH) {
+        deps.guard?.();
+        logs.push(
+          ...(await deps.client.getTransfersTo({
+            token: deps.tokens.usdc,
+            to: inflowTo.slice(i, i + INFLOW_TO_BATCH),
+            fromBlock: BigInt(from),
+            toBlock: BigInt(to),
+          })),
+        );
+      }
       return { logs, to, chunk };
     } catch (err) {
       if (isRateLimitError(err)) {
@@ -218,15 +252,18 @@ export async function runOnce(deps: IndexerDeps): Promise<RunResult> {
     reorg = true;
   }
 
-  const byAddress = new Map<string, ContractKey>(
+  const byAddress = new Map<string, SourceKey>(
     Object.entries(deps.contracts).map(([k, a]) => [String(a).toLowerCase(), k as ContractKey]),
   );
+  byAddress.set(deps.tokens.usdc.toLowerCase(), USDC_KEY);
+  // R4 (BACKLOG 42): USDC transfers into the accounts known at the start of the pass are indexed with their block time
+  const inflowTo = (await db.select({ a: accounts.address }).from(accounts)).map((r) => getAddress(r.a));
   const first = cursor.last + 1;
   let from = first;
   let total = 0;
   let size = deps.logChunk;
   while (from <= head) {
-    const { logs, to, chunk } = await fetchChunk(deps, from, head, size);
+    const { logs, to, chunk } = await fetchChunk(deps, from, head, size, inflowTo);
     size = chunk;
 
     // the dense hash window for reorg detection, and block times
@@ -293,6 +330,7 @@ export async function runOnce(deps: IndexerDeps): Promise<RunResult> {
       blockTime: (n) => blocks.get(n)?.time ?? new Date(0),
       reads,
       tokens: deps.tokens,
+      chainId: deps.chainId,
     };
 
     deps.guard?.();

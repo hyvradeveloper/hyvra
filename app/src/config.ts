@@ -257,8 +257,6 @@ const envSchema = z
     RISK_GLOBAL_DAY_MICROS: micros(5_000_000_000n),
     /** An account younger than this has the per-account mirror cap (spec 10: 7 days). */
     RISK_NEW_ACCOUNT_DAYS: z.coerce.number().int().min(1).max(365).default(7),
-    /** Blocks of USDC inflow history screened at reload open (about 24 h). 0 turns the inflow screen off. */
-    RISK_INFLOW_LOOKBACK_BLOCKS: z.coerce.number().int().min(0).max(1_000_000).default(43_200),
     TELEGRAM_BOT_TOKEN: z.string().default(''),
     TELEGRAM_OPS_CHAT_ID: z.string().default(''),
     /** status.public chain-read cache (seconds). */

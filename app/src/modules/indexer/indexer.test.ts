@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { eq } from 'drizzle-orm';
-import type { Address, Log } from 'viem';
+import { type Address, erc20Abi, type Log } from 'viem';
 import { setupTestDb, type TestDb } from '../../../test/db-setup';
-import { accounts, auditLog, indexedLogs, kv, reloadOrders, riskEvents } from '../../db/schema';
+import { accounts, auditLog, indexedLogs, kv, reloadOrders, riskEvents, usdcInflows } from '../../db/schema';
 import { closeRedis, getRedis } from '../../lib/redis';
 import { CURSOR_KEY } from './cursor';
 import { fetchChunk, type IndexerDeps, MIN_CHUNK, POLL_MS, runLoop, runOnce } from './indexer';
@@ -12,6 +12,8 @@ let t: TestDb;
 const ESCROW = '0x00000000000000000000000000000000000e5c00' as Address;
 const ALICE = '0x00000000000000000000000000000000000a11ce' as Address;
 const BOB = '0x0000000000000000000000000000000000000b0b' as Address;
+const USDC = '0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65' as Address;
+const SENDER = '0x0000000000000000000000000000000000005e4d' as Address;
 
 beforeAll(async () => {
   t = await setupTestDb();
@@ -37,7 +39,7 @@ function deps(client: IndexerDeps['client'], over: Partial<IndexerDeps> = {}): I
     confirmations: 2,
     logChunk: 2000,
     tokens: {
-      usdc: '0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65',
+      usdc: USDC,
       khype: '0x248888d396a546a69a188f3deb476964e581e9d0',
     },
     sleep: async () => {},
@@ -57,6 +59,23 @@ const opened = (
     abi: reloadEscrowAbi as never,
     eventName: 'Opened',
     args: openedArgs(id, account),
+    block,
+    logIndex,
+    blockHash: chain.state.hashOf(block),
+  });
+
+const transfer = (
+  chain: ReturnType<typeof mockChain>,
+  to: Address,
+  block: number,
+  value = 5_000_000n,
+  logIndex = 0,
+) =>
+  rawLog({
+    address: USDC,
+    abi: erc20Abi as never,
+    eventName: 'Transfer',
+    args: { from: SENDER, to, value },
     block,
     logIndex,
     blockHash: chain.state.hashOf(block),
@@ -211,5 +230,42 @@ describe('indexer', () => {
     cb.abort();
     await lb;
     expect(await getRedis().get(lockKey)).toBeNull();
+  });
+
+  test('USDC inflow into a known account is indexed with its block time; an unknown recipient is not', async () => {
+    const chain = mockChain();
+    chain.state.head = 10;
+    chain.state.logs.push(transfer(chain, ALICE, 4), transfer(chain, BOB, 5));
+    const r = await runOnce(deps(chain.client));
+    expect(r.logs).toBe(1);
+    const rows = await t.db.select().from(usdcInflows);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      chainId: 31337,
+      blockNumber: 4,
+      fromAddress: SENDER,
+      toAddress: ALICE,
+      amount: '5000000',
+      at: new Date((1_800_000_000 + 4) * 1000),
+    });
+    // BOB has no account: the transfer is never fetched, so no inflow, log or skip row
+    const logs = await t.db.select().from(indexedLogs);
+    expect(logs.map((l) => [l.contract, l.event, l.blockNumber])).toEqual([['usdc', 'Transfer', 4]]);
+    expect(await t.db.select().from(riskEvents)).toHaveLength(0);
+  });
+
+  test('reorg removes the USDC inflow row', async () => {
+    const chain = mockChain();
+    chain.state.head = 10;
+    chain.state.logs.push(transfer(chain, ALICE, 9));
+    const d = deps(chain.client);
+    await runOnce(d);
+    expect(await t.db.select().from(usdcInflows)).toHaveLength(1);
+    chain.state.reorg(8);
+    chain.state.head = 12;
+    const r = await runOnce(d);
+    expect(r.reorg).toBe(true);
+    expect(await t.db.select().from(usdcInflows)).toHaveLength(0);
+    expect(await t.db.select().from(indexedLogs)).toHaveLength(0);
   });
 });

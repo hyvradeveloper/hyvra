@@ -9,6 +9,7 @@ import {
   indexedLogs,
   reloadOrders,
   rewardLeaves,
+  usdcInflows,
 } from '../../db/schema';
 import type { Tx } from '../../db/types';
 import { dec, enc } from './codec';
@@ -28,6 +29,7 @@ export const JOURNAL_TABLES = {
   accounts: { table: accounts, cols: col(accounts), key: ['id'] },
   audit_log: { table: auditLog, cols: col(auditLog), key: ['id'] },
   floats: { table: floats, cols: col(floats), key: ['chain', 'asset', 'balance', 'at'] },
+  usdc_inflows: { table: usdcInflows, cols: col(usdcInflows), key: ['chainId', 'txHash', 'logIndex'] },
 } as const satisfies Record<string, Entry>;
 export type JournalTable = keyof typeof JOURNAL_TABLES;
 
