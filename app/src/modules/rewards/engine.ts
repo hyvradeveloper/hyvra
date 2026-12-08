@@ -2,7 +2,7 @@ import { and, sql as dsql, eq, inArray, isNotNull, lt, notInArray } from 'drizzl
 import { type Address, erc20Abi } from 'viem';
 import { config } from '../../config';
 import { db } from '../../db/client';
-import { accounts, cards, epochRoutes, epochs, hyperLinks, rewardLeaves } from '../../db/schema';
+import { accounts, auditLog, cards, epochRoutes, epochs, hyperLinks, rewardLeaves } from '../../db/schema';
 import type { Tx } from '../../db/types';
 import { AppError } from '../../lib/errors';
 import { publicClient } from '../../lib/viem';
@@ -16,6 +16,7 @@ import {
   type Mix,
   type PerAccount,
   ROUTES,
+  type Tier,
   zeroRoutes,
 } from './types';
 
@@ -197,7 +198,60 @@ export async function linkedAccounts(ids: string[], q: Tx = db): Promise<Set<str
   return new Set(rows.filter((r) => r.addr && r.at && !r.pend).map((r) => r.id));
 }
 
-/** DB reads for the window, then the pure core. Accounts with nothing owed and no credit are left out. */
+/** Indexer audit actions that carry the account's tier after the event (handlers.ts setTier). */
+export const TIER_ACTIONS = ['staking.Staked', 'staking.UnstakeStarted', 'staking.Unstaked'];
+
+/**
+ * Minimum staking tier over the window (SECURITY.md: "Tiers in the reward engine use the minimum active stake over the
+ * epoch from staking events"). Tier at the window start is the tier after the last staking event before it (0 when
+ * there is none); every staking event inside [start, end) can only lower it. Events at or after the end are ignored, so
+ * a stake made before the run computes (after the window closes) counts from the next epoch, and a stake added
+ * mid-epoch counts only from the epoch after. A row without a tier counts as tier 0 (fail low).
+ */
+export async function minTiers(addresses: string[], w: EpochWindow, q: Tx = db): Promise<Map<string, Tier>> {
+  const subs = [...new Set(addresses.map((a) => a.toLowerCase()))];
+  const out = new Map<string, Tier>();
+  if (subs.length === 0) return out;
+  const rows = await q
+    .select({ subject: auditLog.subject, details: auditLog.details })
+    .from(auditLog)
+    .where(
+      and(
+        inArray(auditLog.action, TIER_ACTIONS),
+        inArray(auditLog.subject, subs),
+        dsql`(${auditLog.details}->>'at')::timestamptz < ${w.end.toISOString()}::timestamptz`,
+      ),
+    );
+  type Ev = { at: number; block: number; logIndex: number; tier: Tier };
+  const bySub = new Map<string, Ev[]>();
+  for (const r of rows) {
+    const d = (r.details ?? {}) as Record<string, unknown>;
+    const raw = Number(d.tier);
+    const ev: Ev = {
+      at: Date.parse(String(d.at)),
+      block: Number(d.block ?? 0),
+      logIndex: Number(d.logIndex ?? 0),
+      tier: Number.isInteger(raw) && raw >= 0 && raw <= 3 ? asTier(raw) : (0 as Tier),
+    };
+    const list = bySub.get(r.subject as string) ?? [];
+    list.push(ev);
+    bySub.set(r.subject as string, list);
+  }
+  const start = w.start.getTime();
+  for (const s of subs) {
+    const evs = (bySub.get(s) ?? []).sort((a, b) => a.block - b.block || a.logIndex - b.logIndex);
+    let atStart: Tier = 0 as Tier;
+    let min: Tier | null = null;
+    for (const e of evs) {
+      if (e.at < start) atStart = e.tier;
+      else min = min === null || e.tier < min ? e.tier : min;
+    }
+    out.set(s, (min === null || atStart < min ? atStart : min) as Tier);
+  }
+  return out;
+}
+
+/** DB reads for the window, then the pure core. Accounts with nothing owed and no credit are left out. Tier is minTiers, not accounts.tier. */
 export async function computeEpoch(w: EpochWindow, poolMicros: bigint, q: Tx = db): Promise<EngineResult> {
   const holders = await q
     .select({ id: accounts.id, address: accounts.address, tier: accounts.tier })
@@ -213,10 +267,15 @@ export async function computeEpoch(w: EpochWindow, poolMicros: bigint, q: Tx = d
       .where(inArray(accounts.id, missing));
     for (const m of more) byId.set(m.id, m);
   }
+  const tiers = await minTiers(
+    [...byId.values()].map((h) => h.address),
+    w,
+    q,
+  );
   const values: AccountValue[] = [];
   for (const h of byId.values()) {
     const s = await eligibleSpend(h.id, w, q);
-    const tier = asTier(h.tier);
+    const tier = tiers.get(h.address.toLowerCase()) ?? (0 as Tier);
     const owed = owedFor(s.micros, tier);
     const credit = credits.get(h.id) ?? 0n;
     if (owed === 0n && credit === 0n) continue;

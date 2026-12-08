@@ -5,6 +5,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Reward engine: the tier is the minimum over the epoch from staking events, not the latest one, so staking just
+  before a run and unstaking after it no longer earns the higher tier (audit ind2-L1).
+
 ### Added
 
 - Reward engine: eligible spend from the card feed (refunds netted, excluded MCCs) or the spent-reload fallback,

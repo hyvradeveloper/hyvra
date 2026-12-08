@@ -1,10 +1,12 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
+import { eq } from 'drizzle-orm';
 import fc from 'fast-check';
 import type { Address } from 'viem';
 import { setupTestDb, type TestDb } from '../../../test/db-setup';
 import {
   accounts,
+  auditLog,
   cardBalances,
   cardOperations,
   cards,
@@ -15,6 +17,7 @@ import {
   reloadOrders,
   rewardLeaves,
 } from '../../db/schema';
+import { HANDLERS, type HandlerCtx, type IndexedLog } from '../indexer/handlers';
 import {
   computeCore,
   computeEpoch,
@@ -22,6 +25,7 @@ import {
   engineDeps,
   finalWindow,
   lastClosedWindow,
+  minTiers,
   openEpoch,
   readPool,
   windowFor,
@@ -201,6 +205,14 @@ test('computeEpoch reads feed, spent-reload, tiers, links, credits and mixes fro
       .values({ address: `0x${n.toString(16).padStart(40, '0')}`, tier })
       .returning();
     const id = (a as { id: string }).id;
+    // the tier comes from staking events (minimum over the epoch), so stake it before the window opens
+    if (tier > 0)
+      await t.db.insert(auditLog).values({
+        actor: 'indexer',
+        action: 'staking.Staked',
+        subject: `0x${n.toString(16).padStart(40, '0')}`,
+        details: { tier, at: new Date(w.start.getTime() - 60_000).toISOString(), block: 1, logIndex: 0 },
+      });
     const [c] = await t.db
       .insert(cards)
       .values({ accountId: id, provider: 'mock', status: 'issued' })
@@ -317,4 +329,119 @@ test('computeEpoch reads feed, spent-reload, tiers, links, credits and mixes fro
     'elysium:USDC': 1_350_000n + 600_000n + 5_000_000n,
     'hypercore:USDC': 200_000n,
   });
+});
+
+// ------------------------------------------------------------------ ind2-L1: minimum tier over the epoch
+// SECURITY.md (HYVRStaking unstake delay row): "Tiers in the reward engine use the minimum active stake over the epoch
+// from staking events, so a short delay cannot be used to game a snapshot".
+
+const STAKER = '0x00000000000000000000000000000000000057a1' as const;
+let nextBlock = 10;
+
+/** Runs the real indexer handler for a staking event at `at` whose tierOf read after the block is `tier`. */
+async function stakingEvent(eventName: 'Staked' | 'UnstakeStarted' | 'Unstaked', tier: number, at: Date) {
+  const blockNumber = nextBlock++;
+  const log: IndexedLog = {
+    contract: 'staking',
+    address: '0x0000000000000000000000000000000000005a4e',
+    eventName,
+    args: { account: STAKER, amount: 1n },
+    blockNumber,
+    blockHash: `0x${blockNumber.toString(16).padStart(64, '0')}`,
+    logIndex: 0,
+    transactionHash: `0x${(blockNumber + 1000).toString(16).padStart(64, '0')}`,
+  };
+  const ctx: HandlerCtx = {
+    blockTime: () => at,
+    reads: new Map([[`tier:${STAKER}:${blockNumber}`, tier]]),
+    tokens: {
+      usdc: '0x0000000000000000000000000000000000000001',
+      khype: '0x0000000000000000000000000000000000000002',
+    },
+  };
+  const h = HANDLERS[`staking:${eventName}`];
+  if (!h) throw new Error('no handler');
+  await t.db.transaction((tx) => h(log, tx, ctx));
+}
+
+async function staker(): Promise<string> {
+  const [a] = await t.db.insert(accounts).values({ address: STAKER }).returning();
+  return (a as { id: string }).id;
+}
+
+test('ind2-L1: the staking handler records the tier after the event and the block time', async () => {
+  rewardSettings.launchEpochStart = '2026-12-14T00:00:00Z';
+  const id = await staker();
+  const at = new Date('2026-12-13T12:00:00Z');
+  await stakingEvent('Staked', 2, at);
+  const [row] = await t.db.select().from(auditLog).where(eq(auditLog.action, 'staking.Staked'));
+  expect(row?.subject).toBe(STAKER);
+  expect(row?.details).toMatchObject({ tier: 2, at: at.toISOString() });
+  const [a] = await t.db.select({ tier: accounts.tier }).from(accounts).where(eq(accounts.id, id));
+  expect(a?.tier).toBe(2);
+});
+
+test('ind2-L1: stake just before the run, unstake after: the lower tier', async () => {
+  rewardSettings.launchEpochStart = '2026-12-14T00:00:00Z';
+  await staker();
+  const w = windowFor(1);
+  // window closed, the run has not computed yet: stake tier 3, unstake once the run is done
+  await stakingEvent('Staked', 3, new Date(w.end.getTime() + 5 * 60_000));
+  expect((await minTiers([STAKER], w, t.db)).get(STAKER)).toBe(0);
+  await stakingEvent('UnstakeStarted', 0, new Date(w.end.getTime() + 30 * 60_000));
+  expect((await minTiers([STAKER], w, t.db)).get(STAKER)).toBe(0);
+  // the same trick with the stake one minute before the window closes: still the lower tier
+  await stakingEvent('Staked', 3, new Date(windowFor(2).end.getTime() - 60_000));
+  expect((await minTiers([STAKER], windowFor(2), t.db)).get(STAKER)).toBe(0);
+});
+
+test('ind2-L1: a stake held all epoch keeps its tier; an unstake mid-epoch drops it', async () => {
+  rewardSettings.launchEpochStart = '2026-12-14T00:00:00Z';
+  await staker();
+  const w1 = windowFor(1);
+  await stakingEvent('Staked', 2, new Date(w1.start.getTime() - 3_600_000));
+  expect((await minTiers([STAKER], w1, t.db)).get(STAKER)).toBe(2);
+  const w2 = windowFor(2);
+  await stakingEvent('UnstakeStarted', 0, new Date(w2.start.getTime() + 3_600_000));
+  await stakingEvent('Staked', 2, new Date(w2.start.getTime() + 2 * 3_600_000));
+  expect((await minTiers([STAKER], w1, t.db)).get(STAKER)).toBe(2);
+  expect((await minTiers([STAKER], w2, t.db)).get(STAKER)).toBe(0);
+  expect((await minTiers([STAKER], windowFor(3), t.db)).get(STAKER)).toBe(2);
+});
+
+test('ind2-L1: a stake added mid-epoch counts only from the epoch after', async () => {
+  rewardSettings.launchEpochStart = '2026-12-14T00:00:00Z';
+  const id = await staker();
+  const w1 = windowFor(1);
+  await stakingEvent('Staked', 1, new Date(w1.start.getTime() - 60_000));
+  await stakingEvent('Staked', 3, new Date(w1.start.getTime() + 6 * 3_600_000));
+  expect((await minTiers([STAKER], w1, t.db)).get(STAKER)).toBe(1);
+  expect((await minTiers([STAKER], windowFor(2), t.db)).get(STAKER)).toBe(3);
+  // accounts.tier says 3 now, but the engine pays epoch 1 at tier 1: 100 USD spend -> 1.25 USD, not 2.00
+  const [c] = await t.db
+    .insert(cards)
+    .values({ accountId: id, provider: 'mock', status: 'issued' })
+    .returning();
+  const card = (c as { id: string }).id;
+  const at = (min: number) => new Date(w1.start.getTime() + min * 60_000);
+  for (let h = 1; h <= 24; h++)
+    await t.db.insert(cardBalances).values({ cardId: card, at: at(h * 60), balance: '0' });
+  await t.db.insert(cardTxns).values({
+    id: 's1',
+    cardId: card,
+    at: at(400),
+    amount: '-100000000',
+    currency: 'USD',
+    mcc: '5411',
+    status: 'completed',
+  });
+  const r = await computeEpoch(w1, 1_000_000_000n, t.db);
+  expect(r.perAccount[0]).toMatchObject({ accountId: id, tier: 1, owedMicros: 1_250_000n });
+});
+
+test('ind2-L1: no staking events is tier 0, whatever accounts.tier says', async () => {
+  rewardSettings.launchEpochStart = '2026-12-14T00:00:00Z';
+  await t.db.insert(accounts).values({ address: STAKER, tier: 3 });
+  expect((await minTiers([STAKER], windowFor(1), t.db)).get(STAKER)).toBe(0);
+  expect((await minTiers([], windowFor(1), t.db)).size).toBe(0);
 });

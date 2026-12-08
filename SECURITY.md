@@ -247,7 +247,10 @@ Todo 13, `app/src/modules/rewards/`. All amounts are integer micros (USD and USD
   with no later sample counts 0; the total is capped at the sum reloaded in the window (it never credits spend of
   older money). The leaves file marks these accounts `method: spent_reload`.
 - `owed = floor(spend * REWARD_BASE_RATE_BPS * tierMultiplierBps(tier) / 1e8)`; base 100 bps, tiers 10000, 12500,
-  15000, 20000 (1.0% to 2.0%). Tier is `accounts.tier` (from staking events) when the run computes.
+  15000, 20000 (1.0% to 2.0%). Tier is the minimum over the epoch window (`minTiers`): the tier after the last staking
+  event before the window opens (0 if none), lowered by any staking event inside the window; events after the window
+  closes do not count, so a stake made before the run and unstaked after it, or added mid-epoch, earns the higher tier
+  only from the next epoch. The indexer records the tier and block time of every staking event in `audit_log`.
 - Pool = `RewardVault` USDC `balanceOf` minus reserved (unpaid HyperCore fallback credits + route totals drawn for an
   epoch not yet posted). The vault balance is the only source; a failed read stops the run (fail closed). Rewards
   never come from user balances (test `engine.test.ts: pool source is the vault only`).

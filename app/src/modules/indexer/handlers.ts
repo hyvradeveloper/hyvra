@@ -45,7 +45,12 @@ async function accountId(tx: Tx, address: unknown): Promise<string> {
 }
 
 /** audit_log row for an event the app only records (the keeper reads that state on chain). */
-async function audit(tx: Tx, log: IndexedLog, subject?: unknown): Promise<Undo[]> {
+async function audit(
+  tx: Tx,
+  log: IndexedLog,
+  subject?: unknown,
+  extra: Record<string, unknown> = {},
+): Promise<Undo[]> {
   const details = Object.fromEntries(
     Object.entries(log.args).map(([k, v]) => [k, typeof v === 'bigint' ? v.toString() : v]),
   );
@@ -55,7 +60,13 @@ async function audit(tx: Tx, log: IndexedLog, subject?: unknown): Promise<Undo[]
       actor: 'indexer',
       action: `${log.contract}.${log.eventName}`,
       subject: subject === undefined ? null : String(subject).toLowerCase(),
-      details: { ...details, block: log.blockNumber, tx: log.transactionHash, logIndex: log.logIndex },
+      details: {
+        ...details,
+        ...extra,
+        block: log.blockNumber,
+        tx: log.transactionHash,
+        logIndex: log.logIndex,
+      },
     })
     .returning({ id: auditLog.id });
   return row ? [{ table: 'audit_log', key: { id: row.id }, before: null }] : [];
@@ -97,7 +108,9 @@ async function setTier(log: IndexedLog, tx: Tx, ctx: HandlerCtx): Promise<Undo[]
   if (typeof tier !== 'number') throw new SkipError('tierOf read failed');
   const u = await snapshot(tx, 'accounts', { id });
   await tx.update(accounts).set({ tier }).where(eq(accounts.id, id));
-  return [u, ...(await audit(tx, log, log.args.account))];
+  // tier after the event and the block time: the reward engine takes the minimum over the epoch from these rows (ind2-L1)
+  const at = ctx.blockTime(log.blockNumber).toISOString();
+  return [u, ...(await audit(tx, log, log.args.account, { tier, at }))];
 }
 
 /** Route of a claimed asset (native HYPE is the zero address). */
