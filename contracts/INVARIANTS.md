@@ -29,3 +29,24 @@ Handlers: `ReloadEscrowInvariant` (5 accounts; open, fill, refund, warp, pause, 
 | R-3 | Rewards: per epoch and asset, `epochClaimed <= epochTotal` | `invariant/RewardDistributorInvariant.t.sol : invariant_ClaimedNeverExceedsTotal` |
 | R-4 | Rewards: every outflow of every asset is a `Claimed` payout or a `Swept` transfer to the vault | `invariant/RewardDistributorInvariant.t.sol : invariant_OutflowsOnlyClaimsOrSweep` |
 | R-5 | Rewards: nothing is ever claimed from a vetoed epoch | `invariant/RewardDistributorInvariant.t.sol : invariant_NoClaimOnVetoed` |
+
+### Fee flow (`src/FeeSplitter.sol`, `src/PerksBucket.sol`)
+
+Handler: `FeeFlowHandler` (fees arriving at the splitter, permissionless splits, each target set once at a random
+point, forwards before and after the targets exist, donations straight to the bucket, stranger credits). 200 runs x
+depth 500 = 100,000 calls.
+
+| #   | Invariant | Checked by (file : function) |
+| --- | --------- | ---------------------------- |
+| F1  | Conservation: fees in == vault received + treasury received + perks forwarded + burn forwarded + `perksHeld` + `burnHeld` + splitter balance; vault and treasury shares stay exact to the floor of each split | `invariant/FeeFlowInvariant.t.sol : invariant_FeeConservation` |
+| F2  | `usdc.balanceOf(perksBucket) >= perksHeld + burnHeld`, and the excess is exactly the uncounted donations | `invariant/FeeFlowInvariant.t.sol : invariant_BucketCovered` |
+
+### Reward vault (`src/RewardVault.sol`)
+
+Handler: `RewardVaultHandler` (funding, runner draws on all four routes, stranger draws, pause and unpause, warps up
+to 2 days). 200 runs x depth 500 = 100,000 calls.
+
+| #   | Invariant | Checked by (file : function) |
+| --- | --------- | ---------------------------- |
+| V1  | For every day used, the vault's day total equals the ghost total and is `<= maxDrawPerDay`; the HypercoreUsdc part is `<= maxBridgePerDay` | `invariant/RewardVaultInvariant.t.sol : invariant_DrawsWithinCaps` |
+| V2  | Vault outflow == sum of `Draw` amounts, and only the distributor, swap executor and reserve bridge balances rise (by exactly that sum) | `invariant/RewardVaultInvariant.t.sol : invariant_VaultOutflowsOnlyToRouteDestinations` |

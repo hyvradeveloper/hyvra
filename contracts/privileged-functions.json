@@ -1,4 +1,24 @@
 {
+ "src/PerksBucket.sol": [
+  {
+   "access": [
+    "splitter"
+   ],
+   "function": "credit"
+  },
+  {
+   "access": [
+    "admin"
+   ],
+   "function": "setBurnTarget"
+  },
+  {
+   "access": [
+    "admin"
+   ],
+   "function": "setStakingTarget"
+  }
+ ],
  "src/ReloadEscrow.sol": [
   {
    "access": [
@@ -37,6 +57,26 @@
     "guardian"
    ],
    "function": "veto"
+  }
+ ],
+ "src/RewardVault.sol": [
+  {
+   "access": [
+    "runner"
+   ],
+   "function": "draw"
+  },
+  {
+   "access": [
+    "guardian"
+   ],
+   "function": "pause"
+  },
+  {
+   "access": [
+    "guardian"
+   ],
+   "function": "unpause"
   }
  ]
 }
