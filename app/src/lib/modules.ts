@@ -8,6 +8,9 @@ import cardJobs from '../modules/cards/jobs';
 import health from '../modules/health/routes';
 import indexerJobs from '../modules/indexer/jobs';
 import moneyJobs from '../modules/reload/jobs';
+import runnerJobs from '../modules/runner/jobs';
+// todo 14
+import epochFileRoutes from '../modules/runner/router';
 import type { Env } from './http';
 import type { WorkerCtx } from './queue';
 
@@ -16,7 +19,12 @@ import type { WorkerCtx } from './queue';
 export type RouteModule = (app: Hono<Env>) => void;
 export type JobModule = (ctx: WorkerCtx) => void | Promise<void>;
 
-export const routeModules: readonly RouteModule[] = [health, cardWebhooks, mountTrpc] as const;
+export const routeModules: readonly RouteModule[] = [
+  health,
+  cardWebhooks,
+  epochFileRoutes,
+  mountTrpc,
+] as const;
 
 /** Every worker job by name. WORKER_JOBS picks a subset; an unknown name refuses to start (R16). */
 /** Order matters: `money` (refunds, fills) registers before `cards` (KEEP-4). */
@@ -27,6 +35,8 @@ export const JOBS = {
   cards: cardJobs,
   // Todo 12: after money (KEEP-4).
   autoreload: autoreloadJobs,
+  // todo 14
+  runner: runnerJobs,
 } as const satisfies Record<string, JobModule>;
 export type JobName = keyof typeof JOBS;
 export const JOB_NAMES = Object.keys(JOBS) as JobName[];

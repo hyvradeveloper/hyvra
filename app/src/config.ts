@@ -181,6 +181,24 @@ const envSchema = z
     AUTORELOAD_MIN_RELOAD_MICROS: micros(1_000_000n),
     /** Policy Config.paymaster: session-key UserOps must be sponsored by this paymaster. Empty: install refused. */
     AUTORELOAD_PAYMASTER_ADDRESS: optionalAddress,
+
+    // Todo 14: reward runner (vault draws, Kyber buys behind the TWAP guard, root post, leaves file).
+    /** R16: scheduled runs only when true (24 h after LAUNCH_EPOCH_START, then daily); the final run is admin-started. */
+    REWARD_RUN_ENABLED: boolean(false),
+    /** Vault runner and distributor publisher (one RUNNER role, SECURITY.md Deployment). */
+    RUNNER_PRIVATE_KEY: optionalHexKey32,
+    /** Distributor publisher if it is a separate key; empty = RUNNER_PRIVATE_KEY. */
+    PUBLISHER_PRIVATE_KEY: optionalHexKey32,
+    /** RewardVault.swapExecutor: receives HYPE/kHYPE route USDC and sends the Kyber swaps. */
+    SWAP_EXECUTOR_PRIVATE_KEY: optionalHexKey32,
+    /** One swap per asset unless the route's USD exceeds this; then equal parts (default = the run cap). */
+    KHYPE_MAX_PER_SWAP_MICROS: micros(2_000_000_000n),
+    /** Spec 6.2: a failing guard is retried every 15 min for up to this long, then the asset is paid in USDC. */
+    GUARD_RETRY_WINDOW_SEC: z.coerce.number().int().min(900).max(86_400).default(86_400),
+    /** TWAP window of the price guard (60..300 s). */
+    GUARD_WINDOW_SEC: z.coerce.number().int().min(60).max(300).default(180),
+    /** Shutdown time (ISO 8601); the final run retries its guard until then. Empty: not scheduled. */
+    SHUTDOWN_AT: z.union([z.iso.datetime({ offset: true }), z.literal('')]).default(''),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV !== 'production') return;
@@ -220,6 +238,10 @@ const SECRET_KEYS = [
   'IZIPAY_WEBHOOK_SECRET',
   'FILLER_PRIVATE_KEY',
   'AUTORELOAD_KEY_ENC_KEY',
+  // todo 14
+  'RUNNER_PRIVATE_KEY',
+  'PUBLISHER_PRIVATE_KEY',
+  'SWAP_EXECUTOR_PRIVATE_KEY',
 ] as const;
 
 type SecretKey = (typeof SECRET_KEYS)[number];

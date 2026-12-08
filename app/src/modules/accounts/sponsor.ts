@@ -5,6 +5,8 @@ import { db } from '../../db/client';
 import { sponsorBudget, sponsorSpend } from '../../db/schema';
 import type { Db, Tx } from '../../db/types';
 import { logger } from '../../lib/logger';
+import { getRedis } from '../../lib/redis';
+import { decodePrice, HYPE_PRICE_KEY, type LivePrice } from '../runner/price';
 
 export type SponsorLimits = { totalMicros: bigint; dailyMicros: bigint; perAccountDailyOps: number };
 export type SponsorRefusal = 'daily_budget' | 'total_budget' | 'per_account' | 'price_stale';
@@ -36,20 +38,48 @@ export const utcDay = (now: Date): string => now.toISOString().slice(0, 10);
 export const CONSTANT_PRICE_AT = new Date();
 
 let warned = false;
+/** Todo 14 (audit fix L-6): the live guarded HYPE price, refreshed from Redis (written by the worker's runner:price job). */
+let live: LivePrice | null = null;
+let lastPull = 0;
+const PULL_EVERY_MS = 10_000;
+
+/** Adopt a newer live price (the Redis pull calls this; tests may too). Older or invalid prices are ignored. */
+export function setLiveHypePrice(p: LivePrice | null): void {
+  if (p === null) {
+    live = null;
+    return;
+  }
+  if (p.usdMicros <= 0n) return;
+  if (!live || p.at.getTime() > live.at.getTime()) live = p;
+}
+
+/** Pulls the worker's latest price from Redis at most every 10 s, in the background (hypePrice stays sync). */
+export async function pullLiveHypePrice(nowMs = Date.now()): Promise<void> {
+  if (nowMs - lastPull < PULL_EVERY_MS) return;
+  lastPull = nowMs;
+  try {
+    setLiveHypePrice(decodePrice(await getRedis().get(HYPE_PRICE_KEY)));
+  } catch {
+    // Redis down: keep the last price; it goes stale on its own (fail closed)
+  }
+}
+
 /**
- * HYPE price for sponsor costs. Until todo 14's guarded price source lands this is the SPONSOR_HYPE_USD_MICROS
- * constant stamped at `priceAt` (process start), never at `now`, so `priceFresh` can fire. A warning is logged
- * once. Todo 14 replaces the body with a live source and its quote time; callers already check freshness.
+ * HYPE price for sponsor costs: the live price from the runner's TWAP guard (todo 14) with its read time, when one
+ * is newer than `priceAt`; otherwise the SPONSOR_HYPE_USD_MICROS constant stamped at `priceAt` (process start),
+ * never at `now`, so `priceFresh` refuses sponsorship once neither is younger than PRICE_MAX_AGE_S.
  */
 export function hypePrice(
-  _now = new Date(),
+  now = new Date(),
   priceAt: Date = CONSTANT_PRICE_AT,
 ): { usdMicros: bigint; at: Date } {
+  void pullLiveHypePrice(now.getTime());
+  if (live && live.at.getTime() > priceAt.getTime()) return { usdMicros: live.usdMicros, at: live.at };
   if (!warned) {
     warned = true;
     logger.warn(
       { usdMicros: String(config.SPONSOR_HYPE_USD_MICROS), stalesAfterS: PRICE_MAX_AGE_S },
-      'sponsor uses the constant HYPE price; sponsorship stops when it is stale',
+      'sponsor uses the constant HYPE price until a live price arrives; sponsorship stops when it is stale',
     );
   }
   return { usdMicros: config.SPONSOR_HYPE_USD_MICROS, at: priceAt };

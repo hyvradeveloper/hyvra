@@ -1,0 +1,148 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { eq } from 'drizzle-orm';
+import { setupTestDb, type TestDb } from '../../../test/db-setup';
+import { accounts, epochFiles, epochs, kv, rewardLeaves } from '../../db/schema';
+import { getRedis } from '../../lib/redis';
+import { computeCore } from '../rewards/engine';
+import { acct, addrOf, idOf } from '../rewards/testkit';
+import { rewardSettings } from '../rewards/tiers';
+import type { EngineResult, EpochWindow, Mix } from '../rewards/types';
+import { advanceRun, LOCK_KEY, loadState, runToEnd, STEPS, startRun } from './run';
+import { runnerDeps } from './steps';
+import { fakeChain } from './testkit';
+
+let t: TestDb;
+const saved = { ...runnerDeps };
+const LAUNCH = '2026-12-11T15:00:00.000Z';
+const NOW = new Date('2026-12-12T15:30:00.000Z'); // epoch 1 closed
+const N = 6;
+
+function engine(w: EpochWindow, pool: bigint): EngineResult {
+  const accts = Array.from({ length: N }, (_, i) => acct(i, BigInt(10_000_000 + i * 1_000_003)));
+  accts[0] = { ...accts[0], creditMicros: 2_000_000n } as (typeof accts)[0];
+  const mixes = new Map<string, Mix>(
+    accts.map((a, i) => [
+      a.accountId,
+      i % 3 === 0 ? { HYPE: 50, kHYPE: 30, USDC: 20 } : i % 3 === 1 ? { HYPE: 100 } : { kHYPE: 60, USDC: 40 },
+    ]),
+  );
+  return { window: w, ...computeCore(accts, mixes, pool, 2_000_000_000n) };
+}
+
+let chain: ReturnType<typeof fakeChain>;
+beforeAll(async () => {
+  t = await setupTestDb();
+  rewardSettings.launchEpochStart = LAUNCH;
+});
+beforeEach(async () => {
+  await t.reset();
+  await getRedis().del(LOCK_KEY);
+  Object.assign(runnerDeps, saved);
+  chain = fakeChain();
+  Object.assign(runnerDeps, chain.deps, {
+    now: () => NOW,
+    compute: async (w: EpochWindow, p: bigint) => engine(w, p),
+  });
+  for (let i = 0; i < N; i++) await t.db.insert(accounts).values({ id: idOf(i), address: addrOf(i) });
+  // a carried fallback credit from epoch 0 for account 0
+  await t.db.insert(epochs).values({ epoch: 0, status: 'published' });
+  await t.db.insert(rewardLeaves).values({
+    epoch: 0,
+    accountId: idOf(0),
+    route: 'hypercore:USDC',
+    usd: '2000000',
+    units: '0',
+    status: 'fallback',
+  });
+});
+afterAll(async () => {
+  Object.assign(runnerDeps, saved);
+  await t.close();
+});
+
+const start = async () => (await startRun({ now: NOW })).epoch;
+
+describe('runner state machine', () => {
+  test('a run completes: one draw per route, one swap per asset, one post, file published', async () => {
+    const epoch = await start();
+    expect(await runToEnd(epoch)).toBe('hypercore_handed_off');
+    expect(chain.counts).toMatchObject({ draw: 3, swap: 2, post: 1 });
+    const [e] = await t.db.select().from(epochs).where(eq(epochs.epoch, epoch));
+    expect(e?.status).toBe('published');
+    const [f] = await t.db.select().from(epochFiles).where(eq(epochFiles.epoch, epoch));
+    expect(e?.publishedCid).toBe(`sha256:${f?.sha256}`);
+    const [credit] = await t.db.select().from(rewardLeaves).where(eq(rewardLeaves.epoch, 0));
+    expect(credit?.status).toBe('fallback_paid');
+  });
+
+  for (let i = 0; i < STEPS.length; i++) {
+    const step = STEPS[i] as string;
+    test(`resume after crash at ${step}`, async () => {
+      const epoch = await start();
+      let crashed = false;
+      runnerDeps.beforeCommit = (s) => {
+        if (s === step && !crashed) {
+          crashed = true;
+          throw new Error('crash');
+        }
+      };
+      await expect(runToEnd(epoch)).rejects.toThrow('crash');
+      expect(crashed).toBe(true);
+      // a restart (fresh process: only Postgres and the chain survive)
+      expect(await runToEnd(epoch)).toBe('hypercore_handed_off');
+      expect(chain.counts).toMatchObject({ draw: 3, swap: 2, post: 1 });
+      const s = await loadState(epoch);
+      expect(s?.done).toEqual([...STEPS]);
+    });
+  }
+
+  test('concurrent start does one run', async () => {
+    const [a, b, c] = await Promise.all([start(), start(), start()]);
+    expect(a).toBe(b);
+    expect(b).toBe(c);
+    expect((await t.db.select().from(kv)).filter((r) => r.key.startsWith('runner:run:')).length).toBe(1);
+    const results = await Promise.all([runToEnd(a), runToEnd(a)]);
+    expect(results.filter((r) => r === null).length).toBe(1); // the second caller found the lock held
+    await runToEnd(a);
+    expect(chain.counts).toMatchObject({ draw: 3, swap: 2, post: 1 });
+  });
+
+  test('vetoed epoch not re-posted', async () => {
+    const epoch = await start();
+    await runToEnd(epoch);
+    const s = await loadState(epoch);
+    chain.dist.vetoed.add(s?.post?.chainEpoch as number);
+    await advanceRun(epoch);
+    const [e] = await t.db.select().from(epochs).where(eq(epochs.epoch, epoch));
+    expect(e?.status).toBe('vetoed');
+    await runToEnd(epoch);
+    await advanceRun(epoch);
+    expect(chain.counts.post).toBe(1);
+    expect((await loadState(epoch))?.vetoed).toBe(true);
+  });
+
+  test('guard failure waits, then pays the asset in USDC after the window', async () => {
+    let now = NOW;
+    Object.assign(runnerDeps, {
+      now: () => now,
+      guard: async () => ({ ok: false as const, reason: 'pools_disagree' as const }),
+    });
+    const epoch = await start();
+    expect(await runToEnd(epoch)).toBe('drawn');
+    expect(chain.counts.swap).toBe(0);
+    now = new Date(NOW.getTime() + 86_400_000 + 1000);
+    expect(await runToEnd(epoch)).toBe('hypercore_handed_off');
+    expect(chain.counts.swap).toBe(0);
+    expect(chain.counts.transfer).toBe(2);
+    const rows = await t.db.select().from(rewardLeaves).where(eq(rewardLeaves.status, 'route_fallback'));
+    expect(rows.length).toBeGreaterThan(0);
+  });
+
+  test('underfunded epoch is not posted', async () => {
+    const epoch = await start();
+    runnerDeps.balance = async () => 0n;
+    await expect(runToEnd(epoch)).rejects.toThrow('epoch_underfunded');
+    expect(chain.counts.post).toBe(0);
+    expect((await loadState(epoch))?.done.includes('posted')).toBe(false);
+  });
+});

@@ -15,6 +15,8 @@ import { readStatus } from '../modules/indexer/cursor';
 import { reloadRouter } from '../modules/reload/router';
 // todo 13
 import { rewardsRouter } from '../modules/rewards/router';
+// todo 14
+import { epochsRouter, runnerAdminRouter, runnerRewardsRouter } from '../modules/runner/router';
 import { adminProcedure, type Ctx, t } from './trpc';
 
 // reload.* lives in modules/reload/router.ts (todo 11); re-exported for the root tests.
@@ -34,9 +36,12 @@ export const appRouter = t.router({
   account: accountRouter,
   card: cardRouter,
   reload: reloadRouter,
-  rewards: rewardsRouter,
   // Todo 12
   autoreload: autoreloadRouter,
+  rewards: t.mergeRouters(rewardsRouter, runnerRewardsRouter),
+  // todo 14
+  epochs: epochsRouter,
+  runner: runnerAdminRouter,
   admin: adminRouter,
 });
 export type AppRouter = typeof appRouter;
@@ -67,6 +72,11 @@ export const ROUTE_AUTH: Record<string, 'public' | 'authed' | 'fresh' | 'admin'>
   'rewards.setMix': 'authed',
   'rewards.history': 'authed',
   'rewards.preview': 'authed',
+  // todo 14
+  'rewards.claimBuild': 'authed',
+  'epochs.leaves': 'public',
+  'runner.finalRun': 'admin',
+  'runner.status': 'admin',
   'admin.indexerStatus': 'admin',
   // Todo 12
   'autoreload.set': 'fresh',

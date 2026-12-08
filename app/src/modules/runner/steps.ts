@@ -1,0 +1,173 @@
+import { type Account, type Address, createWalletClient, custom, erc20Abi, type Hex, keccak256 } from 'viem';
+import { privateKeyToAccount } from 'viem/accounts';
+import { config, secrets } from '../../config';
+import { sendAlert } from '../../lib/alerts';
+import { AppError } from '../../lib/errors';
+import { enqueue } from '../../lib/queue';
+import { rpc } from '../../lib/rpcPool';
+import { appChain, publicClient } from '../../lib/viem';
+import { rewardDistributorAbi } from '../../shared/abi';
+import { computeEpoch, readPool } from '../rewards/engine';
+import { NATIVE } from '../rewards/leaves';
+import { priceGuard } from './guard';
+import { KYBER_ROUTER, kyberBuild, kyberRoute } from './kyber';
+
+export type Who = 'runner' | 'swap' | 'publisher';
+export type TxIn = { to: Address; data: Hex; value?: bigint };
+export type Receipt = { status: 'success' | 'reverted'; blockNumber: bigint };
+
+// ------------------------------------------------------------------ pure helpers
+
+/** R8: leaf units = floor(usd_i * executedUnits / routeUsd). */
+export function leafUnits(usdI: bigint, executedUnits: bigint, routeUsd: bigint): bigint {
+  if (routeUsd <= 0n) throw new Error('route usd must be positive');
+  return (usdI * executedUnits) / routeUsd;
+}
+
+/** Split `total` into the fewest equal parts of at most `max` (the last part takes the remainder). */
+export function splitParts(total: bigint, max: bigint): bigint[] {
+  if (total <= 0n) return [];
+  if (max <= 0n) throw new Error('max per swap must be positive');
+  const n = (total + max - 1n) / max;
+  const base = total / n;
+  const parts = Array.from({ length: Number(n) }, () => base);
+  parts[parts.length - 1] = base + (total - base * n);
+  return parts;
+}
+
+/** USD micros per whole (1e18-unit) asset, as executed. */
+export const execPriceMicros = (usd: bigint, units: bigint): bigint =>
+  units > 0n ? (usd * 10n ** 18n) / units : 0n;
+
+// ------------------------------------------------------------------ chain and service deps (swapped in tests)
+
+function keyAccount(who: Who): Account {
+  const key =
+    who === 'swap'
+      ? secrets.SWAP_EXECUTOR_PRIVATE_KEY
+      : who === 'publisher'
+        ? secrets.PUBLISHER_PRIVATE_KEY || secrets.RUNNER_PRIVATE_KEY
+        : secrets.RUNNER_PRIVATE_KEY;
+  if (!key) throw new AppError('INTERNAL', `${who} key is not configured`, 500);
+  return privateKeyToAccount((key.startsWith('0x') ? key : `0x${key}`) as Hex);
+}
+
+const wallet = (acct: Account) =>
+  createWalletClient({
+    account: acct,
+    chain: appChain,
+    transport: custom({ request: ({ method, params }) => rpc(method, (params as unknown[]) ?? []) }),
+  });
+
+export const runnerDeps = {
+  now: () => new Date(),
+  addrs: () => ({
+    vault: config.REWARD_VAULT_ADDRESS as Address,
+    distributor: config.REWARD_DISTRIBUTOR_ADDRESS as Address,
+    usdc: config.USDC_ADDRESS as Address,
+    khype: config.KHYPE_ADDRESS as Address,
+    router: KYBER_ROUTER,
+  }),
+  address: (who: Who): Address => keyAccount(who).address,
+  /** Signs a legacy tx at the account's pending nonce. Nothing is broadcast here: the caller persists it first. */
+  async sign(who: Who, tx: TxIn): Promise<{ raw: Hex; hash: Hex }> {
+    const acct = keyAccount(who);
+    const [nonce, gasPrice, est] = await Promise.all([
+      publicClient.getTransactionCount({ address: acct.address, blockTag: 'pending' }),
+      publicClient.getGasPrice(),
+      publicClient.estimateGas({ account: acct.address, to: tx.to, data: tx.data, value: tx.value }),
+    ]);
+    const raw = await wallet(acct).signTransaction({
+      account: acct,
+      chain: appChain,
+      type: 'legacy',
+      to: tx.to,
+      data: tx.data,
+      value: tx.value ?? 0n,
+      nonce,
+      gas: (est * 13n) / 10n,
+      gasPrice: (gasPrice * 11n) / 10n,
+    } as never);
+    return { raw, hash: keccak256(raw) };
+  },
+  async broadcast(raw: Hex): Promise<void> {
+    await publicClient.sendRawTransaction({ serializedTransaction: raw });
+  },
+  async receipt(hash: Hex): Promise<Receipt | null> {
+    try {
+      const r = await publicClient.getTransactionReceipt({ hash });
+      return { status: r.status, blockNumber: r.blockNumber };
+    } catch {
+      return null;
+    }
+  },
+  async waitReceipt(hash: Hex): Promise<Receipt | null> {
+    try {
+      const r = await publicClient.waitForTransactionReceipt({ hash, timeout: 120_000 });
+      return { status: r.status, blockNumber: r.blockNumber };
+    } catch {
+      return null;
+    }
+  },
+  async balanceAt(asset: Address, holder: Address, block: bigint): Promise<bigint> {
+    if (asset.toLowerCase() === NATIVE)
+      return publicClient.getBalance({ address: holder, blockNumber: block });
+    return publicClient.readContract({
+      address: asset,
+      abi: erc20Abi,
+      functionName: 'balanceOf',
+      args: [holder],
+      blockNumber: block,
+    });
+  },
+  async balance(asset: Address, holder: Address): Promise<bigint> {
+    if (asset.toLowerCase() === NATIVE) return publicClient.getBalance({ address: holder });
+    return publicClient.readContract({
+      address: asset,
+      abi: erc20Abi,
+      functionName: 'balanceOf',
+      args: [holder],
+    });
+  },
+  async distributor() {
+    const d = runnerDeps.addrs().distributor;
+    const read = <T>(functionName: string, args: unknown[] = []) =>
+      publicClient.readContract({
+        address: d,
+        abi: rewardDistributorAbi,
+        functionName,
+        args,
+      } as never) as Promise<T>;
+    const n = Number(await read<bigint>('assetCount'));
+    const assets: Address[] = [];
+    for (let i = 0; i < n; i++)
+      assets.push((await read<Address>('assetAt', [BigInt(i)])).toLowerCase() as Address);
+    return {
+      assets,
+      lastEpoch: Number(await read<bigint>('lastEpoch')),
+      reserved: (a: Address) => read<bigint>('reserved', [a]),
+      cap: (a: Address) => read<bigint>('capPerEpoch', [a]),
+    };
+  },
+  async vetoed(chainEpoch: number): Promise<boolean> {
+    const e = (await publicClient.readContract({
+      address: runnerDeps.addrs().distributor,
+      abi: rewardDistributorAbi,
+      functionName: 'epochs',
+      args: [BigInt(chainEpoch)],
+    } as never)) as readonly [Hex, bigint, boolean];
+    return e[2];
+  },
+  guard: priceGuard,
+  kyberRoute,
+  kyberBuild,
+  readPool,
+  compute: computeEpoch,
+  enqueue: async (jobName: string, data: unknown) => {
+    await enqueue('money', jobName, data, { jobId: `${jobName}:${JSON.stringify(data)}` });
+  },
+  alert: (key: string, message: string, details: Record<string, unknown> = {}) =>
+    sendAlert(key, 'critical', message, details),
+  /** Crash-test hook: runs right before a step's completion is committed. */
+  beforeCommit: (_step: string): void => {},
+};
