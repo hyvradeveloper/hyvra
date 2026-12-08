@@ -4,6 +4,7 @@ import { setupTestDb, type TestDb } from '../../../test/db-setup';
 import { passkeys, sponsorBudget, sponsorSpend } from '../../db/schema';
 import { closeRedis, getRedis } from '../../lib/redis';
 import { type Bundler, NotSponsoredError } from './bundler';
+import { settleSponsorships, UNSENT_RELEASE_MS } from './jobs';
 import { PREP_TTL_S, prepareUserOp, SPONSOR_QUOTA_MESSAGE, setAccountsDeps, submitUserOp } from './service';
 import { softAuthenticator } from './testkit';
 import { uncompressedKey } from './webauthn';
@@ -12,7 +13,9 @@ let t: TestDb;
 const PM = '0x00000000000000000000000000000000000000cc' as const;
 let code: Hex = '0x';
 let getCodeCalls = 0;
-let sponsorMode: 'ok' | 'decline' = 'ok';
+let sponsorMode: 'ok' | 'decline' | 'unique' = 'ok';
+let pmSeq = 0;
+const minedElsewhere = new Set<string>(); // hashes the client sent through another bundler (ind1-M1)
 const sent: { signature: Hex; factory?: string }[] = [];
 
 const bundler: Bundler = {
@@ -25,7 +28,11 @@ const bundler: Bundler = {
     if (sponsorMode === 'decline') throw new NotSponsoredError();
     return {
       paymaster: PM,
-      paymasterData: '0x01',
+      // 'unique': a fresh paymaster signature per call (like Pimlico), so identical calls get distinct hashes
+      paymasterData:
+        sponsorMode === 'unique'
+          ? (`0x00${(2_000_000_000 + ++pmSeq).toString(16).padStart(12, '0')}${'0'.repeat(12)}` as Hex)
+          : '0x01',
       paymasterVerificationGasLimit: 50_000n,
       paymasterPostOpGasLimit: 10_000n,
     };
@@ -34,7 +41,8 @@ const bundler: Bundler = {
     sent.push(op);
     return '0x';
   },
-  receipt: async () => null,
+  receipt: async (h) =>
+    minedElsewhere.has(h.toLowerCase()) ? { success: true, txHash: h, actualGasCost: 10n ** 15n } : null,
 };
 const client = {
   readContract: async () => 0n,
@@ -88,6 +96,9 @@ describe('service', () => {
     const a = await newAccount(0x1001);
     const b = await newAccount(0x1002);
     const p = await prepareUserOp(a.id, CALL, { purpose: 'reload' });
+    // ind1-M1: the reservation is bound to the hash at prepare, before the signed op reaches the client
+    const bound = await t.db.select().from(sponsorSpend);
+    expect(bound.find((x) => x.prepId === p.id)?.userOpHash).toBe(p.hash.toLowerCase());
     const ttl = await getRedis().ttl(`userop:prep:${p.id}`);
     expect(ttl).toBeGreaterThan(110);
     expect(ttl).toBeLessThanOrEqual(PREP_TTL_S);
@@ -114,7 +125,8 @@ describe('service', () => {
     await expect(submitUserOp(a.id, q.id, a.auth.assert(q.challenge))).rejects.toMatchObject({
       code: 'NOT_FOUND',
     });
-    // a signature over another challenge is refused and the sponsor reservation released
+    // a signature over another challenge is refused; the reservation is NOT released (ind1-M1: the client holds the
+    // paymaster-signed op and may send it elsewhere), it stays bound to the hash for the settle job
     const w = await prepareUserOp(a.id, [{ to: CALL_TO, value: 2n, data: '0x' as const }], {
       purpose: 'reload',
     });
@@ -122,7 +134,8 @@ describe('service', () => {
       code: 'FORBIDDEN',
     });
     const rows = await t.db.select().from(sponsorSpend);
-    expect(rows.find((x) => x.prepId === w.id)?.status).toBe('released');
+    expect(rows.find((x) => x.prepId === w.id)?.status).toBe('reserved');
+    expect(rows.find((x) => x.prepId === w.id)?.userOpHash).toBe(w.hash.toLowerCase());
     expect(rows.find((x) => x.prepId === p.id)?.userOpHash).toBe(p.hash.toLowerCase());
     // the identical op prepared twice (same nonce, same calls) and sent twice: one reservation, never two
     const d1 = await prepareUserOp(a.id, CALL, { purpose: 'reload' });
@@ -164,7 +177,7 @@ describe('service', () => {
     const rows = await t.db.select().from(sponsorSpend);
     expect(rows.find((x) => x.prepId === u.id)?.status).toBe('released');
     // over the per-account quota: still prepared, unsponsored, with the quota message
-    sponsorMode = 'ok';
+    sponsorMode = 'unique';
     for (let i = 0; i < 19; i++)
       expect((await prepareUserOp(a.id, CALL, { purpose: 'reload' })).sponsored).toBe(true);
     const q = await prepareUserOp(a.id, CALL, { purpose: 'reload' });
@@ -173,5 +186,45 @@ describe('service', () => {
     const r = await submitUserOp(a.id, q.id, a.auth.assert(q.challenge));
     expect(r.userOpHash).toBe(q.hash);
     expect(sent.at(-1)?.signature).toMatch(/^0x/);
+    // each sponsored prepare is bound to its own hash with the signature's validUntil
+    const bound = (await t.db.select().from(sponsorSpend)).filter(
+      (x) => x.accountId === a.id && x.status === 'reserved',
+    );
+    expect(bound.length).toBeGreaterThanOrEqual(19);
+    expect(bound.every((x) => x.userOpHash !== null)).toBe(true);
+    expect(bound.filter((x) => x.validUntil !== null).length).toBe(19);
+    sponsorMode = 'ok';
+  });
+
+  /**
+   * ind1-M1 regression (port of .audit-grade/poc/sponsor-self-submit.test.ts): the client fills its per-account quota
+   * with sponsored prepares, signs each returned op and sends it through another bundler, never calling submit.
+   * Before the fix the settle job released every one as unsent (spent 0) and the quota never bound.
+   */
+  test('ind1-M1: self-submitted sponsored ops settle from the receipt and the quota binds', async () => {
+    const a = await newAccount(0x4001);
+    sponsorMode = 'unique';
+    const preps: Awaited<ReturnType<typeof prepareUserOp>>[] = [];
+    for (let i = 0; i < 20; i++) {
+      const p = await prepareUserOp(a.id, CALL, { purpose: 'reload' });
+      expect(p.sponsored).toBe(true);
+      preps.push(p);
+    }
+    expect((await prepareUserOp(a.id, CALL, { purpose: 'reload' })).sponsored).toBe(false);
+    for (const p of preps) minedElsewhere.add(p.hash.toLowerCase());
+    const later = new Date(Date.now() + UNSENT_RELEASE_MS + 1000);
+    const r = await settleSponsorships(later);
+    expect(r.released).toBe(0);
+    expect(r.settled).toBeGreaterThanOrEqual(20);
+    const rows = (await t.db.select().from(sponsorSpend)).filter((x) => x.accountId === a.id);
+    const mine = rows.filter((x) => preps.some((p) => p.id === x.prepId));
+    expect(mine.every((x) => x.status === 'settled' && x.actualMicros !== null && x.actualMicros > 0n)).toBe(
+      true,
+    );
+    // the same day, the account is still over its quota
+    const again = await prepareUserOp(a.id, CALL, { purpose: 'reload' });
+    expect(again.sponsored).toBe(false);
+    expect(again.notice?.code).toBe('SPONSOR_QUOTA');
+    sponsorMode = 'ok';
   });
 });

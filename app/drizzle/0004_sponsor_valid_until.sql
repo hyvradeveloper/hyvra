@@ -1,0 +1,1 @@
+ALTER TABLE "sponsor_spend" ADD COLUMN "valid_until" timestamp with time zone;

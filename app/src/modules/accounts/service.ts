@@ -14,6 +14,7 @@ import { ENTRYPOINT, initCode, predictAddress } from './kernel';
 import {
   attachUserOpHash,
   hypePrice,
+  paymasterValidUntil,
   priceFresh,
   releaseSponsor,
   reserveSponsor,
@@ -242,7 +243,12 @@ export async function prepareUserOp(
       notice = noticeFor(reserved.reason);
     } else {
       try {
-        op = { ...op, ...(await bundler.sponsor(op)) };
+        const withPm: UnsignedUserOp = { ...op, ...(await bundler.sponsor(op)) };
+        // ind1-M1: bind the hash now, before the paymaster-signed op leaves the server. A client that sends it
+        // through another bundler is still settled from the receipt; if binding fails the signed op is dropped
+        // (the reservation is released below and the unsponsored op is returned instead).
+        await attachUserOpHash(id, userOpHash(withPm, chainId), paymasterValidUntil(withPm.paymasterData));
+        op = withPm;
         sponsored = true;
       } catch (err) {
         await releaseSponsor(id);
@@ -284,25 +290,21 @@ export async function submitUserOp(
 ): Promise<{ userOpHash: Hex }> {
   const prepared = await takePrepared(accountId, id);
   const op = opFromJson(prepared.op);
-  try {
-    const account = await getAccount(accountId);
-    const { counter } = await verifyAssertion(assertion, credentialOf(account), {
-      challenge: prepared.challenge,
-      origin: config.WEBAUTHN_ORIGINS,
-      rpId: account.rpId,
-    });
-    const signature = webauthnSignature(assertion);
-    await db.update(passkeys).set({ counter }).where(eq(passkeys.id, accountId));
-    const sent = await getDeps().bundler.send({ ...op, signature });
-    if (sent !== '0x' && sent.toLowerCase() !== prepared.hash.toLowerCase()) {
-      logger.error({ sent, expected: prepared.hash }, 'bundler returned a different userOpHash');
-    }
-    if (prepared.sponsored) await attachUserOpHash(id, prepared.hash);
-    return { userOpHash: prepared.hash };
-  } catch (err) {
-    if (prepared.sponsored) await releaseSponsor(id);
-    throw err;
+  // ind1-M1: a failed submit never releases the reservation. The client holds the paymaster-signed op and may have
+  // sent it elsewhere; the settle job settles it from the receipt or releases it once the signature has expired.
+  const account = await getAccount(accountId);
+  const { counter } = await verifyAssertion(assertion, credentialOf(account), {
+    challenge: prepared.challenge,
+    origin: config.WEBAUTHN_ORIGINS,
+    rpId: account.rpId,
+  });
+  const signature = webauthnSignature(assertion);
+  await db.update(passkeys).set({ counter }).where(eq(passkeys.id, accountId));
+  const sent = await getDeps().bundler.send({ ...op, signature });
+  if (sent !== '0x' && sent.toLowerCase() !== prepared.hash.toLowerCase()) {
+    logger.error({ sent, expected: prepared.hash }, 'bundler returned a different userOpHash');
   }
+  return { userOpHash: prepared.hash };
 }
 
 export async function opStatus(

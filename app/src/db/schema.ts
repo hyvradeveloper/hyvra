@@ -297,6 +297,8 @@ export const sponsorSpend = pgTable(
     purpose: text('purpose').notNull(),
     day: date('day').notNull(),
     userOpHash: text('user_op_hash'),
+    /** The paymaster signature's validUntil (ind1-M1): an unmined op is released only after it; null = unknown. */
+    validUntil: ts('valid_until'),
     status: text('status', { enum: ['reserved', 'settled', 'released'] }).notNull(),
     reservedMicros: bigint('reserved_micros', { mode: 'bigint' }).notNull(),
     actualMicros: bigint('actual_micros', { mode: 'bigint' }),

@@ -46,7 +46,11 @@ vendors, the Hyperliquid and Elysium chains themselves, Kyber's router, and thir
   anyone. The API key sits in the bundler URL, is a secret config key and is redacted from logs and errors.
 - Paymaster (Pimlico verifying paymaster). It decides whether to pay gas; it cannot move user funds. Our spend is
   capped in the backend (`SPONSOR_DAILY_BUDGET_USD_MICROS`, `SPONSOR_TOTAL_BUDGET_USD_MICROS`, per-account daily
-  ops), reserved before send and settled from the receipt under a row lock. A refused, exhausted or stale-priced
+  ops), reserved at prepare and settled from the receipt under a row lock. The reservation is bound to the
+  UserOp hash at prepare, before the paymaster-signed op reaches the client, so an op the client sends through any
+  other bundler is still settled from its on-chain receipt; a failed submit never releases it, and an unmined
+  reservation is released only after the paymaster signature's validUntil has passed (held while unknown; audit
+  independent-1 M1, `ind1-M1: self-submitted sponsored ops settle from the receipt and the quota binds`). A refused, exhausted or stale-priced
   sponsorship falls back to an unsponsored op (the user pays gas in HYPE); it never blocks the action. Until the
   live HYPE price source (todo 14) lands, the HYPE price is the `SPONSOR_HYPE_USD_MICROS` constant stamped at
   process start, so it goes stale after 10 minutes and sponsorship then fails closed instead of under-counting the

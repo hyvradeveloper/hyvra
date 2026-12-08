@@ -171,15 +171,35 @@ export async function reserveSponsor(input: {
   });
 }
 
-/** Links a reservation to the UserOp hash once the op is sent. */
-export async function attachUserOpHash(prepId: string, userOpHash: Hex): Promise<void> {
+/**
+ * Pimlico singleton verifying paymaster (v0.7) `paymasterData`: 1 byte mode/allow-all-bundlers, then validUntil
+ * (uint48) and validAfter (uint48), then the mode's tail and the signature. The same 13-byte head is used in both modes.
+ * Returns the signature's expiry, or null when the data is too short or validUntil is 0 (no expiry): the settle job
+ * then never releases the reservation by time, only settles it from a receipt (ind1-M1).
+ */
+export function paymasterValidUntil(paymasterData: Hex | undefined): Date | null {
+  if (!paymasterData || paymasterData.length < 2 + 2 * 13) return null;
+  const until = Number.parseInt(paymasterData.slice(4, 16), 16);
+  return until > 0 ? new Date(until * 1000) : null;
+}
+
+/**
+ * Binds a reservation to its UserOp hash at prepare time (ind1-M1), before the signed op reaches the client, so the
+ * settle job can settle it from the on-chain receipt whoever submits it. `validUntil` is the paymaster signature's
+ * expiry: until then the op can still be mined, so the reservation is held.
+ */
+export async function attachUserOpHash(
+  prepId: string,
+  userOpHash: Hex,
+  validUntil: Date | null = null,
+): Promise<void> {
   try {
     await db
       .update(sponsorSpend)
-      .set({ userOpHash: userOpHash.toLowerCase(), updatedAt: new Date() })
+      .set({ userOpHash: userOpHash.toLowerCase(), validUntil, updatedAt: new Date() })
       .where(and(eq(sponsorSpend.prepId, prepId), eq(sponsorSpend.status, 'reserved')));
   } catch (err) {
-    // the identical op (same hash) was prepared and sent twice: the first reservation covers it, free this one
+    // the identical op (same hash) was prepared twice: the first reservation covers it, free this one
     const code =
       (err as { code?: string; cause?: { code?: string } }).cause?.code ?? (err as { code?: string }).code;
     if (code !== '23505') throw err;
@@ -243,5 +263,5 @@ export async function recordSponsored(
 
 export const settleByPrep = (prepId: string, actualWei: bigint) =>
   finish({ prepId }, { kind: 'settle', actualWei });
-/** Releases a reservation whose op was never sent or never mined. */
+/** Releases a reservation whose op never reached the client, or whose paymaster signature expired unmined. */
 export const releaseSponsor = (prepId: string) => finish({ prepId }, { kind: 'release' });

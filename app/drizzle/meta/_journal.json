@@ -29,6 +29,13 @@
       "when": 1796702157639,
       "tag": "0003_autoreload_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796704973894,
+      "tag": "0004_sponsor_valid_until",
+      "breakpoints": true
     }
   ]
 }

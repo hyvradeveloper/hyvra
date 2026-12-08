@@ -1,4 +1,4 @@
-import { and, eq, isNull, lt } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, lt } from 'drizzle-orm';
 import type { Hex } from 'viem';
 import { db } from '../../db/client';
 import { sponsorSpend } from '../../db/schema';
@@ -7,12 +7,19 @@ import type { WorkerCtx } from '../../lib/queue';
 import { currentBundler } from './service';
 import { releaseSponsor, settleByPrep } from './sponsor';
 
-/** A prepared op lives 120 s; a reservation never linked to a sent op is released after this. */
+/**
+ * A reservation with no hash never reached the client (prepare binds the hash before returning a sponsored op, and
+ * a failed bind returns the unsponsored op), so it is released after this.
+ */
 export const UNSENT_RELEASE_MS = 10 * 60_000;
-/** A sent op with no receipt after this is treated as never mined and its reservation is released. */
-export const UNMINED_RELEASE_MS = 60 * 60_000;
+/** Slack after the paymaster signature's validUntil for block timestamps and receipt indexing lag. */
+export const EXPIRY_GRACE_MS = 5 * 60_000;
 
-/** Settles sponsored ops from their receipts and releases reservations that never reached the chain. */
+/**
+ * Settles sponsored ops from the on-chain receipt of their bound hash, whoever submitted them (ind1-M1). A bound
+ * reservation is released only after the paymaster signature's validUntil (+ grace) has passed with no receipt; with
+ * no known validUntil it is held (it keeps counting against the caps) until a receipt settles it.
+ */
 export async function settleSponsorships(now = new Date()): Promise<{ settled: number; released: number }> {
   let settled = 0;
   let released = 0;
@@ -29,20 +36,23 @@ export async function settleSponsorships(now = new Date()): Promise<{ settled: n
     .limit(500);
   for (const r of stale) if (await releaseSponsor(r.prepId)) released++;
 
-  const sent = await db
-    .select({ prepId: sponsorSpend.prepId, hash: sponsorSpend.userOpHash, createdAt: sponsorSpend.createdAt })
+  const bound = await db
+    .select({
+      prepId: sponsorSpend.prepId,
+      hash: sponsorSpend.userOpHash,
+      validUntil: sponsorSpend.validUntil,
+    })
     .from(sponsorSpend)
-    .where(eq(sponsorSpend.status, 'reserved'))
+    .where(and(eq(sponsorSpend.status, 'reserved'), isNotNull(sponsorSpend.userOpHash)))
     .limit(500);
   const bundler = currentBundler();
-  for (const r of sent) {
-    if (!r.hash) continue;
+  for (const r of bound) {
     try {
       const receipt = await bundler.receipt(r.hash as Hex);
       if (receipt) {
         // a reverted op still paid gas: settle it either way
         if (await settleByPrep(r.prepId, receipt.actualGasCost)) settled++;
-      } else if (now.getTime() - r.createdAt.getTime() > UNMINED_RELEASE_MS) {
+      } else if (r.validUntil && now.getTime() > r.validUntil.getTime() + EXPIRY_GRACE_MS) {
         if (await releaseSponsor(r.prepId)) released++;
       }
     } catch (err) {
