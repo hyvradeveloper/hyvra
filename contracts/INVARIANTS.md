@@ -59,7 +59,7 @@ a narrow window and from the full uint32 range). 200 runs x depth 500 = 100,000 
 
 | #   | Invariant | Checked by (file : function) |
 | --- | --------- | ---------------------------- |
-| L1  | Every `current` and `pending` link was produced by a `link` whose signature the handler made with that address's key for that account (ghost set); `current` only changes by a first link, a confirm at or after `pendingUntil`, or an unlink; a forged signature or an early confirm is never accepted; the contract's state equals the ghost model | `invariant/RegistryInvariant.t.sol : invariant_CurrentOnlyFromConsent` |
+| L1  | Every `current` and `pending` link was produced by a `link` whose signature the handler made with that address's key for that account (ghost set); `current` only changes by the account's very first link ever, a confirm at or after `pendingUntil`, or an unlink, so a link after an unlink waits the delay too (audit quick-1 M-1); a forged signature or an early confirm is never accepted; the contract's state equals the ghost model | `invariant/RegistryInvariant.t.sol : invariant_CurrentOnlyFromConsent` |
 | L2  | `accountOf(numberOf(a)) == a` for every account with a number, `numberOf(accountOf(n)) == n` for every registered number, every number is in [MIN, MAX], and a register call succeeds exactly when the number is in range and free and the caller has none | `invariant/RegistryInvariant.t.sol : invariant_NumberMappingBijective` |
 
 ### Auto-reload policy (`src/AutoReloadPolicy.sol`)

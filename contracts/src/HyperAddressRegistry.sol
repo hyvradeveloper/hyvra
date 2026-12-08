@@ -8,9 +8,10 @@ import {IHyperAddressRegistry} from "./interfaces/IHyperAddressRegistry.sol";
 /// @title HyperAddressRegistry
 /// @notice Owner-less registry linking a Hyvra account to the HyperCore address that receives its USDC rewards.
 /// The HyperCore key consents to each link with an EIP-712 signature, so a link can only point at an address
-/// whose key signed for this account, this nonce, this chain and this contract. A first link is immediate.
-/// Changing a link waits CHANGE_DELAY (6 h for the 2-day run, spec 72 h) so a taken-over account cannot redirect
-/// rewards at once; unlinking is immediate and clears any pending change.
+/// whose key signed for this account, this nonce, this chain and this contract. Only the very first link of an
+/// account is immediate. Every later link (a change, or a link after an unlink) waits CHANGE_DELAY (6 h for the
+/// 2-day run, spec 72 h) and emits ChangeRequested, so a taken-over account cannot redirect rewards at once, not
+/// even by unlink() then link(); unlinking is immediate and clears any pending change.
 contract HyperAddressRegistry is IHyperAddressRegistry, EIP712 {
     bytes32 private constant _LINK_TYPEHASH =
         keccak256("LinkHyperAddress(address account,address hyperAddress,uint256 nonce)");
@@ -71,7 +72,9 @@ contract HyperAddressRegistry is IHyperAddressRegistry, EIP712 {
         _verify(digest(msg.sender, hyperAddress, nonce), hyperAddress, sig);
         _nonces[msg.sender] = nonce + 1;
 
-        if (l.current == address(0)) {
+        // nonce == 0 means this account has never linked (the nonce only moves on a successful link), so it is
+        // the only immediate case. After an unlink the nonce stays above 0 and the link goes the pending path.
+        if (nonce == 0) {
             l.current = hyperAddress;
             emit Linked(msg.sender, hyperAddress, nonce);
         } else {
@@ -105,7 +108,8 @@ contract HyperAddressRegistry is IHyperAddressRegistry, EIP712 {
 
     /// @inheritdoc IHyperAddressRegistry
     function unlink() external {
-        if (_links[msg.sender].current == address(0)) revert NotLinked();
+        Link storage l = _links[msg.sender];
+        if (l.current == address(0) && l.pending == address(0)) revert NotLinked();
         delete _links[msg.sender];
         emit Unlinked(msg.sender);
     }

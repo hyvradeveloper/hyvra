@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.28;
+pragma solidity 0.8.28;
 
 import {Test} from "forge-std/Test.sol";
 import {HyperAddressRegistry} from "../../src/HyperAddressRegistry.sol";
@@ -28,6 +28,8 @@ contract RegistryHandler is Test {
     mapping(address => address) public modelCurrent;
     mapping(address => address) public modelPending;
     mapping(address => uint64) public modelPendingUntil;
+    /// ghost: the account has had a successful link at some point (unlink does not clear it)
+    mapping(address => bool) public everLinked;
     /// set if a link call broke a rule that the invariants cannot see after the fact
     bool public violated;
     /// set if a register call broke a rule
@@ -69,10 +71,15 @@ contract RegistryHandler is Test {
         uint256 pk = keys[keySeed % N_KEYS];
         address hyper = vm.addr(pk);
         bytes memory sig = _sign(pk, account, hyper, links.nonces(account));
+        address before = links.hyperAddressOf(account);
         vm.prank(account);
         try links.link(hyper, sig) {
             consented[account][hyper] = true;
-            if (modelCurrent[account] == address(0)) {
+            // M-1: only the very first link of an account may move `current`; any later link (also after an
+            // unlink) must leave it alone and wait the delay
+            if (everLinked[account] && links.hyperAddressOf(account) != before) violated = true;
+            if (!everLinked[account]) {
+                everLinked[account] = true;
                 modelCurrent[account] = hyper;
             } else {
                 modelPending[account] = hyper;
@@ -134,13 +141,14 @@ contract RegistryHandler is Test {
     function unlink(uint256 accountSeed) external {
         address account = accounts[accountSeed % N_ACCOUNTS];
         vm.prank(account);
+        bool hasAny = modelCurrent[account] != address(0) || modelPending[account] != address(0);
         try links.unlink() {
-            if (modelCurrent[account] == address(0)) violated = true;
+            if (!hasAny) violated = true;
             modelCurrent[account] = address(0);
             modelPending[account] = address(0);
             modelPendingUntil[account] = 0;
         } catch {
-            if (modelCurrent[account] != address(0)) violated = true;
+            if (hasAny) violated = true;
         }
     }
 
@@ -208,8 +216,9 @@ contract RegistryInvariant is Test {
         assertFalse(handler.numberViolated(), "a register call broke a rule");
     }
 
-    /// R13: every current link was consented by the linked key (ghost set) and never came from a pending change that
-    /// was not yet due; the contract's state equals the ghost model.
+    /// L1: every current link was consented by the linked key (ghost set) and never came from a pending change that
+    /// was not yet due; `current` only changes by the account's very first link, a due confirm or an unlink (so
+    /// unlink then link waits the delay too, M-1); the contract's state equals the ghost model.
     function invariant_CurrentOnlyFromConsent() public view {
         uint256 n = handler.accountCount();
         for (uint256 i; i < n; ++i) {
@@ -218,8 +227,9 @@ contract RegistryInvariant is Test {
             if (l.current != address(0)) assertTrue(handler.consented(a, l.current), "current without consent");
             if (l.pending != address(0)) {
                 assertTrue(handler.consented(a, l.pending), "pending without consent");
-                assertTrue(l.current != address(0), "pending without current");
+                assertTrue(handler.everLinked(a), "pending on a never-linked account");
             }
+            if (!handler.everLinked(a)) assertEq(links.nonces(a), 0, "nonce moved without a link");
             assertEq(l.current, handler.modelCurrent(a), "current differs from model");
             assertEq(l.pending, handler.modelPending(a), "pending differs from model");
             assertEq(l.pendingUntil, handler.modelPendingUntil(a), "pendingUntil differs from model");

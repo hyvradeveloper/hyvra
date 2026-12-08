@@ -37,8 +37,8 @@ vendors, the Hyperliquid and Elysium chains themselves, Kyber's router, and thir
   signatures (proved on a fork); the backend also normalises s and refuses high s before sending.
 - HyperCore link (`HyperAddressRegistry`): a link needs an EIP-712 `LinkHyperAddress(account, hyperAddress, nonce)`
   signature from the HyperCore key (domain `HyvraHyperAddressRegistry` v1, chain id and contract address bound; per
-  account nonce). A first link is immediate; a change waits `CHANGE_DELAY`, and only the current address ever
-  receives rewards. The 6 h change delay replaces the spec's 72 h for the 2-day run (72 h is longer than the life);
+  account nonce). Only an account's very first link is immediate; every later link, a change or a link after an
+  unlink, waits `CHANGE_DELAY` and emits `ChangeRequested`, and only the current address ever receives rewards. The 6 h change delay replaces the spec's 72 h for the 2-day run (72 h is longer than the life);
   it is a constructor argument bounded to [1 h, 7 days] and fixed at deploy. Unlink is immediate and also drops a
   pending change, so a user whose account key is taken over can stop a redirect at once. `HyperAddressRegistry` and
   `NumberRegistry` have no owner, pause or privileged function.
@@ -191,7 +191,7 @@ return 401 and that non-admin sessions get 403 on admin procedures.
 | PerksBucket burn slice may stay held | $HYVR arrives on launch day and may have no pool on Elysium | The burn counter stays in the bucket, reported by `burnHeld()`; no function can send it anywhere but a burn target set once by the admin Safe |
 | USDC sent straight to the PerksBucket (outside `credit`) | Not part of the fee flow | It is not counted and stays in the bucket; `credit` can count it only when the splitter credits a real split, so it can never be counted twice |
 | Native HYPE in the RewardVault | The distributor (04) sweeps native HYPE back here | `RewardVault` has no native outflow, so swept HYPE stays in the vault for this run |
-| Account key taken over (passkey or session) and the HyperCore link changed | A link change must stay possible for users who move funds | The new address is only pending for 6 h and never receives rewards while pending; the user unlinks at once (`test_TakeoverRedirectWaitsDelay`). The app holds earmarked USDC during the delay (todo 15) |
+| Account key taken over (passkey or session) and the HyperCore link changed | A link change must stay possible for users who move funds | The new address is only pending for 6 h and never receives rewards while pending, also when the attacker unlinks first and links again (`test_TakeoverRedirectWaitsDelay`, `test_M1_UnlinkThenLinkWaitsDelay`); the user unlinks at once. The app holds earmarked USDC during the delay (todo 15) |
 | Blacklisted USDC holder (if the token is ever upgraded to add a blacklist) | The token's beacon owner, not this project, controls the token | A blocked account's refund reverts only for that order; it stays Open and can be refunded by anyone once the block is lifted. No other order, fill or open is affected (`test_BlacklistedAccountOnlyBlocksItself`) |
 | Auto-reload session key stolen from the keeper | The keeper must sign reloads without the user present | It can only open reloads on the user's own card, within the per-reload amount and the user's daily cap, until expiry (<= 90 days); the money goes to the user's card or is refunded to the user. The user uninstalls with the passkey (instant); the escrow guardian can pause `open` for everyone |
 | Auto-reload spend counts at validation | ERC-4337 validation state is kept even if execution reverts (for example the escrow is paused) | Conservative: a failed reload still counts against that day's cap, never the other way round |

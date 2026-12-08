@@ -2,8 +2,9 @@
 pragma solidity 0.8.28;
 
 /// @title IHyperAddressRegistry
-/// @notice Links a Hyvra account to a HyperCore address that consented by an EIP-712 signature. A first link is
-/// immediate; changing a link waits CHANGE_DELAY; unlinking is immediate. No owner, no pause.
+/// @notice Links a Hyvra account to a HyperCore address that consented by an EIP-712 signature. Only an account's
+/// very first link is immediate; every later link (also after an unlink) waits CHANGE_DELAY; unlinking is
+/// immediate. No owner, no pause.
 interface IHyperAddressRegistry {
     /// @notice Link state of one account. `pending` only becomes `current` through `confirmChange`.
     struct Link {
@@ -45,8 +46,9 @@ interface IHyperAddressRegistry {
     function digest(address account, address hyperAddress, uint256 nonce) external view returns (bytes32);
 
     /// @notice msg.sender is the Hyvra account. `sig` is by `hyperAddress` over
-    /// LinkHyperAddress(msg.sender, hyperAddress, nonces[msg.sender]). No current link: links now. A current link:
-    /// starts a change that takes effect after CHANGE_DELAY.
+    /// LinkHyperAddress(msg.sender, hyperAddress, nonces[msg.sender]). The account's first link ever (nonce 0)
+    /// links now. Any later link, including one after unlink(), starts a change that takes effect after
+    /// CHANGE_DELAY (ChangeRequested).
     function link(address hyperAddress, bytes calldata sig) external;
 
     /// @notice Anyone, at or after pendingUntil: the pending address becomes current.
@@ -55,6 +57,7 @@ interface IHyperAddressRegistry {
     /// @notice The account drops its pending change; the current link stays.
     function cancelChange() external;
 
-    /// @notice The account drops its current link and any pending change, at once.
+    /// @notice The account drops its current link and any pending change, at once. Reverts NotLinked when it has
+    /// neither.
     function unlink() external;
 }

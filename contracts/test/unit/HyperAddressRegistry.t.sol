@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.28;
+pragma solidity 0.8.28;
 
 import {Test} from "forge-std/Test.sol";
 import {HyperAddressRegistry} from "../../src/HyperAddressRegistry.sol";
@@ -130,10 +130,13 @@ contract HyperAddressRegistryTest is Test {
         vm.prank(alice);
         vm.expectRevert(IHyperAddressRegistry.BadSignature.selector);
         reg.link(hyper, sig0);
-        // a fresh signature at nonce 1 works
+        // a fresh signature at nonce 1 works (after an unlink it waits the delay, M-1)
         _link(alice, hyperPk);
-        assertEq(reg.hyperAddressOf(alice), hyper);
+        assertEq(reg.linkOf(alice).pending, hyper);
         assertEq(reg.nonces(alice), 2);
+        vm.warp(block.timestamp + DELAY);
+        reg.confirmChange(alice);
+        assertEq(reg.hyperAddressOf(alice), hyper);
     }
 
     function test_LinkSigForOtherAccountReverts() public {
@@ -309,9 +312,58 @@ contract HyperAddressRegistryTest is Test {
         vm.warp(block.timestamp + DELAY);
         vm.expectRevert(IHyperAddressRegistry.NothingPending.selector);
         reg.confirmChange(alice);
-        // the next link is a first link again: immediate
+        // the next link is not a first link: it waits the delay (M-1)
         _link(alice, otherHyperPk);
-        assertEq(reg.hyperAddressOf(alice), otherHyper);
+        assertEq(reg.hyperAddressOf(alice), address(0));
+        assertEq(reg.linkOf(alice).pending, otherHyper);
+    }
+
+    /// Regression for audit quick-1 M-1 (PoC test_M1_UnlinkThenLinkSkipsChangeDelay, inverted): a taken-over
+    /// account that unlinks and links its own address in one block gets nothing until CHANGE_DELAY has passed,
+    /// and the link emits ChangeRequested so the earmark watcher fires.
+    function test_M1_UnlinkThenLinkWaitsDelay() public {
+        _link(alice, hyperPk);
+        assertEq(reg.hyperAddressOf(alice), hyper);
+
+        uint256 nonce = reg.nonces(alice);
+        bytes memory sig = _sig(attackerPk, alice, nonce);
+        vm.startPrank(alice);
+        reg.unlink();
+        vm.expectEmit(true, true, true, true, address(reg));
+        emit IHyperAddressRegistry.ChangeRequested(alice, attackerHyper, uint64(block.timestamp) + DELAY, nonce);
+        reg.link(attackerHyper, sig);
+        vm.stopPrank();
+
+        assertEq(reg.hyperAddressOf(alice), address(0));
+        vm.warp(block.timestamp + DELAY - 1);
+        assertEq(reg.hyperAddressOf(alice), address(0));
+        vm.prank(stranger);
+        vm.expectRevert(IHyperAddressRegistry.StillPending.selector);
+        reg.confirmChange(alice);
+
+        vm.warp(block.timestamp + 1);
+        vm.prank(stranger);
+        reg.confirmChange(alice);
+        assertEq(reg.hyperAddressOf(alice), attackerHyper);
+    }
+
+    /// The kill switch still works on a pending-only account (unlinked, then a link waiting the delay).
+    function test_UnlinkClearsPendingAfterRelink() public {
+        _link(alice, hyperPk);
+        vm.prank(alice);
+        reg.unlink();
+        _link(alice, attackerPk);
+        vm.prank(alice);
+        reg.unlink();
+        IHyperAddressRegistry.Link memory l = reg.linkOf(alice);
+        assertEq(l.pending, address(0));
+        assertEq(l.pendingUntil, 0);
+        vm.warp(block.timestamp + DELAY);
+        vm.expectRevert(IHyperAddressRegistry.NothingPending.selector);
+        reg.confirmChange(alice);
+        vm.prank(alice);
+        vm.expectRevert(IHyperAddressRegistry.NotLinked.selector);
+        reg.unlink();
     }
 
     function test_CancelChangeKeepsCurrent() public {
