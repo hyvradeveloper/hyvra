@@ -37,7 +37,8 @@ job_contracts() {
       && forge test --no-match-path 'test/fork/*' \
       && forge test --match-test test_NoTimeOpcodesInValidation -vvv | grep 'R5 opcode recorder: ran' > /dev/null \
       && python3 script/ci/privileged-functions.py --check \
-      && python3 script/ci/check-invariants.py)
+      && python3 script/ci/check-invariants.py \
+      && /bin/bash test/script/owner-sh.test.sh)
 }
 job_app() {
   need bun "curl -fsSL https://bun.sh/install | bash -s bun-v1.4.5" || return 1

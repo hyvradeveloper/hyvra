@@ -51,3 +51,11 @@ More routes arrive with the product modules.
 ## Deployment
 
 Not deployed yet.
+
+### How the contracts are deployed
+
+Two phases from `contracts/` (owner steps: the deploy runbook): `script/owner/deploy.sh --phase 1` deploys the eight
+contracts that need no $HYVR; `--phase 2` (with `HYVR_TOKEN`) deploys HYVRStaking and HyvrBurner the hour the token
+exists; `script/owner/make-wiring-batch.sh` writes the one set-once Safe batch. Each run writes
+`app/deployments/<chainId>.json`; `app/scripts/verify-deploy.ts` checks the chain against it, and
+`app/scripts/gen-deployment-copies.ts` regenerates every copy (this section and `app/src/shared/contracts/deployment.ts`).

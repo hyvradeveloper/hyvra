@@ -1,0 +1,45 @@
+{
+  "chainId": 99801,
+  "_source": "chain-facts F14: no USDC, kHYPE or Kyber on 99801, so mocks are deployed (MockUSDC 6 dec). EntryPoint v0.7 and Kernel v3.3 factory present on 99801 (F13)",
+  "external": {
+    "entryPoint": "0x0000000071727De22E5E9d8BAf0edAc6f37da032",
+    "kernelFactory": "0x2577507b78c2008Ff367261CB6285d44ba5eF2E9"
+  },
+  "escrow": {
+    "feeBps": 150,
+    "timeout": 900,
+    "minReload": 1000000,
+    "maxPerReload": 250000000,
+    "maxPerAccountDay": 250000000,
+    "maxGlobalDay": 5000000000
+  },
+  "vault": {
+    "maxDrawPerDay": 2000000000,
+    "maxBridgePerDay": 500000000
+  },
+  "distributor": {
+    "vetoWindow": 3600,
+    "claimWindow": 15552000,
+    "caps": {
+      "usdc": "2000000000",
+      "native": "35000000000000000000",
+      "khype": "34000000000000000000"
+    },
+    "_note": "Same caps as 99901 (mock assets)"
+  },
+  "registry": {
+    "changeDelay": 21600
+  },
+  "staking": {
+    "unstakeDelay": 3600,
+    "tiersBpsOfSupply": [
+      1,
+      10,
+      50
+    ]
+  },
+  "burner": {
+    "maxPerCall": 50000000
+  },
+  "deployMocks": true
+}

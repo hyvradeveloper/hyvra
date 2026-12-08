@@ -1,0 +1,42 @@
+{
+  "chainId": 31337,
+  "_source": "Plain anvil: MockUSDC (6 dec), mock kHYPE (18 dec) and a mock Kyber router are deployed by the script",
+  "external": {},
+  "escrow": {
+    "feeBps": 150,
+    "timeout": 900,
+    "minReload": 1000000,
+    "maxPerReload": 250000000,
+    "maxPerAccountDay": 250000000,
+    "maxGlobalDay": 5000000000
+  },
+  "vault": {
+    "maxDrawPerDay": 2000000000,
+    "maxBridgePerDay": 500000000
+  },
+  "distributor": {
+    "vetoWindow": 3600,
+    "claimWindow": 15552000,
+    "caps": {
+      "usdc": "2000000000",
+      "native": "35000000000000000000",
+      "khype": "34000000000000000000"
+    },
+    "_note": "Same caps as 99901 so the rehearsal matches mainnet sizing"
+  },
+  "registry": {
+    "changeDelay": 21600
+  },
+  "staking": {
+    "unstakeDelay": 3600,
+    "tiersBpsOfSupply": [
+      1,
+      10,
+      50
+    ]
+  },
+  "burner": {
+    "maxPerCall": 50000000
+  },
+  "deployMocks": true
+}

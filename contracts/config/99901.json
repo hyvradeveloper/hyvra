@@ -1,0 +1,29 @@
+{
+  "chainId": 99901,
+  "_source": "Every address: docs/research/chain-facts.md (USDC, kHYPE, Kyber router, EntryPoint v0.7, Kernel v3.3 factory rows, checked live 2026-12-07)",
+  "external": {
+    "usdc": "0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65",
+    "khype": "0x248888d396a546a69a188f3deb476964e581e9d0",
+    "kyberRouter": "0x6131B5fae19EA4f9D964eAc0408E4408b66337b5",
+    "entryPoint": "0x0000000071727De22E5E9d8BAf0edAc6f37da032",
+    "kernelFactory": "0x2577507b78c2008Ff367261CB6285d44ba5eF2E9"
+  },
+  "escrow": {
+    "feeBps": 150,
+    "timeout": 900,
+    "minReload": 1000000,
+    "maxPerReload": 250000000,
+    "maxPerAccountDay": 250000000,
+    "maxGlobalDay": 5000000000
+  },
+  "vault": { "maxDrawPerDay": 2000000000, "maxBridgePerDay": 500000000 },
+  "distributor": {
+    "vetoWindow": 3600,
+    "claimWindow": 15552000,
+    "caps": { "usdc": "2000000000", "native": "35000000000000000000", "khype": "34000000000000000000" },
+    "_note": "HYPE and kHYPE caps are 2,000 USD at the KyberSwap elysium quote of 2026-12-08 02:52 UTC (2000 USDC -> 34.398 HYPE, -> 33.444 kHYPE), rounded up to whole tokens. Re-quote on the deploy day and update before phase 1."
+  },
+  "registry": { "changeDelay": 21600 },
+  "staking": { "unstakeDelay": 3600, "tiersBpsOfSupply": [1, 10, 50] },
+  "burner": { "maxPerCall": 50000000 }
+}

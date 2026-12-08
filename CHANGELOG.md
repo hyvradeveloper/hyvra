@@ -7,6 +7,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Deploy scripts in two phases (phase 1 without $HYVR, phase 2 when the launch token exists) with a real-deploy
+  guard, per-chain config files, the owner wrapper and the one set-once Safe wiring batch, the deployment record with
+  generated copies, the read-only post-deploy check, and a full rehearsal on anvil and on an Elysium fork.
 - HYVRStaking (phase 2): per-account $HYVR staking with `tierOf` 0 to 3 from active stake, 1 h unstake delay, no
   owner, no pause, no fee share; perks USDC goes on to the RewardVault. HyvrBurner (phase 2): keeper buys $HYVR
   through the Kyber router (`maxPerCall`, `minHyvrOut > 0`, exact approval reset to 0) and sends it all to 0x...dEaD.

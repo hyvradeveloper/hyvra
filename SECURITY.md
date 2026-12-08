@@ -122,6 +122,30 @@ README list each wiring and its transaction.
 | `PerksBucket.setStakingTarget(staking)` | admin Safe, phase 2 (HYVRStaking, todo 06) | once, nonzero, must have code | `StakingTargetSet(staking)` |
 | `PerksBucket.setBurnTarget(burner)` | admin Safe, phase 2 (the burner, todo 06) | once, nonzero, must have code; may stay unset if no $HYVR pool exists on Elysium | `BurnTargetSet(burner)` |
 
+## Deployment
+
+- **Fresh deployer, fresh roles.** Mainnet uses a new deployer keystore and new role keys (spec M11): FILLER, RUNNER
+  (distributor publisher and vault runner), SWAP_EXECUTOR, RESERVE_BRIDGE, BURN_KEEPER, the team Safe as GUARDIAN and
+  ADMIN, TREASURY and SETTLEMENT (card float). Roles come from `contracts/config/roles-<chainid>.env` (addresses
+  only), never from the config file; every external address in `contracts/config/<chainid>.json` comes from a
+  verified row of the chain facts.
+- **Two phases.** Phase 1 (`script/DeployPhase1.s.sol`) deploys the eight contracts that need no $HYVR; each lands at
+  its predicted CREATE address or the script reverts (`address mismatch`). Phase 2 (`script/DeployPhase2.s.sol`) reads
+  the launch token's code, decimals and supply on chain, refuses a token with no code or zero supply, and deploys
+  HYVRStaking and HyvrBurner.
+- **One set-once wiring batch.** The script never wires. `script/owner/make-wiring-batch.sh` writes one Safe batch
+  (`setStakingTarget`, `setBurnTarget`; the second left out with `--no-burn`). Signing it is the commit point: a wrong
+  token CA is fixed by redeploying phase 2 before the batch.
+- **No timelock** (next section): caps and roles are constructor arguments; a change is a new deployment.
+- **Arming guard.** `script/lib/DeployGuard.sol` runs inside both scripts: chain 31337 and FORK=1 are free; any other
+  chain needs `ALLOW_BROADCAST=1`, and 99901 or 999 also `ALLOW_MAINNET=1`. The owner wrapper `script/owner/deploy.sh`
+  also needs the flag file `~/.hyvra/ARMED` and the chain id typed at a prompt for mainnet, deletes the flag file when
+  the run ends (success or failure), allows FORK=1 only against `http://127.0.0.1:*`, refuses a second phase 1 run
+  over an existing record (`record exists`), and leaves the keystore password to forge's hidden prompt.
+- **Post-deploy check.** `app/scripts/verify-deploy.ts` (read-only) compares runtime bytecode with this build
+  (immutables masked), every immutable and role with the deployment record, the PerksBucket targets with the record's
+  wiring, and the chain id. Nothing is funded or announced until it passes.
+
 ## No timelock in this run: caps are fixed at deploy
 
 This deployment lives for two days. A 48-hour timelock on cap changes could never fire inside that life, so the

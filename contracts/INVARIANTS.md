@@ -86,3 +86,15 @@ up to 2 h, HYVR and USDC donations, perks release; the staked token taxes 1% of 
 | S2  | `totalActive` and `totalPending` equal the sums of every account's active and pending stake | `invariant/HYVRStakingInvariant.t.sol : invariant_TotalsMatchAccounts` |
 | S3  | For every account, `tierOf` is 0 below t1, 1 in [t1, t2), 2 in [t2, t3), 3 at or above t3, from active stake only | `invariant/HYVRStakingInvariant.t.sol : invariant_TierMatchesThresholds` |
 | S4  | Every account with pending stake past `unlockAt` can `completeUnstake`, and the contract pays out exactly its pending amount (ghost failures == 0) | `invariant/HYVRStakingInvariant.t.sol : invariant_UserCanAlwaysExit` |
+
+### Deploy
+
+`script/DeployPhase1.s.sol`, `script/DeployPhase2.s.sol`, `script/lib/DeployGuard.sol` (todo 08). Deploy-time
+properties, checked by the named rehearsal and guard tests (no handler: a deploy is one call sequence).
+
+| #   | Invariant | Checked by (file : function) |
+| --- | --------- | ---------------------------- |
+| D1  | Every phase 1 contract lands at its predicted CREATE address in the documented order, so the PerksBucket/FeeSplitter and RewardDistributor/RewardVault cycles close; every immutable equals the config or env role | `script/DeployRehearsal.t.sol : test_Phase1WiresEverything` |
+| D2  | Phase 1 reads nothing from $HYVR; phase 2 sets t1/t2/t3 = supply x 0.01% / 0.1% / 0.5% for any decimals, and the full flow (reload, fill, split, draws, three-asset epoch, claims, wiring, perks, burn, stake, second epoch) completes | `script/DeployRehearsal.t.sol : test_FullRehearsalPhase1ThenPhase2`, `fork/DeployRehearsalFork.t.sol : testFork_RehearsalOnElysium` |
+| D3  | Without a burn target the 5% burn slice stays held in PerksBucket and readable | `script/DeployRehearsal.t.sol : test_RehearsalNoBurnTarget` |
+| D4  | No broadcast to a real chain without ALLOW_BROADCAST=1, none to 99901 or 999 without ALLOW_MAINNET=1 as well; mocks never on mainnet | `script/DeployGuard.t.sol : test_RefusesMainnetUnarmed`, `script/DeployGuard.t.sol : test_RefusesTestnetUnarmed`, `script/DeployGuard.t.sol : test_MocksRefusedOnMainnet` |
