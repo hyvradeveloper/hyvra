@@ -230,6 +230,39 @@ const envSchema = z
           .map((x) => x.trim().toLowerCase())
           .filter(Boolean),
       ),
+    // todo 16: risk, geofences, notifier. Country lists are ISO 3166 alpha-2, upper case.
+    /** Card ordering refused here: the OFAC comprehensively sanctioned set plus RU, BY until the program list is known (spec gap). */
+    CARD_BLOCKED_COUNTRIES: z
+      .string()
+      .default('CU,IR,KP,SY,RU,BY')
+      .transform((v) =>
+        v
+          .split(',')
+          .map((x) => x.trim().toUpperCase())
+          .filter(Boolean),
+      ),
+    /** Stock-token option closed here (spec: US, UK, CH, SG) on top of the sanctioned set (see risk/geofence.ts). */
+    STOCK_CLOSED_COUNTRIES: z
+      .string()
+      .default('US,GB,CH,SG')
+      .transform((v) =>
+        v
+          .split(',')
+          .map((x) => x.trim().toUpperCase())
+          .filter(Boolean),
+      ),
+    /** Mirror of the on-chain per-account day cap for new accounts (micros; plans/03: 250 USDC). */
+    RISK_ACCOUNT_DAY_MICROS: micros(250_000_000n),
+    /** Mirror of the on-chain global day cap (micros; plans/03: 5,000 USDC). */
+    RISK_GLOBAL_DAY_MICROS: micros(5_000_000_000n),
+    /** An account younger than this has the per-account mirror cap (spec 10: 7 days). */
+    RISK_NEW_ACCOUNT_DAYS: z.coerce.number().int().min(1).max(365).default(7),
+    /** Blocks of USDC inflow history screened at reload open (about 24 h). 0 turns the inflow screen off. */
+    RISK_INFLOW_LOOKBACK_BLOCKS: z.coerce.number().int().min(0).max(1_000_000).default(43_200),
+    TELEGRAM_BOT_TOKEN: z.string().default(''),
+    TELEGRAM_OPS_CHAT_ID: z.string().default(''),
+    /** status.public chain-read cache (seconds). */
+    STATUS_CACHE_SEC: z.coerce.number().int().min(1).max(300).default(15),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV !== 'production') return;
@@ -276,6 +309,8 @@ const SECRET_KEYS = [
   // todo 15
   'HL_REWARDS_KEYSTORE_PASSWORD',
   'RESERVE_BRIDGE_PRIVATE_KEY',
+  // todo 16
+  'TELEGRAM_BOT_TOKEN',
 ] as const;
 
 type SecretKey = (typeof SECRET_KEYS)[number];

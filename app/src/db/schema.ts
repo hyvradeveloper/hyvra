@@ -529,3 +529,29 @@ export const hlDeliveries = pgTable(
     index('hl_deliveries_status_idx').on(t.status),
   ],
 );
+
+// ------------------------------------------------------------- todo 16 (risk)
+
+/** OFAC SDN digital currency addresses (EVM form), lowercase 0x. Replaced as one set on each refresh. */
+export const sanctionedAddresses = pgTable('sanctioned_addresses', {
+  address: bytea('address').primaryKey(),
+  /** sha256 of the downloaded list, and the list's own publish date (YYYY-MM-DD). */
+  listSha256: text('list_sha256').notNull(),
+  listDate: text('list_date').notNull(),
+  source: text('source').notNull().default('ofac-sdn'),
+  refreshedAt: ts('refreshed_at').notNull().defaultNow(),
+});
+
+/** One row, id 'card': which card program takes new cards, and whether card orders are paused. */
+export const programState = pgTable(
+  'program_state',
+  {
+    id: text('id').primaryKey(),
+    active: text('active').notNull().default('primary'),
+    ordersPaused: boolean('orders_paused').notNull().default(false),
+    bin: text('bin'),
+    note: text('note').notNull().default(''),
+    updatedAt: ts('updated_at').notNull().defaultNow(),
+  },
+  (t) => [check('program_state_active_chk', sql`${t.active} in ('primary', 'backup', 'paused')`)],
+);

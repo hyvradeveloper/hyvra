@@ -230,6 +230,9 @@ return 401 and that non-admin sessions get 403 on admin procedures.
 | `rewards.menu`, `rewards.history`, `rewards.preview` | authed (own account only) | |
 | `rewards.setMix` | authed (validated against the account's tier; stock and unconfigured routes refused) | 10/min per account |
 | `admin.indexerStatus` | admin | |
+| `status.public` | public (aggregate numbers only, cached 15 s; no address or account id) | 300/min per IP /64 |
+| `notifications.list`, `notifications.read` | authed (own account only) | |
+| `admin.risk.state`, `admin.risk.pauseCardOrders`, `admin.risk.resumeCardOrders`, `admin.risk.switchProgram`, `admin.risk.freezeAccount`, `admin.risk.unfreezeAccount` | admin (every change is audit-logged and posted to the team chat) | |
 
 - Levels: `public`; `authed` (a passkey session); `fresh` (a passkey assertion in the last 5 min);
   `admin` (a SIWE session from an EOA listed in `ADMIN_ADDRESSES`, re-checked on every request).
@@ -316,6 +319,31 @@ built (it needs an API key; Rule zero is free APIs only).
 - Residual: a fallback after an unclear send relies on the ledger read; a send that lands after the 10 min ledger
   window would be paid twice (once on HyperCore, once as USDC credit), bounded by one leaf.
 
+## Risk, geofences and status (todo 16): operated, off chain only
+
+`app/src/modules/risk/`, `status/`, `notifier/`. Nothing here can pause or move anything on chain (a static test fails
+the build if the risk module imports a key, a write call or a pause function). It can freeze an account in the database
+and pause card orders; the contracts' own caps and pauses stay the real limits.
+
+| Input or control | What it does | Stale or bad value | Who undoes it |
+| --- | --- | --- | --- |
+| OFAC SDN list (EVM digital currency addresses) plus `data/sanctions/exploit.json` | screens the account's own address and the USDC senders into it (last 24 h) at reload open, every HyperCore destination before a send, and every fund-route source; a hit blocks, writes `risk_events` `screening_hit` and freezes the account | refresh failure keeps the previous list and warns; older than 72 h alerts; an empty table loads the committed snapshot, and boot refuses if both are empty | admin `unfreezeAccount`, no delay |
+| Frozen account | no new reloads, no auto-reloads, no HyperCore sends (the reward falls back to a USDC credit) | n/a | admin `unfreezeAccount` |
+| Frozen account exits | claims, refunds of open escrow orders and card freezes are never gated | n/a | n/a |
+| Velocity mirror | refuses a reload before the UserOp is built when it would pass 250 USDC a UTC day for an account under 7 days old, or 5,000 USDC a day for everyone, and says how much is left | the on-chain caps stay the limit | n/a |
+| Geofence (a), card ordering | refused for `CARD_BLOCKED_COUNTRIES` (default CU, IR, KP, SY, RU, BY; the program's own list is a spec gap) and while orders are paused; an unknown country is allowed and logged (`geo_unknown`) | missing country: allowed | admin `resumeCardOrders` |
+| Geofence (b), stock-token option | closed for US, GB, CH, SG and the sanctioned set, closed when the country is unknown, needs a signed residence statement, and is closed for everyone while `STOCK_ROUTE=off` | missing country: closed | n/a |
+| BIN action | `switchProgram` moves new cards to the other card program, `pauseCardOrders` stops new cards (reloads to existing cards continue); both write `audit_log`, show on the status page and post to the team chat | n/a | admin `resumeCardOrders` |
+
+- Geofence limits: the country comes from Cloudflare's `cf-ipcountry` header and is believed only from a peer inside
+  Cloudflare's published ranges (snapshot in `risk/cloudflare.ts`) with `TRUST_PROXY` on. It is IP based: a VPN, a proxy
+  or a mobile roaming SIM defeats it, and the header says nothing about residence. It is a compliance signal, not
+  identity proof. Reloads to existing cards are not geofenced.
+- Ops alerts go to Telegram only (`api.telegram.org`, token shape checked, 20 messages a minute, same key once per 10 min).
+- `status.public` shows the program, floats, the vault USDC, open escrow total, the day caps, the sponsor budget left and
+  the last run. It reads at most six chain values every 15 s and keeps the last good value (with its time and a `stale`
+  flag) when a read fails.
+
 ## Accepted risks
 
 | Risk | Why accepted | Mitigation |
@@ -345,6 +373,9 @@ built (it needs an API key; Rule zero is free APIs only).
 | HYVRStaking unstake delay is 1 h, not the usual 7 days | A 7-day delay would trap tokens past the 2-day life | The constructor refuses a delay above 7 days (`BadConfig`, `test_I4_UnstakeDelayBounded`). Tiers in the reward engine use the minimum active stake over the epoch from staking events, so a short delay cannot be used to game a snapshot |
 | HYVR donated to HYVRStaking stays there | No sweep function by design (no owner) | Donations only raise the balance above `totalActive + totalPending`; they can never be counted as anyone's stake |
 | RewardDistributor: funds no epoch reserves (a swap output never posted, donations) | `sweepSurplus` must not let anyone send a run's funding back to the vault between the runner's draw and its post, which would waste that day's draw cap | Anyone may call `sweepSurplus(asset)` once no epoch has been posted for a full claim window (from deployment before the first post); it moves exactly `balance - reserved` to the RewardVault, so what epochs still owe never moves (`test_L4_SweepSurplusMovesOnlyUnreserved`, invariant R-6) |
+| Geofence and screening are best effort (todo 16) | IP country is bypassable and the SDN list covers only listed addresses; the spec asks for both and no stronger check exists on a card app with passkey accounts | Fail-safe where it matters (unknown country closes the stock option; a frozen account cannot reload or receive a HyperCore send); the on-chain caps bound any single account; admins can freeze at once |
+| Screening RPC gap (todo 16) | The 24 h USDC-sender scan reads logs from the public RPC; a read failure must not stop every reload | The scan is skipped with a warning for that reload; the account's own address is still screened and the on-chain caps still apply |
+| A screening hit freezes the account until an admin reviews it (todo 16) | A false positive costs one user a manual unfreeze; a miss costs a compliance breach | Admin `unfreezeAccount` is immediate; exits (claims, refunds) are never gated |
 
 ## Audit history
 

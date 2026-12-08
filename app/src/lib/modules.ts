@@ -10,6 +10,7 @@ import health from '../modules/health/routes';
 import hyperJobs from '../modules/hyper/jobs';
 import indexerJobs from '../modules/indexer/jobs';
 import moneyJobs from '../modules/reload/jobs';
+import riskJobs from '../modules/risk/jobs';
 import runnerJobs from '../modules/runner/jobs';
 // todo 14
 import epochFileRoutes from '../modules/runner/router';
@@ -41,6 +42,8 @@ export const JOBS = {
   runner: runnerJobs,
   // todo 15: after runner (it delivers what the runner hands off)
   hyper: hyperJobs,
+  // todo 16
+  risk: riskJobs,
 } as const satisfies Record<string, JobModule>;
 export type JobName = keyof typeof JOBS;
 export const JOB_NAMES = Object.keys(JOBS) as JobName[];

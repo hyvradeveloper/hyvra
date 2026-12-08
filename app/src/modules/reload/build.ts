@@ -16,7 +16,9 @@ import { publicClient } from '../../lib/viem';
 import { reloadEscrowAbi } from '../../shared/abi';
 import { prepareUserOp } from '../accounts/service';
 import type { Call, UnsignedUserOp } from '../accounts/userop';
+import { microsToDecimal } from '../cards/domain';
 import { FROZEN_MESSAGE } from '../cards/settings';
+import { allowReload } from '../risk';
 import { requireEscrow } from './escrow';
 import { quoteReload, type ReloadQuote } from './quote';
 
@@ -52,6 +54,7 @@ export async function buildReload(
   cardId: string,
   amountMicros: bigint,
   auto: boolean,
+  ctx: { ipCountry: string | null } = { ipCountry: null },
 ): Promise<{
   prepId: string;
   userOp: UnsignedUserOp;
@@ -71,6 +74,24 @@ export async function buildReload(
     .from(accounts)
     .where(eq(accounts.id, accountId));
   if (!acct || acct.frozen) throw new AppError('FORBIDDEN', 'Reloads are paused for this account.');
+  // todo 16: screening, program state and the velocity mirror refuse before anything is built
+  const risk = await allowReload(accountId, amountMicros, ctx);
+  if (!risk.ok) {
+    if (risk.reason === 'velocity_day' || risk.reason === 'velocity_global') {
+      const left = microsToDecimal(risk.leftMicros ?? 0n).replace(/\.?0+$/, '') || '0';
+      throw new AppError(
+        'VALIDATION',
+        risk.reason === 'velocity_day'
+          ? `You can reload ${left} USDC more today.`
+          : `Reloads are near today's limit: ${left} USDC left for everyone.`,
+        400,
+        { leftMicros: (risk.leftMicros ?? 0n).toString() },
+      );
+    }
+    if (risk.reason === 'program_paused')
+      throw new AppError('UPSTREAM_UNAVAILABLE', 'Reloads are paused. Please try again later.', 503);
+    throw new AppError('FORBIDDEN', 'Reloads are paused for this account.');
+  }
   const quote = await quoteReload(accountId, amountMicros);
   const e = requireEscrow();
   const usdc = await e.usdc();

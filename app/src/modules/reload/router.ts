@@ -52,7 +52,9 @@ export const reloadRouter = t.router({
     .use(reloadBuildLimit)
     .input(z.object({ cardId: z.uuid(), amount: micros }))
     .mutation(async ({ ctx, input }) => {
-      const r = await buildReload(ctx.session.accountId, input.cardId, BigInt(input.amount), false);
+      const r = await buildReload(ctx.session.accountId, input.cardId, BigInt(input.amount), false, {
+        ipCountry: ctx.ipCountry ?? null,
+      });
       // signed and sent with account.submit({ id: prepId, assertion })
       return {
         prepId: r.prepId,

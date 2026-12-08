@@ -26,6 +26,8 @@ export type Ctx = {
   userAgent: string | null;
   /** Response headers (Set-Cookie). */
   resHeaders: Headers;
+  /** Todo 16: Cloudflare's country for this request when the peer is a Cloudflare IP; null when unknown. */
+  ipCountry?: string | null;
 };
 
 const TRPC_CODE: Record<number, TRPCError['code']> = {

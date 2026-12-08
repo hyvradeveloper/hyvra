@@ -8,6 +8,7 @@ import { logger } from '../../lib/logger';
 import { getRedis } from '../../lib/redis';
 import { adapter, type ReloadState } from '../cards/adapter';
 import { liveWritesBlocked, mockInProduction } from '../cards/settings';
+import { allowFill } from '../risk';
 import { type Escrow, type EscrowOrder, escrow, FILLED, OPEN, REFUNDED } from './escrow';
 import { FloatError, floatReady, payInvoice } from './float';
 
@@ -22,8 +23,8 @@ export const fillerDeps = {
   stopBeforeSec: 120n,
   pollMs: 2_000,
   sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)),
-  /** Todo 16 hook: default allow. */
-  allowReload: async (_accountId: string, _amountMicros: bigint): Promise<boolean> => true,
+  /** Todo 16: a frozen account or a paused card program skips the fill, and the escrow refunds. */
+  allowReload: async (accountId: string, _amountMicros: bigint): Promise<boolean> => allowFill(accountId),
   escrow: (): Escrow | null => escrow(),
   /** Orders per pass (KEEP-3). */
   maxPerPass: 50,

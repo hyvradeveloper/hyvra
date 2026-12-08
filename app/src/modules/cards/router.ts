@@ -5,7 +5,9 @@ export const cardCreateLimit = limit('card.create', 5, 60, accountLimitKey);
 export const cardSecretsLimit = limit('card.secrets', 10, 60, accountLimitKey);
 
 export const cardRouter = t.router({
-  create: authedProcedure.use(cardCreateLimit).mutation(({ ctx }) => createCard(ctx.session.accountId)),
+  create: authedProcedure
+    .use(cardCreateLimit)
+    .mutation(({ ctx }) => createCard(ctx.session.accountId, { ipCountry: ctx.ipCountry ?? null })),
   get: authedProcedure.query(({ ctx }) => getCard(ctx.session.accountId)),
   /** R14: fresh passkey assertion; the answer is never cached, stored or logged. */
   secrets: freshProcedure.use(cardSecretsLimit).mutation(async ({ ctx }) => {

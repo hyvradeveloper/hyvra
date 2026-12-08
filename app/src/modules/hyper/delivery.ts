@@ -5,6 +5,7 @@ import { db } from '../../db/client';
 import { accounts, epochFiles, epochs, hlDeliveries, notifications, rewardLeaves } from '../../db/schema';
 import { AppError } from '../../lib/errors';
 import { logger } from '../../lib/logger';
+import { allowHyperDestination, allowHyperSend } from '../risk';
 import { fileBytes } from '../runner/publish';
 import { floatBalance, refillIfNeeded } from './float';
 import {
@@ -44,8 +45,9 @@ export const deliveryDeps = {
     return cachedHl;
   },
   link: (accountId: string): Promise<LinkState> => linkState(accountId),
-  /** Todo 16 screening hook (`risk.allowHyperDestination`); default allow until 16 lands. */
-  allowDestination: async (_addr: Address): Promise<boolean> => true,
+  /** Todo 16: a frozen account gets no HL send, and the destination is screened (a hit also freezes the account). */
+  allowDestination: async (addr: Address, accountId?: string): Promise<boolean> =>
+    (accountId ? await allowHyperSend(accountId, addr) : await allowHyperDestination(addr)).ok,
   floatBalance: () => floatBalance(deliveryDeps.hl()),
   refill: refillIfNeeded,
 };
@@ -183,7 +185,7 @@ async function prepare(hl: HlClient, r: Row): Promise<Row | 'fallback' | 'wait'>
   if (!link.verified || !link.address) return fb('not_linked');
   if (!isAddress(link.address, { strict: false })) return fb('bad_address');
   const dest = getAddress(link.address);
-  if (!(await deliveryDeps.allowDestination(dest))) return fb('screening');
+  if (!(await deliveryDeps.allowDestination(dest, r.accountId))) return fb('screening');
   const { amount, remainder } = formatUsd(BigInt(r.amount), hlSettings.usdDecimals);
   if (amount === '0') return fb('below_min');
   let isNew: boolean;

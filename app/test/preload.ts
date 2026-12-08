@@ -5,3 +5,5 @@ process.env.WEBAUTHN_RP_ID ??= 'localhost';
 process.env.WEBAUTHN_ORIGINS ??= 'http://localhost:3000';
 // App code under test (src/db/client) must only ever reach the throwaway test database.
 process.env.DATABASE_URL = process.env.TEST_DATABASE_URL ?? 'postgres://localhost/hyvra_test';
+// Todo 16: no RPC log scan for USDC inflows in unit tests.
+process.env.RISK_INFLOW_LOOKBACK_BLOCKS ??= '0';

@@ -6,6 +6,7 @@ import { AppError } from '../../lib/errors';
 import { logger } from '../../lib/logger';
 import { getRedis } from '../../lib/redis';
 import { escrow } from '../reload/escrow';
+import { allowCardOrder } from '../risk';
 import { adapter } from './adapter';
 import { sha256 } from './domain';
 import { assertWritesAllowed, cardRefOf, FROZEN_MESSAGE, providerScope } from './settings';
@@ -40,9 +41,22 @@ async function requireCard(accountId: string): Promise<CardRow> {
 }
 
 /** One card per account at launch (R16): a second create returns the existing card. */
-export async function createCard(accountId: string): Promise<CardView> {
+export async function createCard(
+  accountId: string,
+  ctx: { ipCountry: string | null } = { ipCountry: null },
+): Promise<CardView> {
   const existing = await cardOf(accountId);
   if (existing) return viewOf(existing);
+  // todo 16: geofence (a) and the BIN action: refuse before any supplier I/O
+  const order = await allowCardOrder({ ...ctx, accountId });
+  if (!order.ok)
+    throw new AppError(
+      order.reason === 'country' ? 'FORBIDDEN' : 'UPSTREAM_UNAVAILABLE',
+      order.reason === 'country'
+        ? 'Cards are not available in your region.'
+        : 'New cards are paused. Please try again later.',
+      order.reason === 'country' ? 403 : 503,
+    );
   // R12: live mode with writes off refuses before any I/O
   assertWritesAllowed();
   const lock = `cards:create:${accountId}`;

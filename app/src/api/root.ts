@@ -14,11 +14,16 @@ import { cardRouter } from '../modules/cards/router';
 // todo 15
 import { hyperRouter } from '../modules/hyper/router';
 import { readStatus } from '../modules/indexer/cursor';
+// todo 16
+import { notificationsRouter } from '../modules/notifier/router';
 import { reloadRouter } from '../modules/reload/router';
 // todo 13
 import { rewardsRouter } from '../modules/rewards/router';
+import { countryOf } from '../modules/risk/geofence';
+import { riskAdminRouter } from '../modules/risk/router';
 // todo 14
 import { epochsRouter, runnerAdminRouter, runnerRewardsRouter } from '../modules/runner/router';
+import { statusRouter } from '../modules/status/router';
 import { adminProcedure, type Ctx, t } from './trpc';
 
 // reload.* lives in modules/reload/router.ts (todo 11); re-exported for the root tests.
@@ -29,6 +34,8 @@ export { type ChainOrder, reloadDeps } from '../modules/reload/router';
 const adminRouter = t.router({
   /** Indexer head, last applied block and staleness (the safety table's lag and stall inputs). */
   indexerStatus: adminProcedure.query(() => readStatus(db)),
+  // todo 16
+  risk: riskAdminRouter,
 });
 
 // ---------- the app router ----------
@@ -46,6 +53,9 @@ export const appRouter = t.router({
   runner: runnerAdminRouter,
   // todo 15
   hyper: hyperRouter,
+  // todo 16
+  status: statusRouter,
+  notifications: notificationsRouter,
   admin: adminRouter,
 });
 export type AppRouter = typeof appRouter;
@@ -88,6 +98,16 @@ export const ROUTE_AUTH: Record<string, 'public' | 'authed' | 'fresh' | 'admin'>
   'hyper.unlink': 'fresh',
   'hyper.state': 'authed',
   'hyper.get': 'authed',
+  // todo 16
+  'status.public': 'public',
+  'notifications.list': 'authed',
+  'notifications.read': 'authed',
+  'admin.risk.state': 'admin',
+  'admin.risk.pauseCardOrders': 'admin',
+  'admin.risk.resumeCardOrders': 'admin',
+  'admin.risk.switchProgram': 'admin',
+  'admin.risk.freezeAccount': 'admin',
+  'admin.risk.unfreezeAccount': 'admin',
   // Todo 12
   'autoreload.set': 'fresh',
   'autoreload.clear': 'fresh',
@@ -120,6 +140,7 @@ export function mountTrpc(app: Hono<Env>): void {
           requestId: c.get('requestId'),
           userAgent: c.req.header('user-agent') ?? null,
           resHeaders,
+          ipCountry: countryOf(c),
         };
       },
       onError({ error, path }) {

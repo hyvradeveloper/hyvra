@@ -19,6 +19,7 @@ import { currentBundler } from '../accounts/service';
 import { adapter } from '../cards/adapter';
 import { orderRefOf } from '../reload/build';
 import { type Escrow, requireEscrow, utcDayOf } from '../reload/escrow';
+import { allowAutoReload } from '../risk';
 import { chainConfig, PERMISSION_ID_32 } from './install';
 import { planReload } from './planner';
 import { loadSessionKey, type RuleRow } from './sessionKeys';
@@ -67,8 +68,9 @@ export const keeperDeps = {
     ]);
     return { balance, allowance };
   },
-  /** Todo 16's risk hook (geofence, velocity). Until it lands: allow; account freeze is checked separately. */
-  risk: async (_accountId: string): Promise<{ ok: true } | { ok: false; reason: string }> => ({ ok: true }),
+  /** Todo 16's risk gate: frozen, card program paused, screening. Amounts are bounded by the on-chain policy and caps. */
+  risk: async (accountId: string): Promise<{ ok: true } | { ok: false; reason: string }> =>
+    allowAutoReload(accountId),
   installed: async (account: Address): Promise<boolean> => (await chainConfig(account)).installed,
   receipt: (hash: Hex) => currentBundler().receipt(hash),
   send: sendSessionOpen as (input: Parameters<typeof sendSessionOpen>[0]) => Promise<SendResult>,
