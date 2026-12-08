@@ -452,3 +452,43 @@ export const epochFiles = pgTable('epoch_files', {
   body: jsonb('body').notNull(),
   createdAt: createdAt(),
 });
+
+// Todo 12: auto-reload rules, one per account. Amounts in USDC micros (integer numeric). The session key is stored only
+// encrypted (AES-256-GCM, AAD bound to the account); session_key_enc is cleared once the on-chain uninstall confirms.
+export const AUTORELOAD_STATUS = ['pending', 'active', 'cleared', 'expired'] as const;
+export const autoreloadRules = pgTable(
+  'autoreload_rules',
+  {
+    accountId: uuid('account_id')
+      .primaryKey()
+      .references(() => accounts.id),
+    cardId: uuid('card_id')
+      .notNull()
+      .references(() => cards.id),
+    floor: units('floor').notNull(),
+    target: units('target').notNull(),
+    dailyCap: units('daily_cap').notNull(),
+    maxPerReload: units('max_per_reload').notNull(),
+    sessionKeyAddress: bytea('session_key_address').notNull(),
+    sessionKeyEnc: text('session_key_enc'),
+    expiresAt: ts('expires_at').notNull(),
+    installedTx: bytea('installed_tx'),
+    status: text('status', { enum: AUTORELOAD_STATUS }).notNull(),
+    /** The keeper's in-flight session-key UserOp (orderRef and userOpHash), cleared when it settles. */
+    pendingOrderRef: bytea('pending_order_ref'),
+    pendingOpHash: bytea('pending_op_hash'),
+    pendingAt: ts('pending_at'),
+    /** Last pass skip reason (for autoreload.get and the logs) and the one-shot notices already sent. */
+    lastSkip: text('last_skip'),
+    expiryNoticeAt: ts('expiry_notice_at'),
+    pausedNoticeAt: ts('paused_notice_at'),
+    updatedAt: ts('updated_at').notNull().defaultNow(),
+  },
+  (t) => [
+    isInt('autoreload_rules_floor', t.floor),
+    isInt('autoreload_rules_target', t.target),
+    isInt('autoreload_rules_daily_cap', t.dailyCap),
+    isInt('autoreload_rules_max_per_reload', t.maxPerReload),
+    index('autoreload_rules_status_idx').on(t.status),
+  ],
+);

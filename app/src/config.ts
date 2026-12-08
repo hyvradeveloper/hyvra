@@ -167,6 +167,20 @@ const envSchema = z
     HYPERCORE_ROUTE_ENABLED: boolean(false),
     /** A card with no sync for longer than this inside the window uses the spent-reload method. */
     REWARD_FEED_GAP_SEC: z.coerce.number().int().min(60).max(86_400).default(7200),
+    // Todo 12: auto-reload keeper (session key, AutoReloadPolicy permission). Defaults live here only.
+    /** Global kill: false makes the keeper send nothing (rules stay installed). */
+    AUTORELOAD_ENABLED: boolean(true),
+    AUTORELOAD_PASS_MS: z.coerce.number().int().min(5_000).max(3_600_000).default(60_000),
+    /** Session-key UserOps per pass (KEEP-3). */
+    AUTORELOAD_MAX_PER_PASS: z.coerce.number().int().min(1).max(500).default(50),
+    /** AES-256-GCM key for stored session keys (32 bytes hex). Empty: auto-reload cannot be turned on. */
+    AUTORELOAD_KEY_ENC_KEY: optionalHexKey32,
+    /** ZeroDev ECDSA signer module used as the permission's signer (docs chain-facts F12, 99901 and 99801). */
+    AUTORELOAD_SIGNER_ADDRESS: address.default('0x6A6F069E2a08c2468e7724Ab3250CdBFBA14D4FF'),
+    /** Policy Config.minReload: the smallest auto reload in USDC micros (todo 12 R1: 1 USDC). */
+    AUTORELOAD_MIN_RELOAD_MICROS: micros(1_000_000n),
+    /** Policy Config.paymaster: session-key UserOps must be sponsored by this paymaster. Empty: install refused. */
+    AUTORELOAD_PAYMASTER_ADDRESS: optionalAddress,
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV !== 'production') return;
@@ -187,6 +201,13 @@ const envSchema = z
     if (env.ROLE === 'api' && env.WEBAUTHN_VALIDATOR_ADDRESS === '') {
       ctx.addIssue({ code: 'custom', path: ['WEBAUTHN_VALIDATOR_ADDRESS'], message: 'required' });
     }
+    // Todo 12: auto-reload needs its key-encryption key and the policy's paymaster in production.
+    if (env.AUTORELOAD_ENABLED && env.AUTORELOAD_POLICY_ADDRESS !== '') {
+      if (env.AUTORELOAD_KEY_ENC_KEY === '')
+        ctx.addIssue({ code: 'custom', path: ['AUTORELOAD_KEY_ENC_KEY'], message: 'required' });
+      if (env.AUTORELOAD_PAYMASTER_ADDRESS === '')
+        ctx.addIssue({ code: 'custom', path: ['AUTORELOAD_PAYMASTER_ADDRESS'], message: 'required' });
+    }
   });
 
 export type Env = z.infer<typeof envSchema>;
@@ -198,6 +219,7 @@ const SECRET_KEYS = [
   'IZIPAY_API_SECRET',
   'IZIPAY_WEBHOOK_SECRET',
   'FILLER_PRIVATE_KEY',
+  'AUTORELOAD_KEY_ENC_KEY',
 ] as const;
 
 type SecretKey = (typeof SECRET_KEYS)[number];

@@ -1,6 +1,8 @@
 import type { Hono } from 'hono';
 import { mountTrpc } from '../api/root';
 import accountJobs from '../modules/accounts/jobs';
+// Todo 12: auto-reload keeper.
+import autoreloadJobs from '../modules/autoreload/jobs';
 import cardWebhooks from '../modules/card-webhooks/routes';
 import cardJobs from '../modules/cards/jobs';
 import health from '../modules/health/routes';
@@ -23,6 +25,8 @@ export const JOBS = {
   accounts: accountJobs,
   indexer: indexerJobs,
   cards: cardJobs,
+  // Todo 12: after money (KEEP-4).
+  autoreload: autoreloadJobs,
 } as const satisfies Record<string, JobModule>;
 export type JobName = keyof typeof JOBS;
 export const JOB_NAMES = Object.keys(JOBS) as JobName[];

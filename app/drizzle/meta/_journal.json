@@ -22,6 +22,13 @@
       "when": 1796698387078,
       "tag": "0002_spec_schema",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796702157639,
+      "tag": "0003_autoreload_rules",
+      "breakpoints": true
     }
   ]
 }

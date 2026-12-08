@@ -8,6 +8,8 @@ import { accountRouter } from '../modules/accounts/router';
 import { settings } from '../modules/auth/constants';
 import { authRouter } from '../modules/auth/router';
 import { loadSession, tokenFromCookie } from '../modules/auth/service';
+// Todo 12: auto-reload.
+import { autoreloadRouter } from '../modules/autoreload/router';
 import { cardRouter } from '../modules/cards/router';
 import { readStatus } from '../modules/indexer/cursor';
 import { reloadRouter } from '../modules/reload/router';
@@ -33,6 +35,8 @@ export const appRouter = t.router({
   card: cardRouter,
   reload: reloadRouter,
   rewards: rewardsRouter,
+  // Todo 12
+  autoreload: autoreloadRouter,
   admin: adminRouter,
 });
 export type AppRouter = typeof appRouter;
@@ -64,6 +68,10 @@ export const ROUTE_AUTH: Record<string, 'public' | 'authed' | 'fresh' | 'admin'>
   'rewards.history': 'authed',
   'rewards.preview': 'authed',
   'admin.indexerStatus': 'admin',
+  // Todo 12
+  'autoreload.set': 'fresh',
+  'autoreload.clear': 'fresh',
+  'autoreload.get': 'authed',
 };
 
 /** R14: a mutation must come from a listed Origin (CSRF); reads may come from anywhere CORS allows. */
