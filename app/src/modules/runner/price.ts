@@ -15,6 +15,13 @@ export function decodePrice(raw: string | null): LivePrice | null {
   return usd > 0n ? { usdMicros: usd, at: new Date(Number(m[2])) } : null;
 }
 
+/** The queue job result: BullMQ JSON-serialises it, so the bigint is a decimal string (BACKLOG 51.1). */
+export type PriceJobResult = { usdMicros: string; at: number } | null;
+export async function priceJob(now = new Date()): Promise<PriceJobResult> {
+  const p = await refreshHypePrice(now);
+  return p ? { usdMicros: p.usdMicros.toString(), at: p.at.getTime() } : null;
+}
+
 export const priceDeps = { guard: (): Promise<GuardResult> => priceGuard('HYPE') };
 
 /** One refresh: only a passing guard (two pools agree, fresh) is published, stamped with the read time. */

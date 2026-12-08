@@ -31,7 +31,7 @@ const chainId = (defaultId: number, allowed: readonly number[]) =>
     .default(defaultId);
 
 export const ALLOWED_CHAIN_IDS = [99901, 99801, 31337] as const;
-export const ALLOWED_HYPEREVM_CHAIN_IDS = [999, 998, 31337] as const;
+export const ALLOWED_HYPEREVM_CHAIN_IDS = [999, 998, 31337, 31338] as const;
 
 const envSchema = z
   .object({
@@ -82,6 +82,8 @@ const envSchema = z
     BUNDLER_MODE: z.enum(['pimlico', 'alto']).default('alto'),
     ALTO_URL: z.string().default('http://127.0.0.1:4337'),
     PIMLICO_API_KEY: z.string().default(''),
+    /** Pimlico bundler/paymaster base URL (no path). The fork points it at its sponsor proxy; https only in production. */
+    PIMLICO_BASE_URL: z.string().url().default('https://api.pimlico.io'),
     SPONSOR_TOTAL_BUDGET_USD_MICROS: micros(50_000_000n),
     SPONSOR_DAILY_BUDGET_USD_MICROS: micros(25_000_000n),
     SPONSOR_PER_ACCOUNT_DAILY_OPS: z.coerce.number().int().nonnegative().default(20),
@@ -205,6 +207,8 @@ const envSchema = z
     HL_ROUTE_ENABLED: boolean(false),
     /** mainnet: api.hyperliquid.xyz, signatureChainId 0xa4b1; testnet: api.hyperliquid-testnet.xyz, 0x66eee. */
     HL_NETWORK: z.enum(['mainnet', 'testnet']).default('mainnet'),
+    /** Hyperliquid API base URL override (the fork's HyperCore mock). Empty = the HL_NETWORK default; https only in production. */
+    HL_API_URL: z.union([z.literal(''), z.string().url()]).default(''),
     /** Encrypted keystore (v3 JSON) of the rewards account; its password comes from the owner's start script. */
     HL_REWARDS_KEYSTORE: z.string().default(''),
     /** Hidden-prompt password set in the process env by the start script; read once and removed from the env. */
@@ -283,6 +287,16 @@ const envSchema = z
     if (env.NODE_ENV !== 'production') return;
     if (env.BUNDLER_MODE === 'alto')
       ctx.addIssue({ code: 'custom', path: ['BUNDLER_MODE'], message: 'alto is test only' });
+    if (!env.PIMLICO_BASE_URL.startsWith('https://'))
+      ctx.addIssue({ code: 'custom', path: ['PIMLICO_BASE_URL'], message: 'https only' });
+    if (env.HL_API_URL !== '' && !env.HL_API_URL.startsWith('https://'))
+      ctx.addIssue({ code: 'custom', path: ['HL_API_URL'], message: 'https only' });
+    if (env.HYPEREVM_CHAIN_ID === 31338)
+      ctx.addIssue({
+        code: 'custom',
+        path: ['HYPEREVM_CHAIN_ID'],
+        message: 'the HyperEVM fork is not for production',
+      });
     if (env.PIMLICO_API_KEY === '')
       ctx.addIssue({ code: 'custom', path: ['PIMLICO_API_KEY'], message: 'required' });
     if (env.CORS_ORIGINS.some((o) => !o.startsWith('https://')))

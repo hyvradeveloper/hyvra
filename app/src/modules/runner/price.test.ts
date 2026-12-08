@@ -8,7 +8,7 @@ import {
   pullLiveHypePrice,
   setLiveHypePrice,
 } from '../accounts/sponsor';
-import { decodePrice, HYPE_PRICE_KEY, priceDeps, refreshHypePrice } from './price';
+import { decodePrice, HYPE_PRICE_KEY, priceDeps, priceJob, refreshHypePrice } from './price';
 
 const savedGuard = priceDeps.guard;
 afterAll(async () => {
@@ -41,5 +41,17 @@ describe('sponsor live HYPE price (audit fix L-6)', () => {
     priceDeps.guard = async () => ({ ok: false, reason: 'pools_disagree' });
     expect(await refreshHypePrice()).toBeNull();
     expect(await getRedis().get(HYPE_PRICE_KEY)).toBeNull();
+  });
+});
+
+describe('runner:price job body (BACKLOG 51.1)', () => {
+  test('the job result is JSON-serialisable and the stored price decodes back', async () => {
+    priceDeps.guard = async () => ({ ok: true, twapUsdPerUnitE18: 58_123_456n, poolsAgreeBps: 4 });
+    const now = new Date(1_800_000_000_000);
+    const r = await priceJob(now);
+    expect(JSON.parse(JSON.stringify(r))).toEqual({ usdMicros: '58123456', at: now.getTime() });
+    expect(decodePrice(await getRedis().get(HYPE_PRICE_KEY))).toEqual({ usdMicros: 58_123_456n, at: now });
+    priceDeps.guard = async () => ({ ok: false, reason: 'stale' }) as never;
+    expect(await priceJob(now)).toBeNull();
   });
 });

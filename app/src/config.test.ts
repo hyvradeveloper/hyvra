@@ -70,6 +70,13 @@ test('production refuses alto and empty validator', () => {
   fails({ PIMLICO_API_KEY: '' }, 'PIMLICO_API_KEY');
   fails({ WEBAUTHN_VALIDATOR_ADDRESS: '' }, 'WEBAUTHN_VALIDATOR_ADDRESS');
   fails({ COOKIE_SECURE: 'false' }, 'COOKIE_SECURE');
+  // BACKLOG 51: the overrides and the HyperEVM fork chain are not for production
+  fails({ PIMLICO_BASE_URL: 'http://127.0.0.1:8728' }, 'PIMLICO_BASE_URL');
+  fails({ HL_API_URL: 'http://127.0.0.1:8852' }, 'HL_API_URL');
+  fails({ HYPEREVM_CHAIN_ID: '31338' }, 'HYPEREVM_CHAIN_ID');
+  expect(loadConfig({ ...base, HL_API_URL: 'https://hl.example' }).config.HL_API_URL).toBe(
+    'https://hl.example',
+  );
   // development keeps the local bundler and needs no key
   expect(loadConfig({ BUNDLER_MODE: 'alto' }).config.SPONSOR_TOTAL_BUDGET_USD_MICROS).toBe(50_000_000n);
 });
@@ -82,4 +89,20 @@ test('unknown job name refused', () => {
     'indexer',
     'accounts',
   ]);
+});
+
+test('PIMLICO_BASE_URL and HL_API_URL: real hosts by default, https only in production (BACKLOG 51)', () => {
+  const dev = loadConfig({});
+  expect(dev.config.PIMLICO_BASE_URL).toBe('https://api.pimlico.io');
+  expect(dev.config.HL_API_URL).toBe('');
+  const fork = loadConfig({ PIMLICO_BASE_URL: 'http://127.0.0.1:8728', HL_API_URL: 'http://127.0.0.1:8852' });
+  expect(fork.config.PIMLICO_BASE_URL).toBe('http://127.0.0.1:8728');
+  expect(fork.config.HL_API_URL).toBe('http://127.0.0.1:8852');
+  expect(() => loadConfig({ PIMLICO_BASE_URL: 'not a url' })).toThrow(ConfigError);
+  expect(() => loadConfig({ HL_API_URL: 'nope' })).toThrow(ConfigError);
+});
+
+test('HYPEREVM_CHAIN_ID 31338 (the HyperEVM fork) is refused in production only (BACKLOG 51.4)', () => {
+  expect(loadConfig({ HYPEREVM_CHAIN_ID: '31338' }).config.HYPEREVM_CHAIN_ID).toBe(31338);
+  expect(loadConfig({ HYPEREVM_CHAIN_ID: '31338', NODE_ENV: 'test' }).config.HYPEREVM_CHAIN_ID).toBe(31338);
 });

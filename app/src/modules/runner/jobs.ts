@@ -4,7 +4,7 @@ import { db } from '../../db/client';
 import { kv } from '../../db/schema';
 import type { JobModule } from '../../lib/modules';
 import { DAY_MS, lastClosedWindow } from '../rewards/engine';
-import { refreshHypePrice } from './price';
+import { priceJob } from './price';
 import { loadState, type RunState, runToEnd, STEPS, startRun } from './run';
 
 /** Spec 6.2: a failing guard is retried every 15 min; the same tick also starts the daily run. */
@@ -50,7 +50,7 @@ export async function tick(now = new Date()): Promise<{ started: number | null; 
 
 const runnerJobs: JobModule = async (ctx) => {
   ctx.process('money', 'runner:tick', () => tick());
-  ctx.process('money', 'runner:price', () => refreshHypePrice());
+  ctx.process('money', 'runner:price', () => priceJob());
   ctx.logger.info(
     { jobs: ['runner:tick', 'runner:price'], enabled: runnerSettings.enabled },
     'runner: jobs registered',
