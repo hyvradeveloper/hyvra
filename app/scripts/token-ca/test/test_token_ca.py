@@ -30,7 +30,7 @@ SUPPLY = 10 ** 27
 CID = 99901
 FORK_URL = os.environ.get("TCA_FORK_URL", "")
 DRY = os.environ.get("TCA_DRY_PUSH") == "1"
-COPY = ["app/deployments/31337.json", "contracts/config/99901.json", "README.md", "SECURITY.md", ".github/gitleaks.toml",
+COPY = ["contracts/config/99901.json", "README.md", "SECURITY.md", ".github/gitleaks.toml",
         "CHANGELOG.md", ".githooks/pre-commit", ".githooks/commit-msg", ".githooks/public-guard.sh",
         ".githooks/public-guard.denylist", ".githooks/public-guard.allowlist", ".githooks/public-guard.exempt"]
 FILES = ["app/deployments/99901.json", "README.md", "SECURITY.md", ".github/gitleaks.toml", "CHANGELOG.md"]
@@ -232,8 +232,11 @@ class TokenCA(unittest.TestCase):
             os.makedirs(os.path.dirname(f"{self.repo}/{f}"), exist_ok=True)
             shutil.copy2(f"{BACKEND}/{f}", f"{self.repo}/{f}")
         # the mainnet record exists by launch day (the phase 1 deploy writes it); a stand-in with the same shape
-        rec = json.load(open(f"{BACKEND}/app/deployments/31337.json"))
-        rec["chainId"] = CID
+        # built here, not copied from app/deployments/31337.json (gitignored, written by a later ci-local job): a clean
+        # checkout has no such file (BACKLOG 73). Addresses are made-up public values with the record's shape.
+        rec = {"chainId": CID, "phase1": {  # not-a-key: fixture contract and role addresses
+            "addresses": {"reloadEscrow": "0x" + "a1" * 20, "treasury": "0x" + "b2" * 20},
+            "args": {"filler": "0x" + "c3" * 20, "owner": "0x" + "d4" * 20}}}
         open(f"{self.repo}/app/deployments/99901.json", "w").write(json.dumps(rec, indent=2) + "\n")
         os.makedirs(f"{self.repo}/contracts/script/owner")
         for s in ("deploy.sh", "make-wiring-batch.sh"):
