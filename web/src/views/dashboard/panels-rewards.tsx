@@ -5,7 +5,7 @@ import Link from "next/link";
 import { S } from "@/content/new-strings";
 import { renderNumber } from "@/lib/api/amounts";
 import { api } from "@/lib/api/client";
-import type { Hex, MenuItem } from "@/lib/api/types";
+import type { Hex, HistoryRow, MenuItem } from "@/lib/api/types";
 import { LinkError, signLink } from "@/lib/hyperlink";
 import { signUserOp } from "@/lib/passkey";
 import { money } from "./account";
@@ -86,11 +86,24 @@ function HyperLinkPanel({ notify, online, onChange }: { notify: (m: string) => v
         {error && <p className="form-error" role="alert">{error}</p>}</form></div>}</Async></section>;
 }
 
-export function RewardHistory() {
+/** Epochs this account can claim now: published, with an Elysium leaf still unclaimed (BACKLOG 75). */
+export function claimableEpochs(rows: HistoryRow[]): number[] {
+  return [...new Set(rows.filter(r => r.epochStatus === "published" && r.status === "posted" && r.route.startsWith("elysium:")).map(r => r.epoch))];
+}
+
+export function RewardHistory({ notify, online }: { notify?: (m: string) => void; online?: boolean } = {}) {
   const rows = useQuery(() => api["rewards.history"](), { isEmpty: d => d.length === 0 });
+  const { run, running } = useAction();
+  const [error, setError] = useState("");
+  const claim = (epoch: number) => run(async key => {
+    setError("");
+    try { await signUserOp(await api["rewards.claimBuild"]({ epoch }, { key })); rows.reload(); notify?.(S.claimDone); } catch (e) { setError(errText(e)); }
+  });
   return <section className="panel full-width"><h2>Reward activity</h2>
     <Async state={rows}>{d => <div className="activity-table"><table><caption className="sr-only">Reward activity</caption><thead><tr><th>{S.statusEpoch}</th><th>{S.historyRoute}</th><th>{S.historyUnits}</th><th>{S.historyPrice}</th><th>{S.historyTx}</th></tr></thead><tbody>
-      {d.map(r => <tr key={`${r.epoch}-${r.route}`}><td>{r.epoch}</td><td>{r.route}</td><td>{r.units}</td><td>{r.executedPrice ?? "–"}</td><td>{r.tx ?? r.status}</td></tr>)}</tbody></table></div>}</Async>
+      {d.map(r => <tr key={`${r.epoch}-${r.route}`}><td>{r.epoch}</td><td>{r.route}</td><td>{r.units}</td><td>{r.executedPrice ?? "–"}</td><td>{r.tx ?? r.status}</td></tr>)}</tbody></table>
+      {claimableEpochs(d).map(e => <button key={e} type="button" className="action-secondary" disabled={online === false || running} onClick={() => void claim(e)}>{S.claimRewards} {e}</button>)}</div>}</Async>
+    {error && <p className="form-error" role="alert">{error}</p>}
     <Link className="text-link" href="/perspective/">Explore reward delivery and account safeguards →</Link></section>;
 }
 
@@ -108,6 +121,6 @@ export function RewardsPanels({ notify, online, refresh }: PanelProps) {
       <Async state={menu}>{m => <div className="asset-options">{m.map(i => <button key={i.route} disabled aria-disabled><strong>{i.asset}</strong><span>{i.offered ? i.route : S.notOffered}</span></button>)}</div>}</Async></section>
     <HyperLinkPanel notify={notify} online={online} onChange={refresh} />
     <Async state={menu}>{m => <Picker menu={m} linked={linked} notify={notify} online={online} />}</Async>
-    <RewardHistory />
+    <RewardHistory notify={notify} online={online} />
   </div>;
 }

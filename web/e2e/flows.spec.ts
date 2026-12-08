@@ -426,8 +426,8 @@ test("R12 reward-run-visible @warp", async ({ s }) => {
   await expect(hist.locator("tbody tr")).not.toHaveCount(0, { timeout: 30_000 });
   await s.shot("run-visible");
   await warp(3600 + 5);
-  // the veto window has passed. The page has no claim action (claims go through rewards.claimBuild + a passkey UserOp,
-  // not through a page or the next reload; docs/handoffs/21b.md finding), so the rows show the leaf status, not a claim tx.
+  // the veto window has passed. rewards.history now returns the executed price and a tx per row (claim, else swap, else
+  // root post; BACKLOG 75); the claim button (rewards.claimBuild + passkey UserOp) is covered by web/src/__tests__/history.test.tsx.
   await s.openTab("Cashback rewards");
   const routes = ["elysium:HYPE", "elysium:USDC"];
   const rows = await s.panel("Reward activity").locator("tbody tr").evaluateAll((trs) => trs.map((tr) => Array.from(tr.querySelectorAll("td")).map((td) => td.textContent?.trim() ?? "")));
@@ -436,9 +436,8 @@ test("R12 reward-run-visible @warp", async ({ s }) => {
     expect(row, `row for ${r}`).toBeTruthy();
     expect(BigInt(row?.[2] ?? "0"), `${r} shows its units`).toBeGreaterThan(0n);
     expect(row?.[4], `${r} shows its status or transaction`).toMatch(/^(0x[0-9a-fA-F]{64}|posted|published|claimed)$/);
-    // finding (docs/handoffs/21b.md): rewards.history (app/src/modules/rewards/router.ts:60-82) returns no executedPrice and no tx
-    if (r !== "elysium:USDC") expect.soft(row?.[3], `${r} shows the executed price (rewards.history does not return it)`).not.toBe("–");
-    expect.soft(row?.[4], `${r} shows its claim transaction (no claim action exists on the page)`).toMatch(/^0x[0-9a-fA-F]{64}$/);
+    if (r !== "elysium:USDC") expect.soft(row?.[3], `${r} shows the executed price`).not.toBe("–");
+    expect.soft(row?.[4], `${r} shows its transaction`).toMatch(/^0x[0-9a-fA-F]{64}$/);
   }
   await s.shot("claimed");
   await s.openTab("Overview", "Hyvra Dashboard"); // the Overview view's h1 is the dashboard title

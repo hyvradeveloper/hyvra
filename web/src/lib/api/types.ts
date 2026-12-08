@@ -15,7 +15,7 @@ export type BuildNotice = { code: string; message: string };
 export type BuiltUserOp = { prepId?: string; id?: string; challenge?: string; hash: Hex; userOp?: Record<string, unknown>; sponsored?: boolean; notice?: BuildNotice | null; orderRef?: string; quote?: QuoteView };
 export type ReloadStatus = { id: string | null; status: "none" | "open" | "filled" | "refunded" | string; source: "index" | "chain" };
 export type MenuItem = { asset: string; route: string; offered: boolean; reason?: "needs_link" | "not_offered" };
-export type HistoryRow = { epoch: number; route: string; usdMicros: string; units: string; status: string; scaleE18: string | null; epochStatus: string | null; scaled: boolean; executedPrice?: string; tx?: string };
+export type HistoryRow = { epoch: number; route: string; usdMicros: string; units: string; status: string; scaleE18: string | null; epochStatus: string | null; scaled: boolean; executedPrice?: string | null; executedPriceMicros?: string | null; swapTxs?: string[]; postTx?: string | null; claimTx?: string | null; tx?: string | null };
 export type AutoReloadView = {
   rule: null | { cardId: string; floor: string; target: string; dailyCap: string; maxPerReload: string; status: string; expiresAt: string; sessionKeyAddress: Hex; lastSkip: string | null };
   onChain: null | { installed: boolean | null }; todaySpent: string;
@@ -97,6 +97,8 @@ export type ApiShapes = {
   "rewards.getMix": Q<undefined, { mix: Record<string, number>; saved: boolean; slots: number }>;
   "rewards.setMix": Q<{ mix: Record<string, number> }, { mix: Record<string, number>; appliesFromEpoch: number }>;
   "rewards.history": Q<undefined, HistoryRow[]>;
+  /** Builds RewardDistributor.claimMany over every unclaimed leaf of the account in a published epoch (passkey UserOp). */
+  "rewards.claimBuild": Q<{ epoch: number }, BuiltUserOp & { assets: { asset: string; amount: string }[] }>;
   "fund.routes": Q<undefined, FundRoute[]>;
   "pay.lookup": Q<{ number: string }, PayLookup>;
   "pay.build": Q<{ number: string; amount: string }, BuiltUserOp>;

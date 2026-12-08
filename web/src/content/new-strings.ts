@@ -65,6 +65,8 @@ export const S = {
   historyUnits: "Units", // pending team OK
   historyPrice: "Executed price", // pending team OK
   historyTx: "Transaction", // pending team OK
+  claimRewards: "Claim cashback for epoch", // pending team OK (BACKLOG 75)
+  claimDone: "Cashback claimed.", // pending team OK (BACKLOG 75)
   // hyperliquid link
   linkSign: "Sign with your wallet", // pending team OK
   linkPendingUntil: "Change takes effect at", // pending team OK

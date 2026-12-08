@@ -101,14 +101,18 @@ describe('leaves file', () => {
 });
 
 /** Replays one RewardDistributor log through the indexer handler, as the worker's indexer pass does. */
-async function replay(eventName: 'EpochPosted' | 'EpochVetoed', chainEpoch: number): Promise<void> {
+async function replay(
+  eventName: 'EpochPosted' | 'EpochVetoed' | 'Claimed',
+  chainEpoch: number,
+  more: Record<string, unknown> = {},
+): Promise<void> {
   const handler = HANDLERS[`distributor:${eventName}`];
   if (!handler) throw new Error(`no ${eventName} handler`);
   const log: IndexedLog = {
     contract: 'distributor',
     address: '0x00000000000000000000000000000000000000a2',
     eventName,
-    args: { epoch: BigInt(chainEpoch) },
+    args: { epoch: BigInt(chainEpoch), ...more },
     blockNumber: 9,
     blockHash: `0x${'33'.repeat(32)}`, // not-a-key: fake block hash
     logIndex: 0,
@@ -184,5 +188,38 @@ describe('epoch status only moves forward (BACKLOG 74)', () => {
     await replay('EpochVetoed', 5);
     await replay('EpochPosted', 5);
     expect(await statusOf(epoch)).toBe('vetoed');
+  });
+});
+
+describe('rewards.history shows the executed price and tx (BACKLOG 75)', () => {
+  test('swap rows carry price and swap tx; a claim replaces the tx with the claim tx', async () => {
+    const { epoch } = await startRun({ now: NOW });
+    await runToEnd(epoch);
+    const { cookie } = await signIn(t.db, { address: addrOf(1), accountId: idOf(1) });
+    type Row = {
+      route: string;
+      executedPrice: string | null;
+      tx: string | null;
+      claimTx: string | null;
+      status: string;
+    };
+    const read = async () =>
+      data<Row[]>(await call(testApp(), 'rewards.history', undefined, { cookie, type: 'query' }));
+    const rows = await read();
+    const hype = rows.find((r) => r.route === 'elysium:HYPE');
+    const usdc = rows.find((r) => r.route === 'elysium:USDC');
+    expect(hype?.executedPrice).toMatch(/^\d+(\.\d+)?$/);
+    expect(hype?.tx).toMatch(/^0x[0-9a-f]{64}$/);
+    expect(usdc?.executedPrice).toBeNull();
+    expect(usdc?.tx).toMatch(/^0x[0-9a-f]{64}$/); // the root post tx until claimed
+    await replay('Claimed', 1, {
+      account: addrOf(1),
+      asset: '0x0000000000000000000000000000000000000000',
+      amount: 1n,
+    });
+    const after = (await read()).find((r) => r.route === 'elysium:HYPE');
+    expect(after?.status).toBe('claimed');
+    expect(after?.claimTx).toBe(`0x${'44'.repeat(32)}`);
+    expect(after?.tx).toBe(after?.claimTx ?? 'missing');
   });
 });
