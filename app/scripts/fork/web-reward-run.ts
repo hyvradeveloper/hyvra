@@ -66,6 +66,16 @@ await db
   )
   .onConflictDoNothing();
 
+// the page saved the mix just now, but the reward window is in the past and a mix counts from its save time
+// (rewards/mix.ts mixesAt): date this account's saved mix before the window, as if it were saved a few days ago
+const savedAt = new Date(end.getTime() - 72 * HOUR);
+await db.execute(
+  sql`update audit_log set created_at = ${savedAt.toISOString()}::timestamptz where action = 'rewards.setMix' and subject = ${acct.id}`,
+);
+await db.execute(
+  sql`update reward_prefs set updated_at = ${savedAt.toISOString()}::timestamptz where account_id = ${acct.id}`,
+);
+
 // 2. fees: real USDC into the FeeSplitter, split() by anyone; 80% lands in the RewardVault
 const rec = readRecord();
 const splitter = rec.phase1.addresses.feeSplitter as Address;

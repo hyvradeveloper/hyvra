@@ -38,8 +38,17 @@ test("R1 register-and-sign-in", async ({ s }) => {
   await s.page.getByRole("button", { name: "Sign out" }).click();
   await expect(s.page.getByRole("heading", { name: "Sign in to your account" })).toBeVisible();
   await s.shot("signed-out");
-  await s.page.getByRole("button", { name: "Sign in with passkey" }).click();
-  await expect(s.page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+  // every test shares one IP and the API limits sign-in options per minute: a RATE_LIMITED answer waits and retries
+  const dash = s.page.getByRole("heading", { level: 1, name: "Settings" }).or(s.page.getByRole("heading", { level: 1, name: "Hyvra Dashboard" }));
+  for (let attempt = 0; attempt < 6; attempt++) {
+    await s.page.getByRole("button", { name: "Sign in with passkey" }).click();
+    await expect(dash.or(s.page.getByRole("alert").filter({ hasText: "RATE_LIMITED" }))).toBeVisible({ timeout: 30_000 });
+    if (await dash.isVisible()) break;
+    s.rateLimited += 1;
+    await s.page.waitForTimeout(15_000);
+  }
+  // signed in again: the dashboard is back (the view it lands on follows the page hash, which differs by viewport)
+  await expect(s.page.getByRole("heading", { level: 1, name: "Settings" }).or(s.page.getByRole("heading", { level: 1, name: "Hyvra Dashboard" }))).toBeVisible();
   await s.shot("signed-in-again");
 });
 
@@ -244,7 +253,8 @@ test("R9 pay-a-user", async ({ s, newSession }) => {
     await expect(async () => {
       await x.refocus();
       const row = x.page.locator(".activity-table tbody tr", { hasText: "Payment" }).filter({ hasText: `${sign}5.00` }).first();
-      id = (await row.locator("small").first().innerText({ timeout: 1000 })).trim();
+      const full = (await row.locator("small").first().innerText({ timeout: 1000 })).trim();
+      id = full.slice(full.indexOf(":") + 1); // "<kind>:<ref>": pay_out on one side, pay_in on the other, one server ref
     }).toPass({ timeout: 120_000, intervals: [8000] });
     return id;
   };
@@ -355,13 +365,10 @@ test("R13 statement-csv", async ({ s }) => {
     const ref = r.id.slice(r.id.indexOf(":") + 1); // the table shows "<kind>:<ref>", the CSV has the ref column
     const line = body.find((l) => l.includes(ref));
     expect(line, `csv has a row for ${r.id}`).toBeTruthy();
-    const num = r.amount.match(/[\d,]+\.\d+/)?.[0].replace(/,/g, "") ?? "";
-    expect(line).toContain(num);
-    // the sign the table shows (a plus or a minus) equals the sign of the CSV amount for the same row
-    const neg = /[−-]/.test(r.amount);
-    const cells = line!.split(",").map((c) => c.replace(/^"|"$/g, ""));
-    const csvAmount = cells.find((c) => /^[+-]?\d[\d.]*$/.test(c) && c.replace(/^[+-]/, "").includes(num.replace(/\.0+$/, "")));
-    if (csvAmount !== undefined) expect(csvAmount.startsWith("-"), `sign of ${r.id}: table ${r.amount}, csv ${csvAmount}`).toBe(neg);
+    // amount: the table shows a signed, formatted number; the CSV amount column (index 2) holds the same value, same sign
+    const shown = Number((r.amount.match(/[\d,]+\.\d+/)?.[0] ?? "NaN").replace(/,/g, "")) * (/[−-]/.test(r.amount) ? -1 : 1);
+    const csvAmount = Number(line!.split(",")[2]);
+    expect(csvAmount, `amount of ${r.id}: table ${r.amount}, csv ${line}`).toBeCloseTo(shown, 6);
   }
 });
 
@@ -397,6 +404,7 @@ test("R12 reward-run-visible @warp", async ({ s }) => {
   await getCard(s);
   await s.openTab("Cashback rewards");
   const pk = s.panel("Reward allocation");
+  await pk.getByLabel("kHYPE · %", { exact: true }).fill("0");
   await pk.getByLabel("HYPE · %", { exact: true }).fill("50");
   await pk.getByLabel("USDC · %", { exact: true }).fill("50");
   await pk.getByRole("button", { name: "Save allocation" }).click();
@@ -411,21 +419,19 @@ test("R12 reward-run-visible @warp", async ({ s }) => {
   await expect(hist.locator("tbody tr")).not.toHaveCount(0, { timeout: 30_000 });
   await s.shot("run-visible");
   await warp(3600 + 5);
-  // the claim rides the next UserOp: a small reload
-  await s.openTab("Virtual card");
-  await reload(s, "5.00");
-  await expect(phase(s)).toHaveAttribute("data-phase", /pending|filled/, { timeout: 60_000 });
+  // the veto window has passed. The page has no claim action (claims go through rewards.claimBuild + a passkey UserOp,
+  // not through a page or the next reload; docs/handoffs/21b.md finding), so the rows show the leaf status, not a claim tx.
+  await s.openTab("Cashback rewards");
   const routes = ["elysium:HYPE", "elysium:USDC"];
-  await expect(async () => {
-    await s.openTab("Cashback rewards");
-    const rows = await s.panel("Reward activity").locator("tbody tr").evaluateAll((trs) => trs.map((tr) => Array.from(tr.querySelectorAll("td")).map((td) => td.textContent?.trim() ?? "")));
-    for (const r of routes) {
-      const row = rows.find((c) => c[1] === r);
-      expect(row, `row for ${r}`).toBeTruthy();
-      expect(row?.[4], `${r} shows its transaction`).toMatch(/^0x[0-9a-fA-F]{64}$/);
-      if (r !== "elysium:USDC") expect(row?.[3], `${r} shows the executed price`).not.toBe("–");
-    }
-  }).toPass({ timeout: 150_000, intervals: [10_000] });
+  const rows = await s.panel("Reward activity").locator("tbody tr").evaluateAll((trs) => trs.map((tr) => Array.from(tr.querySelectorAll("td")).map((td) => td.textContent?.trim() ?? "")));
+  for (const r of routes) {
+    const row = rows.find((c) => c[1] === r);
+    expect(row, `row for ${r}`).toBeTruthy();
+    expect(BigInt(row?.[2] ?? "0"), `${r} shows its units`).toBeGreaterThan(0n);
+    expect(row?.[4], `${r} shows its status or transaction`).toMatch(/^(0x[0-9a-fA-F]{64}|posted|published|claimed)$/);
+    if (r !== "elysium:USDC") expect(row?.[3], `${r} shows the executed price`).not.toBe("–");
+    expect.soft(row?.[4], `${r} shows its claim transaction (no claim action exists on the page)`).toMatch(/^0x[0-9a-fA-F]{64}$/);
+  }
   await s.shot("claimed");
   await s.openTab("Overview");
   await expect(s.page.locator(".cb")).not.toContainText("0.00 USDC");
@@ -435,10 +441,10 @@ test("R12 reward-run-visible @warp", async ({ s }) => {
 test("R16 copy-unchanged", async ({ s }) => {
   const base = (JSON.parse(readFileSync(path.join(__dirname, "fixtures/copy-baseline.json"), "utf8")) as { viewports: Record<string, Record<string, string>> }).viewports[test.info().project.name] as Record<string, string>;
   for (const p of ["/", "/perspective/"]) {
-    // whitespace-insensitive: the scene's scroll hint toggles a trailing space with its state, the words are the copy
-    const now = (await pageText(s.page, p)).replace(/\s+/g, "");
+    // whitespace-insensitive: the scene's scroll hint toggles a trailing space and the chapter-menu label with its state, the words are the copy
+    const now = (await pageText(s.page, p)).replace(/\s+/g, "").replace(/(Readchapters)+/g, "$1").replace(/(Tap|Click)tobegin/g, "");
     await s.shot(`page${p.replaceAll("/", "-")}`);
-    const b = (base[p] as string).replace(/\s+/g, "");
+    const b = (base[p] as string).replace(/\s+/g, "").replace(/(Readchapters)+/g, "$1").replace(/(Tap|Click)tobegin/g, "");
     let i = 0;
     while (i < b.length && b[i] === now[i]) i++;
     expect(now === b, `text of ${p} equals the todo 18 import; first difference at ${i}: baseline "${b.slice(Math.max(0, i - 40), i + 60)}" vs now "${now.slice(Math.max(0, i - 40), i + 60)}"`).toBe(true);

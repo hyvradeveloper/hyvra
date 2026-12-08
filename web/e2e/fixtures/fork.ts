@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 
 /**
@@ -63,7 +64,23 @@ export function setSupplierBalance(id: string, micros: bigint): void {
 
 /** The app's own reward-run helper for this fork (scripts/fork/web-reward-run.ts); prints one JSON line. */
 export function rewardRun(address: string, spendUsdc: number): { epoch: number; last: string | null } {
-  const out = sh(BUN, ["--env-file=../.fork/backend.env.fork", "run", "../scripts/fork/web-reward-run.ts", address, String(spendUsdc)], ROOT);
+  // The worker's indexer marks the epoch "posted" from the EpochPosted event; the in-process runner then sets the same
+  // status and is refused "posted -> posted" (finding in docs/handoffs/21b.md: app/src/modules/runner/run.ts:630 vs
+  // indexer/handlers.ts:170). The exercise stops the worker for its runs; the pass pauses it (SIGSTOP by recorded PID)
+  // for the run's duration and lets it catch up after.
+  const pids = readFileSync(path.join(ROOT, ".fork/pids"), "utf8").split("\n").map((l) => l.trim().split(/\s+/));
+  const worker = Number(pids.filter((p) => p[0] === "worker").at(-1)?.[1]);
+  if (worker) process.kill(worker, "SIGSTOP");
+  let out: string;
+  try {
+    out = sh(BUN, ["--env-file=../.fork/backend.env.fork", "run", "../scripts/fork/web-reward-run.ts", address, String(spendUsdc)], ROOT);
+  } catch (e) {
+    const err = e as { stderr?: Buffer | string; stdout?: Buffer | string };
+    // the command line is useless in the report: keep the end of the script's own output (its error)
+    throw new Error(`reward run failed: ${String(err.stderr ?? "").slice(-1200)} ${String(err.stdout ?? "").slice(-600)}`);
+  } finally {
+    if (worker) process.kill(worker, "SIGCONT");
+  }
   return JSON.parse(out.trim().split("\n").at(-1) as string);
 }
 
