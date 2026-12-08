@@ -42,6 +42,11 @@ export function fakeChain(opts: { hypeMicros?: bigint; khypeMicros?: bigint; vau
   const history: Map<string, bigint>[] = [new Map(bal)];
   const txs = new Map<Hex, { block: bigint; status: 'success' | 'reverted' }>();
   const counts = { draw: 0, swap: 0, post: 0, approve: 0, transfer: 0, sign: 0 };
+  /** SR-L1 test hook: a claim of `amount` of `asset` out of the distributor lands in the next swap's block. */
+  const claims = {
+    next: null as { asset: string; amount: bigint } | null,
+    byBlock: new Map<string, bigint>(),
+  };
   const dist = {
     lastEpoch: 0,
     reserved: new Map<string, bigint>(),
@@ -81,6 +86,11 @@ export function fakeChain(opts: { hypeMicros?: bigint; khypeMicros?: bigint; vau
       add(A.usdc, from, -desc.amount);
       add(native ? NATIVE : A.khype, desc.dstReceiver, out);
       counts.swap++;
+      if (claims.next && lc(claims.next.asset) === lc(native ? NATIVE : A.khype)) {
+        add(claims.next.asset, A.distributor, -claims.next.amount);
+        claims.byBlock.set(`${history.length}:${lc(claims.next.asset)}`, claims.next.amount);
+        claims.next = null;
+      }
     } else if (isAddressEqual(tx.to, A.distributor)) {
       const d = decodeFunctionData({ abi: rewardDistributorAbi, data: tx.data });
       const [epoch, , totals] = d.args as [bigint, Hex, bigint[]];
@@ -137,6 +147,9 @@ export function fakeChain(opts: { hypeMicros?: bigint; khypeMicros?: bigint; vau
     async balanceAt(asset: Address, holder: Address, block: bigint) {
       return (history[Number(block)] ?? bal).get(k(asset, holder)) ?? 0n;
     },
+    async claimedInBlock(asset: Address, _distributor: Address, block: bigint) {
+      return claims.byBlock.get(`${block}:${lc(asset)}`) ?? 0n;
+    },
     async balance(asset: Address, holder: Address) {
       return get(asset, holder);
     },
@@ -184,7 +197,7 @@ export function fakeChain(opts: { hypeMicros?: bigint; khypeMicros?: bigint; vau
     enqueue: async () => {},
     alert: async () => true,
   };
-  return { deps, counts, dist, bal: get, add, price };
+  return { deps, counts, dist, bal: get, add, price, claims };
 }
 
 export function swapCalldata(o: {

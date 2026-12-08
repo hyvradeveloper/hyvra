@@ -7,6 +7,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Runner (deep review SR-L1): swap units add back the distributor's same-block `Claimed` payouts of that asset to
+  the balance delta, so a user's claim in the swap block no longer under-pays the leaves or stalls the run below
+  `minOut`.
 - Sponsor (deep review SR-M1): `account.prepare` and every sponsored path pay gas only for the purpose's allowlisted
   call shapes on the deployment-record contracts (new purposes `refund` and `withdraw`; the reload refund now uses
   `refund`), cap each op's gas and USD (`SPONSOR_MAX_OP_GAS`, `SPONSOR_MAX_OP_USD_MICROS`) and each account's USD a

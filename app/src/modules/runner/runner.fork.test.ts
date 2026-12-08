@@ -266,6 +266,20 @@ describe.skipIf(!url)('runner on an Elysium fork', () => {
               args: [holder],
               blockNumber: block,
             }),
+      claimedInBlock: async (asset: Address, distributor: Address, block: bigint) => {
+        const logs = await client.getContractEvents({
+          address: distributor,
+          abi: rewardDistributorAbi,
+          eventName: 'Claimed',
+          args: { asset },
+          fromBlock: block,
+          toBlock: block,
+        } as never);
+        return (logs as unknown as { args: { amount?: bigint } }[]).reduce(
+          (x, l) => x + (l.args.amount ?? 0n),
+          0n,
+        );
+      },
       balance: async (asset: Address, holder: Address) =>
         asset.toLowerCase() === NATIVE
           ? client.getBalance({ address: holder })

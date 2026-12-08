@@ -133,6 +133,24 @@ export const runnerDeps = {
       blockNumber: block,
     });
   },
+  /**
+   * SR-L1: what the distributor paid out of `asset` to claimers in `block` (its Claimed logs). A user's claim in the
+   * swap's block lowers the balance delta; adding it back gives the swap's own output.
+   */
+  async claimedInBlock(asset: Address, distributor: Address, block: bigint): Promise<bigint> {
+    const logs = await publicClient.getContractEvents({
+      address: distributor,
+      abi: rewardDistributorAbi,
+      eventName: 'Claimed',
+      args: { asset },
+      fromBlock: block,
+      toBlock: block,
+    } as never);
+    return (logs as unknown as { args: { asset?: Address; amount?: bigint } }[]).reduce(
+      (x, l) => (l.args.asset?.toLowerCase() === asset.toLowerCase() ? x + (l.args.amount ?? 0n) : x),
+      0n,
+    );
+  },
   async balance(asset: Address, holder: Address): Promise<bigint> {
     if (asset.toLowerCase() === NATIVE) return publicClient.getBalance({ address: holder });
     return publicClient.readContract({

@@ -6,6 +6,7 @@ import { AppError } from '../../lib/errors';
 import { closeQueues, getQueue } from '../../lib/queue';
 import { getRedis } from '../../lib/redis';
 import { computeCore } from '../rewards/engine';
+import { NATIVE } from '../rewards/leaves';
 import { acct, addrOf, idOf } from '../rewards/testkit';
 import { rewardSettings } from '../rewards/tiers';
 import type { EngineResult, EpochWindow, Mix } from '../rewards/types';
@@ -134,6 +135,21 @@ describe('runner state machine', () => {
       expect(s?.done).toEqual([...STEPS]);
     });
   }
+
+  test('SR-L1: a claim in the swap block neither stalls the run nor shrinks the units (Claimed logs added back)', async () => {
+    // a claimer takes more HYPE out of the distributor in the swap's block than the swap delivers: the raw balance
+    // delta is negative (below minOut, which stalled the run before); the claim is added back from the logs
+    chain.add(NATIVE, chain.deps.addrs?.().distributor as string, 10n ** 21n);
+    chain.claims.next = { asset: NATIVE, amount: 5n * 10n ** 20n };
+    const epoch = await start();
+    expect(await runToEnd(epoch)).toBe('hypercore_handed_off');
+    const st = (await loadState(epoch))?.swaps.HYPE;
+    const want = (st?.parts ?? []).reduce((x, p) => x + (BigInt(p.usd) * 10n ** 18n) / chain.price.HYPE, 0n);
+    const got = (st?.parts ?? []).reduce((x, p) => x + BigInt(p.units ?? '0'), 0n);
+    expect(want).toBeGreaterThan(0n);
+    expect(got).toBe(want);
+    expect(chain.claims.next).toBeNull(); // the claim did land in the swap's block
+  });
 
   test('concurrent start does one run', async () => {
     const [a, b, c] = await Promise.all([start(), start(), start()]);

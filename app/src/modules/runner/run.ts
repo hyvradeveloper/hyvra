@@ -453,11 +453,14 @@ async function stepSwap(s: RunState, asset: SwapAsset): Promise<RunStep> {
         st.status = 'guard_failed';
         break;
       }
-      // R7: executed units = the distributor's balance delta across the swap's block, never the quote
+      // R7: executed units = the distributor's balance delta across the swap's block, never the quote. SR-L1: plus
+      // what claimers took out of the same asset in that block (Claimed logs), so a same-block claim neither
+      // under-pays the leaves nor drops the delta under minOut (which would leave the run stuck on a replayed check)
       const blk = BigInt(rec.block as string);
       const after = await runnerDeps.balanceAt(held, a.distributor, blk);
       const before = await runnerDeps.balanceAt(held, a.distributor, blk - 1n);
-      const units = after - before;
+      const claimed = await runnerDeps.claimedInBlock(held, a.distributor, blk);
+      const units = after - before + claimed;
       if (units < BigInt(part.minOut)) {
         await runnerDeps.alert('swap_below_min', 'swap delivered less than minOut', {
           epoch: s.epoch,
