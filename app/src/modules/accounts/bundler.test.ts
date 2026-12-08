@@ -140,3 +140,13 @@ describe('bundler', () => {
     await expect(pimlicoBundler(URL_WITH_KEY).sponsor(op)).rejects.toBeInstanceOf(NotSponsoredError);
   });
 });
+
+test('pimlicoUrl: default host, override base, trailing slash trimmed (BACKLOG 51.2)', async () => {
+  const { pimlicoUrl } = await import('./service');
+  expect(pimlicoUrl('https://api.pimlico.io', 99901, 'k')).toBe(
+    'https://api.pimlico.io/v2/99901/rpc?apikey=k',
+  );
+  expect(pimlicoUrl('http://127.0.0.1:8728/', 31337, 'k')).toBe(
+    'http://127.0.0.1:8728/v2/31337/rpc?apikey=k',
+  );
+});

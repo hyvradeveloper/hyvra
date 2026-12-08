@@ -72,11 +72,13 @@ type Deps = {
   chainId: number;
 };
 
+/** The Pimlico RPC URL: PIMLICO_BASE_URL (default the real host; the fork's sponsor proxy) + chain + key. */
+export const pimlicoUrl = (base: string, chainId: number, apiKey: string) =>
+  `${base.replace(/\/+$/, '')}/v2/${chainId}/rpc?apikey=${apiKey}`;
+
 function defaultBundler(): Bundler {
   if (config.BUNDLER_MODE === 'pimlico') {
-    return pimlicoBundler(
-      `https://api.pimlico.io/v2/${config.CHAIN_ID}/rpc?apikey=${secrets.PIMLICO_API_KEY}`,
-    );
+    return pimlicoBundler(pimlicoUrl(config.PIMLICO_BASE_URL, config.CHAIN_ID, secrets.PIMLICO_API_KEY));
   }
   return altoBundler(config.ALTO_URL);
 }
