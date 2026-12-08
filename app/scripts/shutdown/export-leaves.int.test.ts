@@ -24,7 +24,13 @@ const acct = (n: number) => `0x${n.toString(16).padStart(40, '0')}` as Address;
 const leaves = [
   { account: acct(1), route: 'elysium:USDC', asset: USDC, usdMicros: '500000', units: '500000' },
   { account: acct(2), route: 'elysium:USDC', asset: USDC, usdMicros: '625000', units: '625000' },
-  { account: acct(3), route: 'elysium:HYPE', asset: '0x0000000000000000000000000000000000000000', usdMicros: '750000', units: '12345' },
+  {
+    account: acct(3),
+    route: 'elysium:HYPE',
+    asset: '0x0000000000000000000000000000000000000000',
+    usdMicros: '750000',
+    units: '12345',
+  },
   { account: acct(4), route: 'hypercore:USDC', asset: null, usdMicros: '1000000', units: '1000000' },
 ];
 const rows = leaves

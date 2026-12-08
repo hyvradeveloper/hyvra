@@ -31,7 +31,8 @@ describe('scripts/shutdown has no key use', () => {
   for (const f of files) {
     test(`${f.split('/').slice(-3).join('/')} is key-free`, () => {
       const src = readFileSync(f, 'utf8');
-      for (const rx of BANNED) expect({ file: f, hit: rx.test(src) ? rx.source : null }).toEqual({ file: f, hit: null });
+      for (const rx of BANNED)
+        expect({ file: f, hit: rx.test(src) ? rx.source : null }).toEqual({ file: f, hit: null });
     });
   }
 });

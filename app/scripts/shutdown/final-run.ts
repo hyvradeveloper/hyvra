@@ -12,7 +12,12 @@ import { db, sql } from '../../src/db/client';
 import { kv } from '../../src/db/schema';
 
 export const SHUTDOWN_KEY = 'SHUTDOWN';
-export type ShutdownFlag = { state: 'running' | 'done'; epoch: number; startedAt: string; finishedAt?: string };
+export type ShutdownFlag = {
+  state: 'running' | 'done';
+  epoch: number;
+  startedAt: string;
+  finishedAt?: string;
+};
 
 export type FinalRunDeps = {
   startRun: (o: { final: boolean }) => Promise<{ epoch: number }>;
@@ -45,7 +50,9 @@ export async function finalRun(
   const d = deps ?? (await shippedDeps());
   const flag = await readFlag();
   if (flag?.state === 'done') {
-    throw new ShutdownRefused(`the final run already ran (epoch ${flag.epoch}, ${flag.finishedAt}); SHUTDOWN is set`);
+    throw new ShutdownRefused(
+      `the final run already ran (epoch ${flag.epoch}, ${flag.finishedAt}); SHUTDOWN is set`,
+    );
   }
   let epoch: number;
   if (flag) {
@@ -57,7 +64,8 @@ export async function finalRun(
     if (ins.length === 0) {
       // another caller won the race: follow its epoch
       const other = await readFlag();
-      if (!other || other.state === 'done') throw new ShutdownRefused('the final run already ran; SHUTDOWN is set');
+      if (!other || other.state === 'done')
+        throw new ShutdownRefused('the final run already ran; SHUTDOWN is set');
       epoch = other.epoch;
     }
   }

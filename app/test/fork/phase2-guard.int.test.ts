@@ -73,7 +73,9 @@ const healthy = await forkHealthy(RPC);
 const recordExists = existsSync(join(BACKEND, 'app/deployments/99901-fork.json'));
 
 describe.skipIf(!healthy)('phase-2 wrapper: CA checks on the fork', () => {
-  const art = JSON.parse(readFileSync(join(BACKEND, 'contracts/out/MockERC20.sol/MockERC20.json'), 'utf8')) as {
+  const art = JSON.parse(
+    readFileSync(join(BACKEND, 'contracts/out/MockERC20.sol/MockERC20.json'), 'utf8'),
+  ) as {
     bytecode: { object: string };
   };
   const chain = healthy ? cast(['chain-id', '--rpc-url', RPC]) : '';
@@ -98,7 +100,18 @@ describe.skipIf(!healthy)('phase-2 wrapper: CA checks on the fork', () => {
       ]),
     ) as { contractAddress: string };
     token = rcpt.contractAddress;
-    cast(['send', '--unlocked', '--from', DEV, '--rpc-url', RPC, token, 'mint(address,uint256)', DEV, '1000000000000000000']);
+    cast([
+      'send',
+      '--unlocked',
+      '--from',
+      DEV,
+      '--rpc-url',
+      RPC,
+      token,
+      'mint(address,uint256)',
+      DEV,
+      '1000000000000000000',
+    ]);
     return token;
   };
   const args = () => ['--phase', '2', '--chain', chain, '--fork-url', RPC, '--anvil-key-for-tests'];

@@ -62,10 +62,16 @@ export function renderGuide(r: Record, opts: { site: string; leavesUrl: string }
   const L: string[] = [];
   L.push('# Getting your money out of Hyvra');
   L.push('');
-  L.push(`Generated from the deployment record for chain ${c} by \`scripts/shutdown/withdraw-guide.ts\`. Do not edit by hand.`);
+  L.push(
+    `Generated from the deployment record for chain ${c} by \`scripts/shutdown/withdraw-guide.ts\`. Do not edit by hand.`,
+  );
   L.push('');
-  L.push('Your balance is non-custodial: every place your money can sit has an exit you can use yourself, without the');
-  L.push('Hyvra API or worker running. The easiest way is the withdraw page on the same site you signed up on');
+  L.push(
+    'Your balance is non-custodial: every place your money can sit has an exit you can use yourself, without the',
+  );
+  L.push(
+    'Hyvra API or worker running. The easiest way is the withdraw page on the same site you signed up on',
+  );
   L.push(`(${opts.site}/withdraw/), because your passkey only works on that site.`);
   L.push('');
   L.push('## Contracts');
@@ -95,8 +101,12 @@ export function renderGuide(r: Record, opts: { site: string; leavesUrl: string }
   L.push(
     `| Posted, unclaimed reward | \`RewardDistributor.claim(uint64 epoch, address account, address asset, uint256 amount, bytes32[] proof)\` on \`${a('phase1', 'rewardDistributor')}\` | anyone; the reward always goes to \`account\` | yes | your leaf and proof from the leaves files |`,
   );
-  L.push('| HyperCore delivery that failed | moved into a USDC reward leaf in the next run, then claim as above | anyone | yes | as above |');
-  L.push('| Card balance | off chain, under the card program; ask support for a refund of the unused balance | the card supplier | no | support |');
+  L.push(
+    '| HyperCore delivery that failed | moved into a USDC reward leaf in the next run, then claim as above | anyone | yes | as above |',
+  );
+  L.push(
+    '| Card balance | off chain, under the card program; ask support for a refund of the unused balance | the card supplier | no | support |',
+  );
   if (a('phase2', 'hyvrStaking')) {
     L.push(
       `| Staked $HYVR | \`HYVRStaking.beginUnstake(uint256 amount)\`, then after the delay \`HYVRStaking.completeUnstake()\` on \`${a('phase2', 'hyvrStaking')}\` | you (the staker) | yes, from the wallet that staked | HYPE for gas |`,
@@ -105,23 +115,45 @@ export function renderGuide(r: Record, opts: { site: string; leavesUrl: string }
   L.push('');
   L.push('## Refund an open reload order from the explorer');
   L.push('');
-  L.push(`1. Open the ReloadEscrow contract \`${a('phase1', 'reloadEscrow')}\` on the Elysium explorer, Contract, Read.`);
-  L.push('2. Call `orders(id)` with your order id; check `account` is your account and the order is still open.');
-  L.push(`3. Wait until ${Math.round(timeout / 60)} minutes after it was opened. Then go to Write, connect any wallet with a little HYPE for gas.`);
-  L.push('4. Call `refund(id)`. The USDC goes back to the account that opened the order, whoever sends the call.');
+  L.push(
+    `1. Open the ReloadEscrow contract \`${a('phase1', 'reloadEscrow')}\` on the Elysium explorer, Contract, Read.`,
+  );
+  L.push(
+    '2. Call `orders(id)` with your order id; check `account` is your account and the order is still open.',
+  );
+  L.push(
+    `3. Wait until ${Math.round(timeout / 60)} minutes after it was opened. Then go to Write, connect any wallet with a little HYPE for gas.`,
+  );
+  L.push(
+    '4. Call `refund(id)`. The USDC goes back to the account that opened the order, whoever sends the call.',
+  );
   L.push('');
   L.push('## Claim a reward from the explorer');
   L.push('');
-  L.push(`1. Download the manifest: ${opts.leavesUrl}manifest.json. It lists every epoch, its file and its root.`);
-  L.push(`2. Open each epoch file (${opts.leavesUrl}<epoch>.json) and find the rows where \`account\` is your Hyvra account.`);
-  L.push(`3. Open the RewardDistributor \`${a('phase1', 'rewardDistributor')}\` on the explorer, Write, connect any wallet with HYPE for gas.`);
-  L.push('4. Call `claim` with `epoch` = the file\'s `chainEpoch`, and `account`, `asset`, `amount`, `proof` from your row.');
-  L.push('   The reward is sent to `account`, never to the wallet that sends the call. A second claim of the same leaf reverts.');
+  L.push(
+    `1. Download the manifest: ${opts.leavesUrl}manifest.json. It lists every epoch, its file and its root.`,
+  );
+  L.push(
+    `2. Open each epoch file (${opts.leavesUrl}<epoch>.json) and find the rows where \`account\` is your Hyvra account.`,
+  );
+  L.push(
+    `3. Open the RewardDistributor \`${a('phase1', 'rewardDistributor')}\` on the explorer, Write, connect any wallet with HYPE for gas.`,
+  );
+  L.push(
+    "4. Call `claim` with `epoch` = the file's `chainEpoch`, and `account`, `asset`, `amount`, `proof` from your row.",
+  );
+  L.push(
+    '   The reward is sent to `account`, never to the wallet that sends the call. A second claim of the same leaf reverts.',
+  );
   L.push('');
   L.push('## Gas after shutdown');
   L.push('');
-  L.push('Hyvra keeps sponsoring gas for withdrawals for 30 days after shutdown, inside the sponsor budget cap. After that,');
-  L.push('or if sponsoring is off, your account needs a little HYPE on Elysium to pay for the withdrawal; the withdraw page');
+  L.push(
+    'Hyvra keeps sponsoring gas for withdrawals for 30 days after shutdown, inside the sponsor budget cap. After that,',
+  );
+  L.push(
+    'or if sponsoring is off, your account needs a little HYPE on Elysium to pay for the withdrawal; the withdraw page',
+  );
   L.push('says so and links the ways to fund it.');
   L.push('');
   return L.join('\n');
@@ -144,7 +176,8 @@ export async function main(argv: string[]): Promise<number> {
   site = site.replace(/\/+$/, '');
   const file = record || resolve(APP, `deployments/${chain}.json`);
   const r = JSON.parse(readFileSync(file, 'utf8')) as Record;
-  if (String(r.chainId) !== chain && !record) throw new Error(`record chainId ${r.chainId} differs from --chain ${chain}`);
+  if (String(r.chainId) !== chain && !record)
+    throw new Error(`record chainId ${r.chainId} differs from --chain ${chain}`);
   mkdirSync(dirname(out), { recursive: true });
   writeFileSync(out, renderGuide(r, { site, leavesUrl: `${site}/withdraw/leaves/` }));
   console.log(`wrote ${out} from ${file}`);

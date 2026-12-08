@@ -34,7 +34,14 @@ export type ExportedEpoch = {
 export type Manifest = {
   version: 1;
   generatedAt: string;
-  epochs: Array<{ epoch: number; chainEpoch: number; distributor: Address; root: Hex; file: string; leaves: number }>;
+  epochs: Array<{
+    epoch: number;
+    chainEpoch: number;
+    distributor: Address;
+    root: Hex;
+    file: string;
+    leaves: number;
+  }>;
 };
 
 /** OpenZeppelin MerkleProof.processProof (sorted pairs), independent of the tree library that built the proof. */
@@ -74,18 +81,23 @@ export async function buildExport(readRoot: ReadRoot): Promise<ExportedEpoch[]> 
     if (!chainEpoch) continue; // nothing posted on chain (empty epoch): nothing to claim
     const distributor = file.onchain.distributor as Address;
     const chain = await readRoot(distributor, chainEpoch);
-    if (chain.vetoed) throw new ExportRefused(`epoch ${r.epoch} (chain epoch ${chainEpoch}) is vetoed on chain`);
+    if (chain.vetoed)
+      throw new ExportRefused(`epoch ${r.epoch} (chain epoch ${chainEpoch}) is vetoed on chain`);
     const leafRows = treeRows(file);
     const tree = buildRewardTree(leafRows);
     if (tree.root.toLowerCase() !== chain.root.toLowerCase()) {
-      throw new ExportRefused(`epoch ${r.epoch}: leaves root ${tree.root} differs from the on-chain root ${chain.root}`);
+      throw new ExportRefused(
+        `epoch ${r.epoch}: leaves root ${tree.root} differs from the on-chain root ${chain.root}`,
+      );
     }
     const leaves: ExportedLeaf[] = [];
     for (const l of leafRows) {
       const proof = rewardProof(tree, l.account, l.asset);
       const leaf = rewardLeafHash(l.account, l.asset, l.amount);
       if (processProof(leaf, proof).toLowerCase() !== chain.root.toLowerCase()) {
-        throw new ExportRefused(`epoch ${r.epoch}: leaf ${l.account} ${l.asset} does not prove against the on-chain root`);
+        throw new ExportRefused(
+          `epoch ${r.epoch}: leaf ${l.account} ${l.asset} does not prove against the on-chain root`,
+        );
       }
       leaves.push({ account: l.account, asset: l.asset, amount: l.amount.toString(), proof });
     }
@@ -130,7 +142,9 @@ export async function main(argv: string[]): Promise<number> {
   try {
     const list = await buildExport(rpcReadRoot(rpcUrl));
     const m = writeExport(out, list);
-    console.log(`exported ${m.epochs.length} epochs, ${list.reduce((n, e) => n + e.leaves.length, 0)} leaves to ${out}`);
+    console.log(
+      `exported ${m.epochs.length} epochs, ${list.reduce((n, e) => n + e.leaves.length, 0)} leaves to ${out}`,
+    );
     return 0;
   } catch (err) {
     console.error(`refused: ${(err as Error).message}`);
