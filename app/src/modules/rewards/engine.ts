@@ -183,9 +183,12 @@ export async function creditsBefore(epoch: number, q: Tx = db): Promise<Map<stri
   return new Map(rows.map((r) => [r.id, BigInt(r.s)]));
 }
 
-/** Verified Hyperliquid link with no change pending (spec 3.7). */
+/**
+ * Verified Hyperliquid link with no change pending (spec 3.7). With the HyperCore route off nobody counts as linked:
+ * a saved USDC_HL share is computed (leaves, preview) as elysium:USDC, the same amount delivery pays on route_off (R11).
+ */
 export async function linkedAccounts(ids: string[], q: Tx = db): Promise<Set<string>> {
-  if (ids.length === 0) return new Set();
+  if (ids.length === 0 || !rewardSettings.hypercoreRoute) return new Set();
   const rows = await q
     .select({
       id: hyperLinks.accountId,

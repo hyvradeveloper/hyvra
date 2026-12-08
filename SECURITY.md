@@ -276,8 +276,8 @@ Todo 13, `app/src/modules/rewards/`. All amounts are integer micros (USD and USD
   the dust bound below holds for every input). Proven by fuzz: `sum(paid) <= payable`, `paid <= owed`,
   `payable - sum(paid) < accounts`. Dust stays in the vault.
 - Mix split: `floor(paid * pct / 100)` per route, remainder to the largest-percent route (ties: USDC first), so the
-  routes sum to `paid` exactly. USDC to Hyperliquid without a verified link, or with a link change pending, goes to
-  Elysium USDC. The mix is the one in force at the window end (history in `audit_log` action `rewards.setMix`).
+  routes sum to `paid` exactly. USDC to Hyperliquid without a verified link, or with a link change pending, or with
+  the HyperCore route off, goes to Elysium USDC at compute time (the leaves and the preview match what delivery pays). The mix is the one in force at the window end (history in `audit_log` action `rewards.setMix`).
 - Fallback credits (HyperCore delivery failures, todo 15) are added unscaled to the account's next Elysium USDC
   leaf; they are reserved out of the pool until paid. A swap route whose price guard fails moves its USD to Elysium
   USDC in the leaves file. Swap units per account = `floor(usd_i * executedUnits / routeUsd)`; the remainder is the

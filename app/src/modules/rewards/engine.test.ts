@@ -25,6 +25,7 @@ import {
   engineDeps,
   finalWindow,
   lastClosedWindow,
+  linkedAccounts,
   minTiers,
   openEpoch,
   readPool,
@@ -329,6 +330,49 @@ test('computeEpoch reads feed, spent-reload, tiers, links, credits and mixes fro
     'elysium:USDC': 1_350_000n + 600_000n + 5_000_000n,
     'hypercore:USDC': 200_000n,
   });
+});
+
+// BACKLOG 40: with the HyperCore route off, a saved Hyperliquid share is computed as USDC (delivery pays USDC on route_off).
+test('computeEpoch moves a saved Hyperliquid share to USDC when the HyperCore route is off, keeps it when on', async () => {
+  rewardSettings.launchEpochStart = '2026-12-14T00:00:00Z';
+  const w = windowFor(1);
+  const at = (min: number) => new Date(w.start.getTime() + min * 60_000);
+  const [a] = await t.db
+    .insert(accounts)
+    .values({ address: `0x${'d4'.padStart(40, '0')}`, tier: 0 })
+    .returning();
+  const id = (a as { id: string }).id;
+  const [c] = await t.db
+    .insert(cards)
+    .values({ accountId: id, provider: 'mock', status: 'issued' })
+    .returning();
+  const card = (c as { id: string }).id;
+  for (let h = 1; h <= 24; h++)
+    await t.db.insert(cardBalances).values({ cardId: card, at: at(h * 60), balance: '0' });
+  await t.db.insert(cardTxns).values({
+    id: 'hl1',
+    cardId: card,
+    at: at(10),
+    amount: '-100000000',
+    currency: 'USD',
+    mcc: '5411',
+    status: 'completed',
+  });
+  await t.db
+    .insert(hyperLinks)
+    .values({ accountId: id, hyperAddress: '0x00000000000000000000000000000000000000d4', linkedAt: at(0) });
+  await storeMix(id, { USDC: 40, USDC_HL: 60 }, at(1)); // stored while the route was on
+  rewardSettings.hypercoreRoute = false;
+  expect((await linkedAccounts([id], t.db)).size).toBe(0);
+  const off = (await computeEpoch(w, 1_000_000_000n, t.db)).perAccount[0];
+  expect(off?.owedMicros).toBe(1_000_000n);
+  expect(off?.byRoute['hypercore:USDC']).toBe(0n);
+  expect(off?.byRoute['elysium:USDC']).toBe(1_000_000n);
+  rewardSettings.hypercoreRoute = true;
+  expect((await linkedAccounts([id], t.db)).has(id)).toBe(true);
+  const on = (await computeEpoch(w, 1_000_000_000n, t.db)).perAccount[0];
+  expect(on?.byRoute['hypercore:USDC']).toBe(600_000n);
+  expect(on?.byRoute['elysium:USDC']).toBe(400_000n);
 });
 
 // ------------------------------------------------------------------ ind2-L1: minimum tier over the epoch

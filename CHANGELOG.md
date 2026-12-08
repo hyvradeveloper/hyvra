@@ -7,6 +7,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Reward engine: with the HyperCore route off, a saved Hyperliquid share is computed as Elysium USDC, so the leaves and
+  the `rewards.preview` match what delivery pays (BACKLOG 40).
 - Reward engine: the tier is the minimum over the epoch from staking events, not the latest one, so staking just
   before a run and unstaking after it no longer earns the higher tier (audit ind2-L1).
 - Reward runner: a run computes only after the indexer has finalised a block at or after the epoch window end

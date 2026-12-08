@@ -1,8 +1,10 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
 import { setupTestDb, type TestDb } from '../../../test/db-setup';
 import { call, data, signIn, testApp } from '../../api/testing';
-import { epochs, rewardLeaves } from '../../db/schema';
+import { cardBalances, cards, cardTxns, epochs, hyperLinks, rewardLeaves } from '../../db/schema';
 import { closeRedis } from '../../lib/redis';
+import { openEpoch, windowFor } from './engine';
+import { storeMix } from './mix';
 import { resetRewardSettings, rewardSettings } from './tiers';
 
 let t: TestDb;
@@ -62,4 +64,48 @@ test('rewards routes: authed, menu, setMix, preview, history', async () => {
     await call(app, 'rewards.history', undefined, { type: 'query', cookie: u.cookie }),
   );
   expect(hist).toEqual([expect.objectContaining({ epoch: 1, usdMicros: '1500000', scaled: true })]);
+});
+
+// BACKLOG 40: the preview matches what compute and delivery do when the HyperCore route is off.
+test('rewards.preview moves a saved Hyperliquid share to USDC with the route off, keeps it with the route on', async () => {
+  const launch = new Date(Date.now() - 30 * 3_600_000);
+  rewardSettings.launchEpochStart = launch.toISOString();
+  const u = await signIn(t.db);
+  const id = u.accountId as string;
+  const w = windowFor(Math.max(1, openEpoch(new Date())));
+  const [c] = await t.db
+    .insert(cards)
+    .values({ accountId: id, provider: 'mock', status: 'issued' })
+    .returning();
+  const card = (c as { id: string }).id;
+  for (let h = 1; h <= 24; h++)
+    await t.db
+      .insert(cardBalances)
+      .values({ cardId: card, at: new Date(w.start.getTime() + h * 3_600_000), balance: '0' });
+  await t.db.insert(cardTxns).values({
+    id: 'pv1',
+    cardId: card,
+    at: new Date(w.start.getTime() + 600_000),
+    amount: '-100000000',
+    currency: 'USD',
+    mcc: '5411',
+    status: 'completed',
+  });
+  await t.db
+    .insert(hyperLinks)
+    .values({ accountId: id, hyperAddress: '0x00000000000000000000000000000000000000d4', linkedAt: w.start });
+  await storeMix(id, { USDC: 40, USDC_HL: 60 }, w.start);
+  const preview = async () =>
+    data<{ owedMicros: string; byRoute: Record<string, string> }>(
+      await call(app, 'rewards.preview', undefined, { type: 'query', cookie: u.cookie }),
+    );
+  rewardSettings.hypercoreRoute = false;
+  const off = await preview();
+  expect(off.owedMicros).toBe('1000000');
+  expect(off.byRoute['hypercore:USDC']).toBe('0');
+  expect(off.byRoute['elysium:USDC']).toBe('1000000');
+  rewardSettings.hypercoreRoute = true;
+  const on = await preview();
+  expect(on.byRoute['hypercore:USDC']).toBe('600000');
+  expect(on.byRoute['elysium:USDC']).toBe('400000');
 });
