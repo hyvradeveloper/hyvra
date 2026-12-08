@@ -7,6 +7,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Worker: the `runner:price` job no longer fails every run. Its result held a bigint, which BullMQ cannot
+  JSON-serialise; the job now returns the price as a decimal string (the Redis value and `decodePrice` are unchanged).
+  New config for the local fork: `PIMLICO_BASE_URL` (default `https://api.pimlico.io`) and `HL_API_URL` (default the
+  `HL_NETWORK` host), both https only in production, and `HYPEREVM_CHAIN_ID` accepts 31338 (the HyperEVM fork) outside
+  production (BACKLOG 51).
 - Risk: the reload-open inflow screen fails closed. If the 24 h inflow sources cannot be read (DB or RPC error),
   reload open is refused with the retryable reason `screening_unavailable` (HTTP 503, "please try again"), the
   account is not frozen, and a `screening_unavailable` risk event is logged; the next reload after the read recovers
