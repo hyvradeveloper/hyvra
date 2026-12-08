@@ -8,8 +8,8 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isoBase64URL } from '@simplewebauthn/server/helpers';
-import { bytesToHex, encodeAbiParameters, type Hex } from 'viem';
-import { BACKEND, env, FORK_DIR, hevmUrl } from '../lib';
+import { bytesToHex, encodeAbiParameters, encodeFunctionData, erc20Abi, type Address, type Hex } from 'viem';
+import { BACKEND, env, FACTS, FORK_DIR, hevmUrl } from '../lib';
 import type { Ctx } from './ctx';
 
 /** Loads .fork/backend.env.fork into process.env (values never printed) before any app module reads config. */
@@ -156,9 +156,25 @@ export async function run(c: Ctx): Promise<void> {
         .update(sponsorBudget)
         .set({ spentMicros: sql`${daily.toString()}::bigint` })
         .where(eq(sponsorBudget.key, day));
-      const p = await svc.prepareUserOp(a.accountId, [{ to: await c.fresh(0n), value: 1n, data: '0x' }], {
-        purpose: 'pay',
-      });
+      // a USDC transfer is a covered call shape for purpose pay (lane 11 call policy, BACKLOG 69), so the refusal comes
+      // from the budget and not from SPONSOR_NOT_COVERED
+      const { bank } = await import('./ctx');
+      await c.transferUsdc(await bank(c, 1_000_000n), a.address, 1_000_000n);
+      const p = await svc.prepareUserOp(
+        a.accountId,
+        [
+          {
+            to: FACTS.usdc as Address,
+            value: 0n,
+            data: encodeFunctionData({
+              abi: erc20Abi,
+              functionName: 'transfer',
+              args: [await c.fresh(0n), 1n],
+            }),
+          },
+        ],
+        { purpose: 'pay' },
+      );
       if (p.sponsored) throw new Error('sponsored with the daily budget used up');
       // daily_budget maps to SPONSOR_PAUSED ("You pay the gas in HYPE"); SPONSOR_QUOTA is the per-account limit
       const why = await sponsorAllowed(10n ** 12n, 30_000_000n, new Date(), a.accountId);

@@ -347,6 +347,13 @@ async function body(c: Ctx, d: Ctx): Promise<void> {
   await c.check('reward-run.claims', 'success', async () => {
     if (e0 < 0) throw new Error('no epoch');
     await c.warp(3_700);
+    const [ep] = await db.select({ status: schema.epochs.status }).from(schema.epochs).where(eq(schema.epochs.epoch, e0));
+    if (ep?.status !== 'published')
+      throw new Error(
+        `FINDING (BUG, app): epoch ${e0} is "${ep?.status}" although the runner state says published; ` +
+          'app/src/modules/indexer/handlers.ts:98-101 setEpochStatus overwrites published with posted when the indexer applies ' +
+          'the EpochPosted event after the runner published, so rewards.claimBuild answers "epoch is not claimable" (runner/claims.ts:33)',
+      );
     const got: string[] = [];
     const tokens: Record<string, Address | null> = {
       USDC: h.usdc,

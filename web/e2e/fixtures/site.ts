@@ -55,11 +55,11 @@ export class Session {
     await this.page.evaluate(() => window.dispatchEvent(new Event("focus")));
   }
 
-  async openTab(label: string): Promise<void> {
+  async openTab(label: string, heading = label): Promise<void> {
     const menu = this.page.getByRole("button", { name: "Show dashboard navigation" });
     if ((await menu.isVisible()) && (await menu.getAttribute("aria-expanded")) === "false") await menu.click();
     await this.page.getByRole("link", { name: label, exact: true }).click();
-    await expect(this.page.getByRole("heading", { level: 1, name: label })).toBeVisible();
+    await expect(this.page.getByRole("heading", { level: 1, name: heading })).toBeVisible();
   }
 
   /**
