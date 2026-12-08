@@ -7,6 +7,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- The $HYVR token slot (BACKLOG 70): `web/src/data/token.ts` (empty until /token, the exact line the token bot fills);
+  the site footer links the address to the explorer only once it is set. The app reads an optional, validated
+  `HYVR_TOKEN_ADDRESS` and `status.public` returns it as `token.address` (null while unset).
+
 - `rewards.getMix` (BACKLOG 71.8): the saved reward mix, whether one is saved and the tier's slot count; the site's
   picker opens on it. `auth.session` (BACKLOG 71.9): public, `{ signedIn: false, me: null }` with a 200 when signed
   out, so a signed-out page load no longer logs a 401 console error; the site reads it first.
