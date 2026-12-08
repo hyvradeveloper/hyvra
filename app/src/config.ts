@@ -87,6 +87,11 @@ const envSchema = z
     SPONSOR_TOTAL_BUDGET_USD_MICROS: micros(50_000_000n),
     SPONSOR_DAILY_BUDGET_USD_MICROS: micros(25_000_000n),
     SPONSOR_PER_ACCOUNT_DAILY_OPS: z.coerce.number().int().nonnegative().default(20),
+    /**
+     * BACKLOG 56: minutes after a refunded reload during which the sponsor will not pay for another reload open from
+     * that account (global-cap griefing). 0 turns the cooldown off; the one-open-order rule always applies.
+     */
+    SPONSOR_RELOAD_REFUND_COOLDOWN_MIN: z.coerce.number().int().min(0).max(1440).default(60),
     /** HYPE price used for sponsor cost until todo 14's guarded price source lands (startup warning). */
     SPONSOR_HYPE_USD_MICROS: micros(60_000_000n),
 

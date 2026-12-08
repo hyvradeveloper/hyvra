@@ -1,13 +1,14 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import type { Hex } from 'viem';
 import { setupTestDb, type TestDb } from '../../../test/db-setup';
-import { passkeys, sponsorBudget, sponsorSpend } from '../../db/schema';
+import { accounts, indexedLogs, passkeys, reloadOrders, sponsorBudget, sponsorSpend } from '../../db/schema';
 import { AppError } from '../../lib/errors';
 import { closeRedis, getRedis } from '../../lib/redis';
 import { type Bundler, NotSponsoredError } from './bundler';
 import { settleSponsorships, UNSENT_RELEASE_MS } from './jobs';
+import { OPEN_SELECTOR, RELOAD_COOLDOWN_MESSAGE, RELOAD_OPEN_MESSAGE, reloadGateDeps } from './reloadGate';
 import { PREP_TTL_S, prepareUserOp, SPONSOR_QUOTA_MESSAGE, setAccountsDeps, submitUserOp } from './service';
-import { softAuthenticator } from './testkit';
+import { seedRefund, softAuthenticator } from './testkit';
 import { uncompressedKey } from './webauthn';
 
 let t: TestDb;
@@ -211,6 +212,61 @@ describe('service', () => {
       status: 409,
     });
     expect((await t.db.select().from(sponsorSpend)).length).toBe(before);
+  });
+
+  test('BACKLOG 56: no sponsored reload open with an open order or within the refund cooldown', async () => {
+    const savedEscrow = reloadGateDeps.escrow;
+    const ESCROW = '0x00000000000000000000000000000000000000ee' as const;
+    reloadGateDeps.escrow = () => ESCROW;
+    try {
+      const a = await newAccount(0x5601);
+      const addr = `0x${(0x5601).toString(16).padStart(40, '0')}` as Hex;
+      await t.db.insert(accounts).values({ id: a.id, address: addr });
+      const OPEN = [{ to: ESCROW, value: 0n, data: `${OPEN_SELECTOR}${'00'.repeat(96)}` as Hex }];
+      const order = (id: bigint, status: string) =>
+        t.db.insert(reloadOrders).values({
+          id,
+          accountId: a.id,
+          amount: '10000000',
+          fee: '50000',
+          status,
+          deadline: new Date(Date.now() + 600_000),
+        });
+      // no order yet: sponsored
+      expect((await prepareUserOp(a.id, OPEN, { purpose: 'reload' })).sponsored).toBe(true);
+      // an open order: refused with its own code, nothing reserved for this prepare
+      await order(1n, 'open');
+      const o = await prepareUserOp(a.id, OPEN, { purpose: 'reload' });
+      expect(o.sponsored).toBe(false);
+      expect(o.userOp.paymaster).toBeUndefined();
+      expect(o.notice).toEqual({ code: 'SPONSOR_RELOAD_OPEN', message: RELOAD_OPEN_MESSAGE });
+      expect((await t.db.select().from(sponsorSpend)).find((x) => x.prepId === o.id)).toBeUndefined();
+      // other calls from the same account are still sponsored
+      expect((await prepareUserOp(a.id, CALL, { purpose: 'reload' })).sponsored).toBe(true);
+      // refunded 10 minutes ago: cooldown
+      await seedRefund(t.db, 1n, new Date(Date.now() - 10 * 60_000));
+      const c = await prepareUserOp(a.id, OPEN, { purpose: 'reload' });
+      expect(c.notice).toEqual({ code: 'SPONSOR_RELOAD_COOLDOWN', message: RELOAD_COOLDOWN_MESSAGE });
+      expect(c.sponsored).toBe(false);
+      // the 0-HYPE path (BACKLOG 54) honours the gate too: the sponsor's limits, no paymaster
+      chainMode = 'zeroHype';
+      const z = await prepareUserOp(a.id, OPEN, { purpose: 'reload' });
+      expect(z.notice?.code).toBe('SPONSOR_RELOAD_COOLDOWN');
+      expect(z.sponsored).toBe(false);
+      expect(z.userOp.paymaster).toBeUndefined();
+      expect(z.userOp.callGasLimit).toBe(110_000n);
+      chainMode = 'ok';
+      // a filled order does not block, and the cooldown ends after 60 minutes
+      await order(2n, 'filled');
+      await seedRefund(t.db, 1n, new Date(Date.now() - 61 * 60_000));
+      const ok = await prepareUserOp(a.id, OPEN, { purpose: 'reload' });
+      expect(ok.sponsored).toBe(true);
+      expect(ok.notice).toBeUndefined();
+    } finally {
+      reloadGateDeps.escrow = savedEscrow;
+      await t.db.delete(indexedLogs);
+      await t.db.delete(reloadOrders);
+    }
   });
 
   test('unsponsored fallback op', async () => {

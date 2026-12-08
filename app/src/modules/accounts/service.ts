@@ -11,6 +11,7 @@ import { getRedis } from '../../lib/redis';
 import { publicClient } from '../../lib/viem';
 import { altoBundler, type Bundler, NotSponsoredError, pimlicoBundler } from './bundler';
 import { ENTRYPOINT, initCode, predictAddress } from './kernel';
+import { opensReload, type ReloadGateRefusal, reloadOpenRefusal } from './reloadGate';
 import {
   attachUserOpHash,
   hypePrice,
@@ -177,7 +178,10 @@ type Prepared = {
 };
 const prepKey = (id: string) => `userop:prep:${id}`;
 
-export type SponsorNotice = { code: 'SPONSOR_QUOTA' | 'SPONSOR_PAUSED'; message: string };
+export type SponsorNotice = {
+  code: 'SPONSOR_QUOTA' | 'SPONSOR_PAUSED' | ReloadGateRefusal['code'];
+  message: string;
+};
 
 function noticeFor(reason: SponsorRefusal | 'declined'): SponsorNotice {
   if (reason === 'per_account') return { code: 'SPONSOR_QUOTA', message: SPONSOR_QUOTA_MESSAGE };
@@ -241,6 +245,8 @@ export async function prepareUserOp(
   let sponsored = false;
   let notice: SponsorNotice | undefined;
   const price = hypePrice(now);
+  // BACKLOG 56: one sponsored open order per account, and none for a while after a refund
+  const gate: SponsorNotice | null = opensReload(calls) ? await reloadOpenRefusal(accountId, now) : null;
   if (estimateRefusal) {
     if (!priceFresh(price.at, now)) throw estimateRefusal;
     let pm: Awaited<ReturnType<Bundler['sponsor']>>;
@@ -262,15 +268,20 @@ export async function prepareUserOp(
     };
     const withPm: UnsignedUserOp = { ...op, ...pm };
     op = { ...op, ...limits };
-    const reserved = await reserveSponsor({
-      prepId: id,
-      accountId,
-      purpose: opts.purpose,
-      estimatedCostWei: maxCostWei(withPm, PAYMASTER_GAS_ALLOWANCE),
-      hypeUsdMicros: price.usdMicros,
-      now,
-    });
-    if (!reserved.ok) {
+    // a refused gate keeps only the limits; the signed paymaster data is dropped
+    const reserved = gate
+      ? null
+      : await reserveSponsor({
+          prepId: id,
+          accountId,
+          purpose: opts.purpose,
+          estimatedCostWei: maxCostWei(withPm, PAYMASTER_GAS_ALLOWANCE),
+          hypeUsdMicros: price.usdMicros,
+          now,
+        });
+    if (!reserved) {
+      notice = gate ?? undefined;
+    } else if (!reserved.ok) {
       // the signed paymaster data is dropped; the user sees the same notice as on the plain path
       notice = noticeFor(reserved.reason);
     } else {
@@ -284,6 +295,8 @@ export async function prepareUserOp(
         notice = noticeFor('declined');
       }
     }
+  } else if (gate) {
+    notice = gate;
   } else if (!priceFresh(price.at, now)) {
     notice = noticeFor('price_stale');
   } else {

@@ -4,6 +4,7 @@ import type { Hex } from 'viem';
 import { setupTestDb, type TestDb } from '../../../test/db-setup';
 import { autoreloadRules, cardBalances, cards, notifications, reloadOrders } from '../../db/schema';
 import { closeRedis } from '../../lib/redis';
+import { seedRefund } from '../accounts/testkit';
 import { clearCardKeys, fakeEscrow, resetCardSettings } from '../cards/testkit';
 import { setEscrow } from '../reload/escrow';
 import { autoreloadPass, EXPIRED_NOTICE, EXPIRY_NOTICE, keeperDeps, PAUSED_NOTICE } from './keeper';
@@ -122,6 +123,26 @@ describe('keeper', () => {
     expect((await t.db.select().from(reloadOrders).where(eq(reloadOrders.id, id)))[0]?.auto).toBe(true);
     expect((await ruleOf(s.accountId))?.pendingOpHash).toBeNull();
     expect(sent).toHaveLength(1);
+  });
+
+  test('BACKLOG 56: a refund in the last hour holds the autoreload back', async () => {
+    const s = await seedRule(t.db);
+    const row = {
+      accountId: s.accountId,
+      cardId: s.card.id,
+      amount: '10000000',
+      fee: '50000',
+      status: 'refunded',
+      deadline: new Date(Date.now() - 600_000),
+    };
+    await t.db.insert(reloadOrders).values({ id: 8n, ...row });
+    await seedRefund(t.db, 8n, new Date(Date.now() - 30 * 60_000));
+    const r = await autoreloadPass(NOW());
+    expect(r.skipped.refund_cooldown).toBe(1);
+    expect(sent).toHaveLength(0);
+    // the cooldown ends 60 minutes after the refund
+    await seedRefund(t.db, 8n, new Date(Date.now() - 61 * 60_000));
+    expect((await autoreloadPass(NOW())).sent).toBe(1);
   });
 
   test('quota', async () => {

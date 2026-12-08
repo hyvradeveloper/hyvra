@@ -15,6 +15,7 @@ import { contractAddresses } from '../../lib/contracts';
 import { logger } from '../../lib/logger';
 import { publicClient } from '../../lib/viem';
 import { autoReloadPolicyAbi } from '../../shared/abi';
+import { reloadOpenRefusal } from '../accounts/reloadGate';
 import { currentBundler } from '../accounts/service';
 import { adapter } from '../cards/adapter';
 import { orderRefOf } from '../reload/build';
@@ -241,6 +242,12 @@ export async function autoreloadPass(now: Date): Promise<PassResult> {
         .limit(1);
       if (open) {
         await skip(rule, 'order_open');
+        continue;
+      }
+      // BACKLOG 56: the sponsor's reload gate (any open order of the account, or a recent refund)
+      const gate = await reloadOpenRefusal(rule.accountId, now);
+      if (gate) {
+        await skip(rule, gate.code === 'SPONSOR_RELOAD_OPEN' ? 'order_open' : 'refund_cooldown');
         continue;
       }
       // R9: a fresh balance or nothing

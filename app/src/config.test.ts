@@ -106,3 +106,12 @@ test('HYPEREVM_CHAIN_ID 31338 (the HyperEVM fork) is refused in production only 
   expect(loadConfig({ HYPEREVM_CHAIN_ID: '31338' }).config.HYPEREVM_CHAIN_ID).toBe(31338);
   expect(loadConfig({ HYPEREVM_CHAIN_ID: '31338', NODE_ENV: 'test' }).config.HYPEREVM_CHAIN_ID).toBe(31338);
 });
+
+test('BACKLOG 56: reload refund cooldown is validated, default 60 minutes', () => {
+  expect(loadConfig({}).config.SPONSOR_RELOAD_REFUND_COOLDOWN_MIN).toBe(60);
+  expect(
+    loadConfig({ SPONSOR_RELOAD_REFUND_COOLDOWN_MIN: '0' }).config.SPONSOR_RELOAD_REFUND_COOLDOWN_MIN,
+  ).toBe(0);
+  for (const bad of ['-1', '1441', '1.5', 'abc'])
+    expect(() => loadConfig({ SPONSOR_RELOAD_REFUND_COOLDOWN_MIN: bad })).toThrow(ConfigError);
+});

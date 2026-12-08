@@ -2,7 +2,10 @@
 import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from '@simplewebauthn/server';
 import { isoBase64URL, isoCBOR } from '@simplewebauthn/server/helpers';
+import { eq } from 'drizzle-orm';
 import { bytesToHex, type Hex } from 'viem';
+import { indexedLogs, reloadOrders } from '../../db/schema';
+import type { Db } from '../../db/types';
 import { encodeDerSignature, P256_N, P256_N_DIV_2, parseDerSignature } from './webauthn';
 
 const b64u = (b: Uint8Array) => isoBase64URL.fromBuffer(new Uint8Array(b));
@@ -122,4 +125,27 @@ export function softAuthenticator(opts: { rpId?: string; origin?: string; alg?: 
       };
     },
   };
+}
+
+/**
+ * BACKLOG 56 tests: mark a reload order refunded the way the indexer does (status, settle tx) and record its
+ * Refunded log as applied at `at`.
+ */
+export async function seedRefund(db: Db, orderId: bigint, at: Date): Promise<void> {
+  const tx = `0x${orderId.toString(16).padStart(64, '0')}` as Hex;
+  await db
+    .update(reloadOrders)
+    .set({ status: 'refunded', settledTx: tx })
+    .where(eq(reloadOrders.id, orderId));
+  await db.delete(indexedLogs).where(eq(indexedLogs.txHash, tx));
+  await db.insert(indexedLogs).values({
+    chainId: 31337,
+    blockNumber: 1,
+    blockHash: `0x${'00'.repeat(32)}`,
+    logIndex: 0,
+    txHash: tx,
+    contract: 'escrow',
+    event: 'Refunded',
+    appliedAt: at,
+  });
 }
