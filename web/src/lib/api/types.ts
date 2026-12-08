@@ -13,7 +13,7 @@ export type QuoteView = { amount: string; fee: string; total: string; capLeftAcc
 /** The sponsor/gate notice a build returns: a machine code and the server's own message. */
 export type BuildNotice = { code: string; message: string };
 export type BuiltUserOp = { prepId?: string; id?: string; challenge?: string; hash: Hex; userOp?: Record<string, unknown>; sponsored?: boolean; notice?: BuildNotice | null; orderRef?: string; quote?: QuoteView };
-export type ReloadStatus = { id: string; status: "none" | "open" | "filled" | "refunded" | string; source: "index" | "chain" };
+export type ReloadStatus = { id: string | null; status: "none" | "open" | "filled" | "refunded" | string; source: "index" | "chain" };
 export type MenuItem = { asset: string; route: string; offered: boolean; reason?: "needs_link" | "not_offered" };
 export type HistoryRow = { epoch: number; route: string; usdMicros: string; units: string; status: string; scaleE18: string | null; epochStatus: string | null; scaled: boolean; executedPrice?: string; tx?: string };
 export type AutoReloadView = {
@@ -81,9 +81,10 @@ export type ApiShapes = {
   "card.unfreeze": Q<undefined, CardView>;
   "reload.quote": Q<{ amount: string }, QuoteView>;
   "reload.build": Q<{ cardId: string; amount: string }, BuiltUserOp & { quote: QuoteView }>;
-  "reload.status": Q<{ orderId: string }, ReloadStatus>;
+  /** BACKLOG 71.2: the orderRef reload.build returned, or the escrow's decimal orderId. */
+  "reload.status": Q<{ orderRef: string } | { orderId: string }, ReloadStatus>;
   /** Builds ReloadEscrow.refund(id) for the caller's own order, once its deadline has passed. */
-  "reload.refund": Q<{ orderId: string }, BuiltUserOp>;
+  "reload.refund": Q<{ orderRef: string } | { orderId: string }, BuiltUserOp>;
   "autoreload.get": Q<undefined, AutoReloadView>;
   "autoreload.set": Q<{ cardId: string; floor: string; target: string; dailyCap: string; maxPerReload: string }, BuiltUserOp>;
   "autoreload.clear": Q<undefined, BuiltUserOp>;

@@ -8,10 +8,12 @@ import { recordedHyperBuilt } from "./recorded";
 import { FakeError, click, fakeApi, fixtureAccount, renderTab, screen, type, waitFor } from "./helpers";
 
 const quoteOf = (amount: string) => ({ amount, fee: String(Math.floor(Number(amount) * 0.015)), total: String(Math.floor(Number(amount) * 1.015)), capLeftAccountDay: "0", capLeftGlobalDay: "0", deadlineSec: 900, sponsored: true });
+// BACKLOG 71.2: the build returns a bytes32 orderRef; the server answers status only for that ref (or a decimal id)
+const REF = "0x" + "5a".repeat(32);
 const reloadHandlers = (status: () => string) => ({
   "reload.quote": (i: unknown) => { const a = (i as { amount: string }).amount; if (BigInt(a) > BigInt(250000000)) throw new FakeError(400, "OVER_CAP", "Over the per-reload cap."); return quoteOf(a); },
-  "reload.build": (i: unknown) => ({ prepId: "p1", challenge: "0x00", hash: "0x" + "00".repeat(32), sponsored: true, orderRef: "77", quote: quoteOf((i as { amount: string }).amount) }),
-  "reload.status": () => ({ id: "77", status: status(), source: "chain" }),
+  "reload.build": (i: unknown) => ({ prepId: "p1", challenge: "0x00", hash: "0x" + "00".repeat(32), sponsored: true, orderRef: REF, quote: quoteOf((i as { amount: string }).amount) }),
+  "reload.status": (i: unknown) => { if ((i as { orderRef?: string }).orderRef !== REF) throw new FakeError(400, "VALIDATION", "Invalid input."); return { id: "77", status: status(), source: "chain" }; },
 });
 async function quote(amount: string) { renderTabWith(); type(/Amount/, amount); click(S.quoteButton); }
 function renderTabWith() { return renderTab("cards"); }
@@ -26,17 +28,18 @@ describe("reload", () => {
     await waitFor(() => expect(signUserOp).toHaveBeenCalled());
     expect(calls.find(c => c.proc === "reload.build")!.input).toMatchObject({ amount: "100000000" });
     await waitFor(() => screen.getByText(S.filled));
+    expect(calls.find(c => c.proc === "reload.status")!.input).toEqual({ orderRef: REF });
   });
   it("shows the build notice message (an object, not a string) and nothing when it is null", async () => {
     const msg = "Gas is paid by you this time: a reload is already open.";
-    fakeApi({ ...reloadHandlers(() => "open"), "reload.build": (i: unknown) => ({ prepId: "p1", challenge: "0x00", hash: "0x" + "00".repeat(32), sponsored: false, orderRef: "77", quote: quoteOf((i as { amount: string }).amount), notice: { code: "SPONSOR_RELOAD_OPEN", message: msg } }) });
+    fakeApi({ ...reloadHandlers(() => "open"), "reload.build": (i: unknown) => ({ prepId: "p1", challenge: "0x00", hash: "0x" + "00".repeat(32), sponsored: false, orderRef: REF, quote: quoteOf((i as { amount: string }).amount), notice: { code: "SPONSOR_RELOAD_OPEN", message: msg } }) });
     await quote("10.00");
     await waitFor(() => screen.getByText(S.confirmReload));
     click(S.confirmReload);
     await waitFor(() => screen.getByText(msg));
   });
   it("shows no notice line when the build notice is null", async () => {
-    fakeApi({ ...reloadHandlers(() => "open"), "reload.build": (i: unknown) => ({ prepId: "p1", challenge: "0x00", hash: "0x" + "00".repeat(32), sponsored: true, orderRef: "77", quote: quoteOf((i as { amount: string }).amount), notice: null }) });
+    fakeApi({ ...reloadHandlers(() => "open"), "reload.build": (i: unknown) => ({ prepId: "p1", challenge: "0x00", hash: "0x" + "00".repeat(32), sponsored: true, orderRef: REF, quote: quoteOf((i as { amount: string }).amount), notice: null }) });
     await quote("10.00");
     await waitFor(() => screen.getByText(S.confirmReload));
     click(S.confirmReload);
@@ -71,7 +74,7 @@ describe("reload", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(21 * 60_000); });
     await waitFor(() => screen.getByText(S.refundButton));
     click(S.refundButton);
-    await waitFor(() => expect(calls.find(c => c.proc === "reload.refund")?.input).toEqual({ orderId: "77" }));
+    await waitFor(() => expect(calls.find(c => c.proc === "reload.refund")?.input).toEqual({ orderRef: REF }));
     await waitFor(() => expect(signUserOp).toHaveBeenCalledWith(recordedHyperBuilt));
   });
   it("a refund the server refuses before the deadline shows the not-ready string", async () => {

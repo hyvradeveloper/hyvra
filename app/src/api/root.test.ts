@@ -135,6 +135,53 @@ describe('origin and errors', () => {
   });
 });
 
+describe('reload status by orderRef (BACKLOG 71.2)', () => {
+  test('the orderRef from reload.build resolves through the index; pending until indexed', async () => {
+    const user = await signIn(t.db);
+    const other = await signIn(t.db);
+    const ref = `0x${'5a'.repeat(32)}`;
+    const realRef = reloadDeps.refOf;
+    reloadDeps.refOf = async (id) => (id === 21n ? (ref as `0x${string}`) : null);
+    try {
+      // not indexed yet: pending, never an error the poll would log
+      const r0 = await call(app, 'reload.status', { orderId: ref }, { type: 'query', cookie: user.cookie });
+      expect(data(r0)).toEqual({ id: null, status: 'open', source: 'index' });
+      await t.db.insert(reloadOrders).values({
+        id: 21n,
+        accountId: user.accountId as string,
+        amount: '10000000',
+        fee: '50000',
+        status: 'filled',
+        deadline: new Date(),
+      });
+      for (const input of [
+        { orderId: ref },
+        { orderRef: ref },
+        { orderRef: ref.toUpperCase().replace('0X', '0x') },
+      ]) {
+        const r = await call(app, 'reload.status', input, { type: 'query', cookie: user.cookie });
+        expect(data(r)).toEqual({ id: '21', status: 'filled', source: 'index' });
+      }
+      // the numeric id still works
+      const r2 = await call(app, 'reload.status', { orderId: '21' }, { type: 'query', cookie: user.cookie });
+      expect(data(r2)).toEqual({ id: '21', status: 'filled', source: 'index' });
+      // another account's session never resolves the ref to this order
+      const r3 = await call(app, 'reload.status', { orderRef: ref }, { type: 'query', cookie: other.cookie });
+      expect(data(r3)).toEqual({ id: null, status: 'open', source: 'index' });
+      // garbage is a validation error
+      const r4 = await call(
+        app,
+        'reload.status',
+        { orderRef: '0x12' },
+        { type: 'query', cookie: user.cookie },
+      );
+      expect(r4.status).toBe(400);
+    } finally {
+      reloadDeps.refOf = realRef;
+    }
+  });
+});
+
 describe('reload status', () => {
   test('reload status falls back to chain when index lags', async () => {
     const user = await signIn(t.db);

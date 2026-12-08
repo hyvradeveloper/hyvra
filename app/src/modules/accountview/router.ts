@@ -1,6 +1,7 @@
-import { z } from 'zod';
 import { accountLimitKey, authedProcedure, limit, t } from '../../api/trpc';
+import { AppError } from '../../lib/errors';
 import { opToJson } from '../accounts/userop';
+import { orderIdForRef, orderKeyInput, orderKeyOf } from '../reload/router';
 import { buildRefund, getAccountView } from './service';
 
 export const accountGetLimit = limit('account.get', 60, 60, accountLimitKey);
@@ -15,13 +16,13 @@ export const accountViewRouter = t.router({
 export const reloadRefundRouter = t.router({
   refund: authedProcedure
     .use(refundLimit)
-    .input(
-      z.object({
-        orderId: z.string().regex(/^\d{1,30}$/),
-      }),
-    )
+    // BACKLOG 71.2: the site's orderRef, or the escrow's decimal id
+    .input(orderKeyInput)
     .mutation(async ({ ctx, input }) => {
-      const r = await buildRefund(ctx.session.accountId, BigInt(input.orderId));
+      const key = orderKeyOf(input);
+      const id = 'id' in key ? key.id : await orderIdForRef(ctx.session.accountId, key.ref);
+      if (id === null) throw new AppError('NOT_FOUND', 'Reload not found.');
+      const r = await buildRefund(ctx.session.accountId, id);
       return {
         prepId: r.prepId,
         id: r.prepId,

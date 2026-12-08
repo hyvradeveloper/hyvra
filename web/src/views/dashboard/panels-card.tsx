@@ -72,7 +72,7 @@ export function ReloadView({ account, refresh, online }: PanelProps) {
   });
   useEffect(() => {
     if (phase !== "pending" || !orderId) return;
-    const poll = () => api["reload.status"]({ orderId }).then(r => {
+    const poll = () => api["reload.status"]({ orderRef: orderId }).then(r => {
       if (r.status === "filled") { setPhase("filled"); refresh(); }
       else if (r.status === "refunded") { setPhase("refunded"); refresh(); }
       setStale(Date.now() - since > STALE_MS);
@@ -82,7 +82,7 @@ export function ReloadView({ account, refresh, online }: PanelProps) {
   }, [phase, orderId, since, refresh]);
   const refund = () => run(async key => {
     if (!orderId) return;
-    try { const b = await api["reload.refund"]({ orderId }, { key }); await signUserOp(b); setStale(false); } catch (e) { setError(e instanceof ApiError && e.code === "CONFLICT" ? S.refundNotReady : errText(e)); }
+    try { const b = await api["reload.refund"]({ orderRef: orderId }, { key }); await signUserOp(b); setStale(false); } catch (e) { setError(e instanceof ApiError && e.code === "CONFLICT" ? S.refundNotReady : errText(e)); }
   });
   const status = useQuery(() => api["status.public"]());
   const paused = status.state === "ready" && status.data.program.active === "paused";

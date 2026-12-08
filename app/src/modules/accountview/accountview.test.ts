@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm';
 import { decodeFunctionData } from 'viem';
 import { setupTestDb, type TestDb } from '../../../test/db-setup';
 import { call, data, signIn, testApp } from '../../api/testing';
-import { accounts } from '../../db/schema';
+import { accounts, reloadOrders } from '../../db/schema';
 import { closeRedis } from '../../lib/redis';
 import { reloadEscrowAbi } from '../../shared/abi';
 import { fakeEscrow } from '../cards/testkit';
@@ -125,6 +125,35 @@ describe('reload.refund', () => {
     const none = await call(app, 'reload.refund', { orderId: '999' }, { cookie: b.cookie });
     expect([other.status, none.status]).toEqual([404, 404]);
     expect(prepared).toHaveLength(0);
+  });
+
+  test('BACKLOG 71.2: the site sends the orderRef from reload.build; it resolves to its own order only', async () => {
+    const a = await signIn(t.db);
+    const b = await signIn(t.db);
+    const id = open(a.address);
+    await t.db.insert(reloadOrders).values({
+      id,
+      accountId: a.accountId as string,
+      amount: '20000000',
+      fee: '0',
+      status: 'open',
+      deadline: new Date(),
+    });
+    const ref = f.state.refs.get(id) as string;
+    f.state.now += 5_000n;
+    // as orderRef, and as the orderId field the site used to fill with the ref
+    for (const input of [{ orderRef: ref }, { orderId: ref }]) {
+      const r = await call(app, 'reload.refund', input, { cookie: a.cookie });
+      expect(r.status).toBe(200);
+    }
+    const d = decodeFunctionData({ abi: reloadEscrowAbi, data: prepared[0]?.[0]?.data as `0x${string}` });
+    expect([d.functionName, d.args?.[0]]).toEqual(['refund', id]);
+    // another account holding the ref finds nothing; an unknown ref finds nothing
+    expect((await call(app, 'reload.refund', { orderRef: ref }, { cookie: b.cookie })).status).toBe(404);
+    expect(
+      (await call(app, 'reload.refund', { orderRef: `0x${'ab'.repeat(32)}` }, { cookie: a.cookie })).status,
+    ).toBe(404);
+    expect(prepared).toHaveLength(2);
   });
 
   test('a settled order is refused', async () => {

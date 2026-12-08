@@ -1,5 +1,5 @@
-import { eq } from 'drizzle-orm';
-import type { Address } from 'viem';
+import { desc, eq } from 'drizzle-orm';
+import type { Address, Hex } from 'viem';
 import { z } from 'zod';
 import { accountLimitKey, authedProcedure, limit, t } from '../../api/trpc';
 import { db } from '../../db/client';
@@ -10,7 +10,7 @@ import { publicClient } from '../../lib/viem';
 import { reloadEscrowAbi } from '../../shared/abi';
 import { opToJson } from '../accounts/userop';
 import { buildReload } from './build';
-import { ORDER_STATUS } from './escrow';
+import { escrow, ORDER_STATUS } from './escrow';
 import { quoteReload } from './quote';
 
 export type ChainOrder = { account: Address; status: number; amount: bigint; fee: bigint; deadline: bigint };
@@ -27,7 +27,56 @@ export const reloadDeps = {
     });
     return o as ChainOrder;
   },
+  /** The orderRef of an escrow order, from its Opened log (cached by the escrow). null: not readable now. */
+  async refOf(id: bigint): Promise<Hex | null> {
+    return (await escrow()?.orderRef(id)) ?? null;
+  },
 };
+
+/** How many of the account's newest indexed orders an orderRef is matched against (BACKLOG 71.2). */
+export const REF_SCAN = 20;
+const decimalId = z.string().regex(/^\d{1,30}$/);
+const refHex = z.string().regex(/^0x[0-9a-fA-F]{64}$/);
+/**
+ * BACKLOG 71.2: the site only learns the orderRef reload.build returns (the escrow id is assigned on chain), so
+ * reload.status and reload.refund accept either: `orderRef`, a decimal `orderId`/`id`, or an orderRef sent as
+ * `orderId` (what the site sent before). The ref is matched against the caller's own newest indexed orders only,
+ * so another account's ref never resolves.
+ */
+export const orderKeyInput = z
+  .object({
+    orderId: z.union([decimalId, refHex]).optional(),
+    id: decimalId.optional(),
+    orderRef: refHex.optional(),
+  })
+  .refine((v) => (v.orderRef ?? v.orderId ?? v.id) !== undefined);
+export type OrderKey = z.infer<typeof orderKeyInput>;
+
+/** The decimal id or the ref the caller named. */
+export function orderKeyOf(v: OrderKey): { id: bigint } | { ref: Hex } {
+  const raw = (v.orderRef ?? v.orderId ?? v.id) as string;
+  return raw.startsWith('0x') ? { ref: raw.toLowerCase() as Hex } : { id: BigInt(raw) };
+}
+
+/** The escrow id of the caller's order with this orderRef, or null while the indexer has not seen it. */
+export async function orderIdForRef(accountId: string, ref: Hex): Promise<bigint | null> {
+  const rows = await db
+    .select({ id: reloadOrders.id })
+    .from(reloadOrders)
+    .where(eq(reloadOrders.accountId, accountId))
+    .orderBy(desc(reloadOrders.id))
+    .limit(REF_SCAN);
+  for (const r of rows) {
+    let got: Hex | null;
+    try {
+      got = await reloadDeps.refOf(r.id);
+    } catch {
+      throw new AppError('UPSTREAM_UNAVAILABLE', 'The network is not responding. Please try again shortly.');
+    }
+    if (got?.toLowerCase() === ref) return r.id;
+  }
+  return null;
+}
 
 const micros = z.string().regex(/^\d{1,15}$/);
 export const reloadBuildLimit = limit('reload.build', 20, 60, accountLimitKey);
@@ -68,40 +117,25 @@ export const reloadRouter = t.router({
         quote: quoteView(r.quote),
       };
     }),
-  status: authedProcedure
-    .input(
-      z
-        .object({
-          orderId: z
-            .string()
-            .regex(/^\d{1,30}$/)
-            .optional(),
-          id: z
-            .string()
-            .regex(/^\d{1,30}$/)
-            .optional(),
-        })
-        .refine((v) => (v.orderId ?? v.id) !== undefined),
-    )
-    .query(async ({ ctx, input }) => {
-      const raw = (input.orderId ?? input.id) as string;
-      const id = BigInt(raw);
-      const [row] = await db.select().from(reloadOrders).where(eq(reloadOrders.id, id));
-      // a settled order in the index is final for this account
-      if (row && row.accountId === ctx.session.accountId && row.status !== 'open')
-        return { id: raw, status: row.status, source: 'index' as const };
-      // missing, still open, or the index lags: the escrow's own state answers
-      let o: ChainOrder | null;
-      try {
-        o = await reloadDeps.readOrder(id);
-      } catch {
-        throw new AppError(
-          'UPSTREAM_UNAVAILABLE',
-          'The network is not responding. Please try again shortly.',
-        );
-      }
-      if (!o || o.status === 0 || o.account.toLowerCase() !== ctx.session.address.toLowerCase())
-        throw new AppError('NOT_FOUND', 'Reload not found.');
-      return { id: raw, status: ORDER_STATUS[o.status] ?? 'none', source: 'chain' as const };
-    }),
+  status: authedProcedure.input(orderKeyInput).query(async ({ ctx, input }) => {
+    const key = orderKeyOf(input);
+    const id = 'id' in key ? key.id : await orderIdForRef(ctx.session.accountId, key.ref);
+    // the op is sent but the indexer has not seen the Opened log yet: still pending
+    if (id === null) return { id: null, status: 'open', source: 'index' as const };
+    const raw = id.toString();
+    const [row] = await db.select().from(reloadOrders).where(eq(reloadOrders.id, id));
+    // a settled order in the index is final for this account
+    if (row && row.accountId === ctx.session.accountId && row.status !== 'open')
+      return { id: raw, status: row.status, source: 'index' as const };
+    // missing, still open, or the index lags: the escrow's own state answers
+    let o: ChainOrder | null;
+    try {
+      o = await reloadDeps.readOrder(id);
+    } catch {
+      throw new AppError('UPSTREAM_UNAVAILABLE', 'The network is not responding. Please try again shortly.');
+    }
+    if (!o || o.status === 0 || o.account.toLowerCase() !== ctx.session.address.toLowerCase())
+      throw new AppError('NOT_FOUND', 'Reload not found.');
+    return { id: raw, status: ORDER_STATUS[o.status] ?? 'none', source: 'chain' as const };
+  }),
 });
