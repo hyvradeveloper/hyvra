@@ -2,10 +2,13 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 type H = { source: string; headers: { key: string; value: string }[] };
-const cfg = JSON.parse(readFileSync("vercel.json", "utf8")) as { rewrites: { source: string; destination: string }[]; headers: H[] };
+const cfg = JSON.parse(readFileSync("vercel.json", "utf8")) as { ignoreCommand: string; rewrites: { source: string; destination: string }[]; headers: H[] };
 const of = (src: string, key: string) => cfg.headers.find(h => h.source === src)?.headers.find(h => h.key === key)?.value;
 
 describe("vercel.json", () => {
+  it("skips a build only when web/ is unchanged, and builds when the previous sha is missing (shallow clone)", () => {
+    expect(cfg.ignoreCommand).toBe('P=${VERCEL_GIT_PREVIOUS_SHA:-HEAD^}; git cat-file -e "$P^{commit}" 2>/dev/null || exit 1; git diff --quiet "$P" HEAD -- .');
+  });
   it("rewrites /api to the API origin placeholder", () => {
     expect(cfg.rewrites).toContainEqual({ source: "/api/:path*", destination: "https://API_HOST/:path*" });
   });

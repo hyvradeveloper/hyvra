@@ -1,4 +1,5 @@
 {
+  "ignoreCommand": "P=${VERCEL_GIT_PREVIOUS_SHA:-HEAD^}; git cat-file -e \"$P^{commit}\" 2>/dev/null || exit 1; git diff --quiet \"$P\" HEAD -- .",
   "rewrites": [{ "source": "/api/:path*", "destination": "https://API_HOST/:path*" }],
   "headers": [
     { "source": "/dashboard/(.*)", "headers": [{ "key": "Cache-Control", "value": "no-store" }] },
