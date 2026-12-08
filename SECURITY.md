@@ -279,6 +279,9 @@ Todo 13, `app/src/modules/rewards/`. All amounts are integer micros (USD and USD
 - Eligible spend, with a card feed: settled (`settled`, `success`, `completed`) USD `card_txns` in `[start, end)`.
   Purchases add, merchant refunds (a credit with an MCC) subtract, card loads (a credit with no MCC) are ignored, MCCs
   in `REWARD_EXCLUDED_MCCS` (default 4829, 6010, 6011, 6012, 6050, 6051, 6211, 7995) are removed; floored at 0.
+  Refunds a window cannot absorb (more refunds than purchases there, e.g. a purchase paid cashback in run N and
+  refunded after it) carry forward and are subtracted from the card's next windows' spend, by either method (deep
+  review SR-L6, `refundCarry` in `rewards/spend.ts`; recomputed from `card_txns`, so a replayed run is identical).
 - Without a feed (no rows in the window, or a sync gap over `REWARD_FEED_GAP_SEC` = 2 h): spec 6.1.1 spent-reload,
   `(balance before reload + reload) - balance before the next reload` per interval, floored at 0, the last interval
   closed by the latest balance at window end. Reloads with no balance sample between them are merged; an interval

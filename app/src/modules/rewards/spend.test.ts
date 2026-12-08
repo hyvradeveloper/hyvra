@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import fc from 'fast-check';
-import { type FeedTxn, feedCovers, feedSpend, spentReloadFallback } from './spend';
+import { type FeedTxn, feedCovers, feedNet, feedSpend, refundCarry, spentReloadFallback } from './spend';
 
 const T0 = Date.parse('2026-12-14T00:00:00Z');
 const at = (min: number) => new Date(T0 + min * 60_000);
@@ -99,4 +99,26 @@ test('feed gap: a sync gap over 2 h switches the card to spent-reload', () => {
   expect(feedCovers(every(150), W, 7200)).toBe(false);
   expect(feedCovers([], W, 7200)).toBe(false);
   expect(feedCovers([], { start: at(0), end: at(90) }, 7200)).toBe(true); // a short final window
+});
+
+test('SR-L6: refunds a window cannot absorb carry forward until later spend absorbs them', () => {
+  const L = Date.parse('2026-12-14T00:00:00Z');
+  const D = 86_400_000;
+  const tx = (day: number, amount: bigint, mcc: string | null = '5411'): FeedTxn => ({
+    at: new Date(L + day * D + 60_000),
+    amount,
+    currency: 'USD',
+    mcc,
+    status: 'completed',
+  });
+  const txns = [tx(0, -100n), tx(1, 100n), tx(1, -30n), tx(2, -20n), tx(3, -500n)];
+  expect(feedNet(txns, { start: new Date(L + D), end: new Date(L + 2 * D) }, [])).toBe(-70n);
+  expect(refundCarry(txns, 1, L, [])).toBe(0n); // nothing before window 1
+  expect(refundCarry(txns, 2, L, [])).toBe(0n); // window 1 net +100
+  expect(refundCarry(txns, 3, L, [])).toBe(70n); // window 2: 30 bought, 100 refunded -> net -70 -> carry 70
+  expect(refundCarry(txns, 4, L, [])).toBe(50n); // window 3 bought 20
+  expect(refundCarry([tx(0, -100n), tx(1, 100n)], 3, L, [])).toBe(100n);
+  expect(refundCarry([tx(0, -100n), tx(1, 100n), tx(2, -40n)], 4, L, [])).toBe(60n);
+  // a card load (credit, no MCC) is never a refund
+  expect(refundCarry([tx(1, 100n, null)], 3, L, [])).toBe(0n);
 });

@@ -20,6 +20,12 @@ export function feedSpend(
   w: { start: Date; end: Date },
   excluded: readonly string[],
 ): bigint {
+  const net = feedNet(txns, w, excluded);
+  return net > 0n ? net : 0n;
+}
+
+/** R1 before the floor: purchases minus merchant refunds in [start, end); negative when refunds exceed purchases. */
+export function feedNet(txns: FeedTxn[], w: { start: Date; end: Date }, excluded: readonly string[]): bigint {
   const ex = new Set(excluded);
   let net = 0n;
   for (const t of txns) {
@@ -29,8 +35,43 @@ export function feedSpend(
     if (t.amount < 0n) net += -t.amount;
     else if (t.mcc !== null) net -= t.amount;
   }
-  return net > 0n ? net : 0n;
+  return net;
 }
+
+const DAY_MS = 86_400_000;
+
+/**
+ * SR-L6 (deep review 2026-12-08), pure: refunds that a closed earlier window could not absorb (more refunds than
+ * purchases there, e.g. a purchase paid cashback in run N and refunded in window N+1 with nothing else bought) carry
+ * forward and are netted against the next windows' spend, so a purchase refunded after its run does not keep its
+ * cashback. Over windows 1..epoch-1 in order: carry = max(0, carry - net_k). Deterministic: a replayed run computes
+ * the same carry from the same card_txns rows.
+ */
+export function refundCarry(
+  txns: FeedTxn[],
+  epoch: number,
+  launchMs: number,
+  excluded: readonly string[],
+): bigint {
+  let carry = 0n;
+  for (let k = 1; k < epoch; k++) {
+    const net = feedNet(
+      txns,
+      { start: new Date(launchMs + (k - 1) * DAY_MS), end: new Date(launchMs + k * DAY_MS) },
+      excluded,
+    );
+    carry = carry - net > 0n ? carry - net : 0n;
+  }
+  return carry;
+}
+
+const launchOf = (): number | null => {
+  const ms = rewardSettings.launchEpochStart ? Date.parse(rewardSettings.launchEpochStart) : Number.NaN;
+  return Number.isFinite(ms) ? ms : null;
+};
+
+/** SR-L6: subtracts the refund carry from a window's spend, floored at 0. */
+const afterCarry = (micros: bigint, carry: bigint): bigint => (micros > carry ? micros - carry : 0n);
 
 /**
  * R2, pure. Spec 6.1.1: per reload, (balance before reload + reload) - balance before the next reload, floored at 0;
@@ -99,6 +140,7 @@ export async function cardSpend(
   w: EpochWindow,
   q: Tx = db,
 ): Promise<{ micros: bigint; method: SpendMethod }> {
+  const carry = await cardRefundCarry(cardId, w, q);
   const txns = await q
     .select({
       at: cardTxns.at,
@@ -124,7 +166,7 @@ export async function cardSpend(
     )
   ) {
     const feed = txns.map((t) => ({ ...t, amount: BigInt(t.amount), currency: t.currency.trim() }));
-    return { micros: feedSpend(feed, w, rewardSettings.excludedMccs), method: 'feed' };
+    return { micros: afterCarry(feedSpend(feed, w, rewardSettings.excludedMccs), carry), method: 'feed' };
   }
   // reload time = when the filler recorded the card credit (card_operations.updated_at of the filled reload)
   const rl = await q
@@ -147,7 +189,25 @@ export async function cardSpend(
       ),
     );
   const reloads = rl.map((r) => ({ at: r.at, amount: BigInt(r.amount) }));
-  return { micros: spentReloadFallback(balances, reloads), method: 'spent_reload' };
+  return { micros: afterCarry(spentReloadFallback(balances, reloads), carry), method: 'spent_reload' };
+}
+
+/** SR-L6: the card's refund carry into window `w` from its feed rows of the earlier windows (0 before epoch 2). */
+async function cardRefundCarry(cardId: string, w: EpochWindow, q: Tx): Promise<bigint> {
+  const launch = launchOf();
+  if (launch === null || w.epoch <= 1) return 0n;
+  const rows = await q
+    .select({
+      at: cardTxns.at,
+      amount: cardTxns.amount,
+      currency: cardTxns.currency,
+      mcc: cardTxns.mcc,
+      status: cardTxns.status,
+    })
+    .from(cardTxns)
+    .where(and(eq(cardTxns.cardId, cardId), gte(cardTxns.at, new Date(launch)), lt(cardTxns.at, w.start)));
+  const feed = rows.map((t) => ({ ...t, amount: BigInt(t.amount), currency: t.currency.trim() }));
+  return refundCarry(feed, w.epoch, launch, rewardSettings.excludedMccs);
 }
 
 /** R1/R2: an account's eligible spend over all its cards; 'spent_reload' when any card used the fallback. */

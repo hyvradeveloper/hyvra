@@ -32,6 +32,7 @@ import {
   windowFor,
 } from './engine';
 import { storeMix } from './mix';
+import { cardSpend } from './spend';
 import { acct } from './testkit';
 import { resetRewardSettings, rewardSettings } from './tiers';
 import { ROUTES } from './types';
@@ -489,4 +490,46 @@ test('ind2-L1: no staking events is tier 0, whatever accounts.tier says', async 
   await t.db.insert(accounts).values({ address: STAKER, tier: 3 });
   expect((await minTiers([STAKER], windowFor(1), t.db)).get(STAKER)).toBe(0);
   expect((await minTiers([], windowFor(1), t.db)).size).toBe(0);
+});
+
+// ------------------------------------------------------------------ SR-L6: a refund after the run is netted next run
+test('SR-L6: a purchase paid in run 1 and refunded in window 2 is netted against later spend', async () => {
+  rewardSettings.launchEpochStart = '2026-12-14T00:00:00Z';
+  const w1 = windowFor(1);
+  const w2 = windowFor(2);
+  const w3 = windowFor(3);
+  const [a] = await t.db
+    .insert(accounts)
+    .values({ address: `0x${'e6'.padStart(40, '0')}`, tier: 0 })
+    .returning();
+  const [c] = await t.db
+    .insert(cards)
+    .values({ accountId: (a as { id: string }).id, provider: 'mock', status: 'issued' })
+    .returning();
+  const card = (c as { id: string }).id;
+  const hourly = (w: { start: Date }) =>
+    Array.from({ length: 24 }, (_, h) => ({
+      cardId: card,
+      at: new Date(w.start.getTime() + (h + 1) * 3_600_000),
+      balance: '0',
+    }));
+  await t.db.insert(cardBalances).values([...hourly(w1), ...hourly(w2), ...hourly(w3)]);
+  const txn = (id: string, w: { start: Date }, amount: string) => ({
+    id,
+    cardId: card,
+    at: new Date(w.start.getTime() + 600_000),
+    amount,
+    currency: 'USD',
+    mcc: '5411',
+    status: 'completed',
+  });
+  await t.db.insert(cardTxns).values([
+    txn('l6-buy', w1, '-100000000'), // 100 USD bought in window 1: run 1 pays cashback on it
+    txn('l6-refund', w2, '100000000'), // refunded in window 2, nothing else bought there
+    txn('l6-buy3', w3, '-150000000'), // 150 USD bought in window 3
+  ]);
+  expect((await cardSpend(card, w1, t.db)).micros).toBe(100_000_000n);
+  expect((await cardSpend(card, w2, t.db)).micros).toBe(0n);
+  // before SR-L6 window 3 counted 150 and the refunded 100 kept its cashback; now 150 - 100 carried
+  expect((await cardSpend(card, w3, t.db)).micros).toBe(50_000_000n);
 });
