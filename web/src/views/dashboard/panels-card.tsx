@@ -49,6 +49,7 @@ export function ReloadView({ account, refresh, online }: PanelProps) {
   const [orderId, setOrderId] = useState<string | null>(null);
   const [since, setSince] = useState(0);
   const [stale, setStale] = useState(false);
+  const [buildNotice, setBuildNotice] = useState("");
   const [error, setError] = useState("");
   const card = account.card;
   const frozen = card?.status === "frozen";
@@ -60,10 +61,11 @@ export function ReloadView({ account, refresh, online }: PanelProps) {
   });
   const confirm = () => run(async key => {
     if (!quote || !card) return;
-    setError(""); setPhase("signing");
+    setError(""); setBuildNotice(""); setPhase("signing");
     try {
       // the exact quoted amount, not whatever is in the box now
       const built = await api["reload.build"]({ cardId: card.id, amount: quote.amount }, { key });
+      setBuildNotice(built.notice?.message ?? "");
       await signUserOp(built);
       setOrderId(built.orderRef ?? null); setSince(Date.now()); setStale(false); setPhase("pending"); setQuote(null); setAmount("");
     } catch (e) { setPhase("failed"); setError(errText(e)); }
@@ -100,6 +102,7 @@ export function ReloadView({ account, refresh, online }: PanelProps) {
       <div className="detail-line"><span>{S.quoteTotal}</span><strong>{toDisplay(quote.total)} USDC</strong></div>
       {noGas && <p className="field-note">{S.youPayGas}</p>}
       <button className="action-primary" disabled={!online || running || paused} onClick={() => void confirm()}>{S.confirmReload}</button></div>}
+    {buildNotice && <p className="field-note" role="status" data-notice>{buildNotice}</p>}
     {phase && <p className="field-note" role="status" data-phase={phase}>{PHASE_TEXT[phase]}</p>}
     {phase === "pending" && stale && <div><p className="field-note">{S.refundAvailable}</p><button className="action-secondary" disabled={!online || running} onClick={() => void refund()}>{S.refundButton}</button></div>}
     {error && <p className="form-error" role="alert">{error}</p>}</section>;

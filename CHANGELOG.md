@@ -7,6 +7,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Web: `reload.build` `notice` is typed `{code, message} | null` (it was a string) and the card panel shows `notice.message`
+  after a build, with a test (BACKLOG 63). No new site copy: the text is the server's.
 - Reload: `reload.quote` says unsponsored when the build would hit the reload gate (an open order or the refund
   cooldown), and `reload.build` returns the sponsor `notice` (`SPONSOR_RELOAD_OPEN`, `SPONSOR_RELOAD_COOLDOWN`, quota,
   paused). The fork's unsponsored 0-HYPE build was this gate on an account whose order had just been refunded

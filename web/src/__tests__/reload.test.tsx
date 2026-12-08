@@ -27,6 +27,22 @@ describe("reload", () => {
     expect(calls.find(c => c.proc === "reload.build")!.input).toMatchObject({ amount: "100000000" });
     await waitFor(() => screen.getByText(S.filled));
   });
+  it("shows the build notice message (an object, not a string) and nothing when it is null", async () => {
+    const msg = "Gas is paid by you this time: a reload is already open.";
+    fakeApi({ ...reloadHandlers(() => "open"), "reload.build": (i: unknown) => ({ prepId: "p1", challenge: "0x00", hash: "0x" + "00".repeat(32), sponsored: false, orderRef: "77", quote: quoteOf((i as { amount: string }).amount), notice: { code: "SPONSOR_RELOAD_OPEN", message: msg } }) });
+    await quote("10.00");
+    await waitFor(() => screen.getByText(S.confirmReload));
+    click(S.confirmReload);
+    await waitFor(() => screen.getByText(msg));
+  });
+  it("shows no notice line when the build notice is null", async () => {
+    fakeApi({ ...reloadHandlers(() => "open"), "reload.build": (i: unknown) => ({ prepId: "p1", challenge: "0x00", hash: "0x" + "00".repeat(32), sponsored: true, orderRef: "77", quote: quoteOf((i as { amount: string }).amount), notice: null }) });
+    await quote("10.00");
+    await waitFor(() => screen.getByText(S.confirmReload));
+    click(S.confirmReload);
+    await waitFor(() => screen.getByText(S.pending));
+    expect(document.querySelector("[data-notice]")).toBeNull();
+  });
   it("refunded after deadline", async () => {
     fakeApi(reloadHandlers(() => "refunded"));
     await quote("10.00");

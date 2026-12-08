@@ -10,7 +10,9 @@ export type CardView = { id: string; last4: string; status: "issued" | "frozen" 
 export type Me = { accountId: string; address: Hex; number: string | number | null; tier: number; frozen: boolean };
 export type QuoteView = { amount: string; fee: string; total: string; capLeftAccountDay: string; capLeftGlobalDay: string; deadlineSec: number; sponsored: boolean };
 /** What every money call returns before the passkey signs it (account.prepare, reload.build, autoreload.set, pay.build). */
-export type BuiltUserOp = { prepId?: string; id?: string; challenge?: string; hash: Hex; userOp?: Record<string, unknown>; sponsored?: boolean; notice?: string | null; orderRef?: string; quote?: QuoteView };
+/** The sponsor/gate notice a build returns: a machine code and the server's own message. */
+export type BuildNotice = { code: string; message: string };
+export type BuiltUserOp = { prepId?: string; id?: string; challenge?: string; hash: Hex; userOp?: Record<string, unknown>; sponsored?: boolean; notice?: BuildNotice | null; orderRef?: string; quote?: QuoteView };
 export type ReloadStatus = { id: string; status: "none" | "open" | "filled" | "refunded" | string; source: "index" | "chain" };
 export type MenuItem = { asset: string; route: string; offered: boolean; reason?: "needs_link" | "not_offered" };
 export type HistoryRow = { epoch: number; route: string; usdMicros: string; units: string; status: string; scaleE18: string | null; epochStatus: string | null; scaled: boolean; executedPrice?: string; tx?: string };
