@@ -190,8 +190,15 @@ describe('hlClient', () => {
           ]),
         ),
     });
-    expect(await hl.findSend(2000, dest)).toEqual({ hash: '0xbb' });
-    expect(await hl.findSend(4990, '0x3333333333333333333333333333333333333333')).toBeNull();
+    expect(await hl.findSend(2000, dest, '1')).toEqual({ hash: '0xbb' });
+    expect(await hl.findSend(4990, '0x3333333333333333333333333333333333333333', '2')).toBeNull();
+    // SR-L5: amount, delivery nonce, token and time must match; a hash credited to another row is skipped
+    expect(await hl.findSend(2000, dest, '1.5')).toBeNull(); // another row's 1.0 transfer is not this send
+    expect(await hl.findSend(2000, dest, '1.000000', ['0xBB'])).toBeNull();
+    expect(await hl.findSend(4990, dest, '2.00')).toEqual({ hash: '0xcc' });
+    expect(await hl.findSend(4991, dest, '2')).toBeNull(); // a send carries its nonce: another nonce is not it
+    expect(await hl.findSend(4990, dest, '3')).toBeNull();
+    expect(await hl.findSend(2000 + 11 * 60_000, dest, '1')).toBeNull(); // before the window
   });
 
   test('key never logged, missing key refuses', async () => {

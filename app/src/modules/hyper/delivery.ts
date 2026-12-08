@@ -207,6 +207,31 @@ async function prepare(hl: HlClient, r: Row): Promise<Row | 'fallback' | 'wait'>
 }
 
 /**
+ * SR-L5: this row's own send on the ledger: its destination, its amount (as sent: whole USD at the HL decimals) and
+ * nonce time, skipping hashes already credited to another row (two accounts may link one HyperCore address).
+ */
+async function findOwnSend(hl: HlClient, r: Row): Promise<{ hash: string } | null> {
+  const dest = r.destination as Address;
+  const others = await db
+    .select({ h: hlDeliveries.hlHash })
+    .from(hlDeliveries)
+    .where(
+      and(
+        eq(hlDeliveries.destination, dest.toLowerCase() as `0x${string}`),
+        dsql`${hlDeliveries.hlHash} is not null`,
+        dsql`not (${hlDeliveries.epoch} = ${r.epoch} and ${hlDeliveries.accountId} = ${r.accountId})`,
+      ),
+    );
+  const amountUsd = formatUsd(BigInt(r.amount), hlSettings.usdDecimals).amount;
+  return hl.findSend(
+    r.nonceMs,
+    dest,
+    amountUsd,
+    others.flatMap((o) => (o.h ? [o.h] : [])),
+  );
+}
+
+/**
  * SR-L4: a row that was ever attempted is checked with a final findSend before it falls back to USDC, whatever the
  * last answer was (a later clear refusal does not prove an earlier unclear send never landed). Found: it is sent,
  * never paid twice. Ledger unreadable: wait for the next pass. Never attempted: falls back directly.
@@ -215,7 +240,7 @@ async function checkedFallback(hl: HlClient, r: Row, reason: string): Promise<'s
   if (r.attempts > 0 && r.destination) {
     let found: { hash: string } | null;
     try {
-      found = await hl.findSend(r.nonceMs, r.destination as Address);
+      found = await findOwnSend(hl, r);
     } catch {
       return 'wait';
     }
@@ -238,7 +263,7 @@ async function send(hl: HlClient, r0: Row): Promise<'sent' | 'fallback' | 'wait'
     if (unclear) {
       let found: { hash: string } | null;
       try {
-        found = await hl.findSend(r.nonceMs, dest);
+        found = await findOwnSend(hl, r);
       } catch {
         return 'wait';
       }
@@ -262,7 +287,7 @@ async function send(hl: HlClient, r0: Row): Promise<'sent' | 'fallback' | 'wait'
       if (res.status === 'ok') {
         let hash: string | null = null;
         try {
-          hash = (await hl.findSend(r.nonceMs, dest))?.hash ?? null;
+          hash = (await findOwnSend(hl, r))?.hash ?? null;
         } catch {
           // 'sent' is upgraded to 'confirmed' by a later pass
         }
@@ -282,7 +307,7 @@ async function send(hl: HlClient, r0: Row): Promise<'sent' | 'fallback' | 'wait'
 /** A 'sent' row (accepted, hash not seen yet) becomes 'confirmed' once the ledger shows it. */
 async function confirm(hl: HlClient, r: Row): Promise<void> {
   try {
-    const f = await hl.findSend(r.nonceMs, r.destination as Address);
+    const f = await findOwnSend(hl, r);
     if (!f) return;
     await db.update(hlDeliveries).set({ status: 'confirmed', hlHash: f.hash }).where(pk(r));
     await db

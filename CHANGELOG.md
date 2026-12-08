@@ -7,6 +7,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- HyperCore delivery (deep review SR-L5): `findSend` matches destination, amount, token (USDC) and the nonce time
+  window, a `send` delta also its nonce (the delivery id), and skips hashes already credited to another delivery row,
+  so two accounts linked to one HyperCore address can no longer mark an unsent row as sent.
 - HyperCore delivery (deep review SR-L4): a row that was ever attempted runs a final `findSend` before any USDC
   fallback (attempts exhausted, float unavailable, route off), so a late-landing first send is marked sent instead of
   being paid twice; an unreadable ledger waits.

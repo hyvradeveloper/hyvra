@@ -21,7 +21,17 @@ export interface HlClient {
     amountUsd: string;
     nonceMs: number;
   }): Promise<{ status: 'ok' | 'err'; response: unknown }>;
-  findSend(nonceMs: number, destination: Address): Promise<{ hash: Hex } | null>;
+  /**
+   * SR-L5: the rewards account's send of `amountUsd` USDC to `destination` for the delivery nonced `nonceMs`: a
+   * `send` delta must carry that nonce (the delivery id), an `internalTransfer` (no nonce, F30) must match amount,
+   * token and the time window. Hashes in `exclude` (already credited to another delivery row) are skipped.
+   */
+  findSend(
+    nonceMs: number,
+    destination: Address,
+    amountUsd: string,
+    exclude?: readonly string[],
+  ): Promise<{ hash: Hex } | null>;
 }
 
 /** Network timeout, 5xx or unreadable body: the send may or may not have happened (R4: findSend before any retry). */
@@ -203,8 +213,23 @@ type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 type LedgerUpdate = {
   time: number;
   hash: Hex;
-  delta: { type: string; user?: string; destination?: string; nonce?: number | null; usdc?: string };
+  delta: {
+    type: string;
+    user?: string;
+    destination?: string;
+    nonce?: number | null;
+    usdc?: string;
+    token?: string;
+    amount?: string;
+  };
 };
+
+/** A decimal string as an integer scaled by 1e18 (exact compare of "1", "1.0", "1.000000"); null if unreadable. */
+function decimalE18(s: string | undefined): bigint | null {
+  const m = /^(\d+)(?:\.(\d{1,18}))?$/.exec(s ?? '');
+  if (!m) return null;
+  return BigInt(m[1] as string) * 10n ** 18n + BigInt((m[2] ?? '').padEnd(18, '0'));
+}
 
 /** Ledger window findSend searches after a nonce (HyperCore blocks land well inside it). */
 export const FIND_WINDOW_MS = 10 * 60_000;
@@ -264,7 +289,7 @@ export function createHlClient(opts: {
       if (r.status === 200 && b?.status === 'ok') return { status: 'ok', response: b.response ?? null };
       return { status: 'err', response: b?.response ?? b ?? null };
     },
-    async findSend(nonceMs, destination) {
+    async findSend(nonceMs, destination, amountUsd, exclude = []) {
       const rows = await client.info<LedgerUpdate[]>({
         type: 'userNonFundingLedgerUpdates',
         user: opts.user,
@@ -273,12 +298,25 @@ export function createHlClient(opts: {
       });
       const me = opts.user.toLowerCase();
       const to = destination.toLowerCase();
-      for (const u of Array.isArray(rows) ? rows : []) {
+      const skip = new Set(exclude.map((h) => h.toLowerCase()));
+      const want = decimalE18(amountUsd);
+      const list = (Array.isArray(rows) ? rows : []).slice().sort((a, b) => a.time - b.time);
+      for (const u of list) {
         const d = u.delta;
         if (d.user?.toLowerCase() !== me || d.destination?.toLowerCase() !== to) continue;
-        // usdSend shows as internalTransfer (no nonce field; F30); newer sends carry the nonce
-        if (d.type === 'send' && d.nonce === nonceMs) return { hash: u.hash };
-        if (d.type === 'internalTransfer' && u.time >= nonceMs - 5_000) return { hash: u.hash };
+        if (skip.has(u.hash.toLowerCase())) continue;
+        if (u.time < nonceMs - 5_000 || u.time > nonceMs + FIND_WINDOW_MS) continue;
+        // usdSend shows as internalTransfer (USDC perps, no nonce field; F30); newer sends carry the nonce and token
+        if (d.type === 'send') {
+          if (
+            d.nonce === nonceMs &&
+            (d.token ?? 'USDC') === 'USDC' &&
+            decimalE18(d.amount ?? d.usdc) === want
+          )
+            return { hash: u.hash };
+          continue;
+        }
+        if (d.type === 'internalTransfer' && decimalE18(d.usdc) === want) return { hash: u.hash };
       }
       return null;
     },

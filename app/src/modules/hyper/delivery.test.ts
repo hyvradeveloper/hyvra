@@ -110,6 +110,29 @@ describe('delivery', () => {
     expect(f.ledger.length).toBe(2);
   });
 
+  test('SR-L5: findSend gets the row amount and skips a hash credited to another row on the same address', async () => {
+    await seed(2);
+    const f = fakeHl();
+    useHl(f);
+    expect(await deliverEpoch(E)).toEqual({ sent: 2, fallback: 0, skipped: 0 });
+    const [r0, r1] = await t.db.select().from(hlDeliveries).orderBy(hlDeliveries.accountId);
+    expect(r0?.hlHash).toBeTruthy();
+    // account 1 links the same HyperCore address as account 0; its tried send is checked on the ledger first
+    await t.db
+      .update(hlDeliveries)
+      .set({ destination: r0?.destination ?? null, status: 'pending', hlHash: null, attempts: 1 })
+      .where(eq(hlDeliveries.accountId, r1?.accountId as string));
+    const asked: Array<{ amount: string; exclude: readonly string[] }> = [];
+    f.hl.findSend = async (_n, _d, amountUsd, exclude = []) => {
+      asked.push({ amount: amountUsd, exclude });
+      return null;
+    };
+    await deliverEpoch(E);
+    expect(asked.length).toBeGreaterThan(0);
+    expect(asked[0]?.exclude).toContain(r0?.hlHash as string);
+    expect(asked[0]?.amount).toBe(f.calls.usdSend.find((c) => c.dest !== r0?.destination)?.amount as string);
+  });
+
   test('timeout with the ledger unreadable waits, never resends blind', async () => {
     await seed(1);
     const f = fakeHl({ mode: () => 'timeout_sent' });
