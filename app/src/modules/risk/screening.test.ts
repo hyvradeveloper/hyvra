@@ -3,7 +3,8 @@ import { eq } from 'drizzle-orm';
 import { setupTestDb, type TestDb } from '../../../test/db-setup';
 import { accounts, riskEvents } from '../../db/schema';
 import { closeRedis } from '../../lib/redis';
-import { allowFundingSource, allowHyperDestination, allowReload } from './index';
+import { HYPER_ADDRESS_SCREENED, linkChallenge } from '../hyper/link';
+import { allowFundingSource, allowHyperDestination, allowHyperSend, allowReload } from './index';
 import { ensureSanctionsLoaded, snapshotDeps } from './sanctions';
 import { screeningDeps } from './screening';
 import { makeAccount } from './testkit';
@@ -93,5 +94,25 @@ describe('screening', () => {
     // retryable: nothing is frozen, and once the read works again the same reload is allowed
     expect((await t.db.select().from(accounts).where(eq(accounts.id, a.id)))[0]?.frozen).toBe(false);
     expect(await allowReload(a.id, 10_000_000n)).toEqual({ ok: true });
+  });
+
+  test('BACKLOG 60: hyper link refuses a listed HyperCore address with the delivery screen; the send screen stays', async () => {
+    await ensureSanctionsLoaded();
+    const a = await makeAccount(t.db, 60);
+    let err: { code?: string; details?: unknown } | null = null;
+    try {
+      await linkChallenge(a.id, SDN);
+    } catch (e) {
+      err = e as typeof err;
+    }
+    expect(err).toMatchObject({ code: 'FORBIDDEN', details: { reason: HYPER_ADDRESS_SCREENED } });
+    // same record and freeze as a send-time hit
+    const [row] = await t.db.select().from(accounts).where(eq(accounts.id, a.id));
+    expect(row?.frozen).toBe(true);
+    const ev = await t.db.select().from(riskEvents).where(eq(riskEvents.accountId, a.id));
+    expect(ev.some((e) => e.kind === 'screening_hit')).toBe(true);
+    // the per-send screen is unchanged: a listed destination is still refused at delivery
+    const b = await makeAccount(t.db, 61);
+    expect(await allowHyperSend(b.id, SDN)).toEqual({ ok: false, reason: 'sanctioned' });
   });
 });

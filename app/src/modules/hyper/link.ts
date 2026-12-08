@@ -21,8 +21,13 @@ import { publicClient } from '../../lib/viem';
 import { hyperAddressRegistryAbi } from '../../shared/abi';
 import { getAccount, prepareUserOp } from '../accounts/service';
 import type { UnsignedUserOp } from '../accounts/userop';
+import { allowHyperDestination } from '../risk';
 
 /** Spec 3.7: the registry's EIP-712 typed data (todo 05). Name, version, chain and contract are read on chain (R1). */
+/** Details reason on the link refusal for a screened HyperCore address (BACKLOG 60). */
+export const HYPER_ADDRESS_SCREENED = 'HYPER_ADDRESS_SCREENED';
+export const SCREENED_LINK_MESSAGE = 'This Hyperliquid address cannot be linked.';
+
 export const LINK_TYPES = {
   LinkHyperAddress: [
     { name: 'account', type: 'address' },
@@ -71,6 +76,11 @@ export const linkDeps = {
   nonce: (account: Address) => read<bigint>('nonces', [account]),
   linkOf: (account: Address) => read<OnChainLink>('linkOf', [account]),
   prepare: prepareUserOp,
+  /**
+   * BACKLOG 60 (todo 20 R29): the same destination screen delivery runs before each send (delivery.ts, todo 16). A hit
+   * is recorded and freezes the account, as it does at send time.
+   */
+  screen: (addr: Address, accountId: string) => allowHyperDestination(addr, accountId),
 };
 
 /** R1: the domain must be the registry's own (name, chain, contract) before anyone signs or we build. */
@@ -97,6 +107,10 @@ export async function linkChallenge(
   hyperAddress: Address,
 ): Promise<{ typedData: TypedData; nonce: bigint }> {
   const h = hyper(hyperAddress);
+  // BACKLOG 60: a listed (sanctioned or exploit) HyperCore address is refused at link time; delivery keeps its own
+  // per-send screen for lists that change after the link
+  if (!(await linkDeps.screen(h, accountId)).ok)
+    throw new AppError('FORBIDDEN', SCREENED_LINK_MESSAGE, 403, { reason: HYPER_ADDRESS_SCREENED });
   const account = await linkDeps.accountAddress(accountId);
   const [domain, nonce] = await Promise.all([checkedDomain(), linkDeps.nonce(account)]);
   return {

@@ -3,7 +3,7 @@ import { type Address, decodeFunctionData, type Hex, hexToBigInt, sliceHex, toHe
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { hyperAddressRegistryAbi } from '../../shared/abi';
 import type { UnsignedUserOp } from '../accounts/userop';
-import { buildLink, buildUnlink, linkChallenge, linkDeps, linkState } from './link';
+import { buildLink, buildUnlink, HYPER_ADDRESS_SCREENED, linkChallenge, linkDeps, linkState } from './link';
 
 const saved = { ...linkDeps };
 const REG = '0x00000000000000000000000000000000000000c5' as Address;
@@ -21,6 +21,7 @@ beforeEach(() => {
     accountAddress: async () => ACCOUNT,
     domain: async () => ({ name: domainName, version: '1', chainId: 99901, verifyingContract: REG }),
     nonce: async () => 4n,
+    screen: async () => ({ ok: true }),
     linkOf: async () => ({
       current: hyperKey.address,
       pending: '0x0000000000000000000000000000000000000000',
@@ -112,5 +113,28 @@ describe('link', () => {
     const s = await linkState('acct');
     expect(s.pending?.toLowerCase()).toBe(ACCOUNT);
     expect(s.pendingUntil?.getTime()).toBe(1_800_000_000_000);
+  });
+
+  test('BACKLOG 60: a screened HyperCore address is refused at challenge and link, nothing is built', async () => {
+    const screened: Array<[Address, string]> = [];
+    linkDeps.screen = async (a: Address, id: string) => {
+      screened.push([a, id]);
+      return { ok: false, reason: 'sanctioned' } as const;
+    };
+    const refused = async (p: Promise<unknown>) => {
+      try {
+        await p;
+      } catch (err) {
+        return err as { code: string; status: number; details: unknown };
+      }
+      throw new Error('expected a refusal');
+    };
+    const c = await refused(linkChallenge('acct', hyperKey.address));
+    expect(c).toMatchObject({ code: 'FORBIDDEN', status: 403, details: { reason: HYPER_ADDRESS_SCREENED } });
+    const sig = `0x${'11'.repeat(65)}` as Hex;
+    const l = await refused(buildLink('acct', hyperKey.address, sig));
+    expect(l).toMatchObject({ code: 'FORBIDDEN', details: { reason: HYPER_ADDRESS_SCREENED } });
+    expect(prepared).toHaveLength(0);
+    expect(screened[0]).toEqual([hyperKey.address, 'acct']);
   });
 });
