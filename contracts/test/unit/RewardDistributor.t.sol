@@ -839,6 +839,26 @@ contract RewardDistributorTest is Test {
 
     // ---------------------------------------------------------------- R13
 
+    function deployExt(uint64 vw, uint64 cw, address[] memory assets, uint256[] memory caps)
+        external
+        returns (RewardDistributor)
+    {
+        return new RewardDistributor(publisher, guardian, vault, vw, cw, assets, caps);
+    }
+
+    /// @dev ind1-L4: claims open at postedAt + vetoWindow and close at postedAt + claimWindow, so equal windows (1 day
+    /// each was accepted before) leave no claim time at all.
+    function test_ind1L4_ClaimWindowMustExceedVetoWindow() public {
+        address[] memory a = _assets();
+        uint256[] memory c = _caps();
+        // Through an external self-call: with dynamic test linking `new` runs as a cheatcode, and a revert there ends
+        // the test function itself (expectRevert would match it and skip every later line).
+        vm.expectRevert(IRewardDistributor.BadConfig.selector);
+        this.deployExt(1 days, 1 days, a, c);
+        RewardDistributor d = this.deployExt(1 days, 1 days + 1, a, c); // one second of claim time is accepted
+        assertEq(d.claimWindow(), 1 days + 1);
+    }
+
     function test_ConstructorRejectsBadConfig() public {
         address[] memory a = _assets();
         uint256[] memory c = _caps();

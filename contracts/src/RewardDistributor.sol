@@ -48,7 +48,7 @@ contract RewardDistributor is IRewardDistributor, ReentrancyGuardTransient {
     /// @param guardian_ Team Safe (veto only).
     /// @param vault_ RewardVault, the only sweep destination.
     /// @param vetoWindow_ In [60, 1 days].
-    /// @param claimWindow_ At least 1 days.
+    /// @param claimWindow_ At least 1 days and longer than `vetoWindow_`.
     /// @param assets_ Allowlist in payout order; address(0) = native HYPE; ERC-20s must have code; no duplicates.
     /// @param caps_ Per-epoch cap for each asset, all > 0.
     constructor(
@@ -64,6 +64,8 @@ contract RewardDistributor is IRewardDistributor, ReentrancyGuardTransient {
             revert ZeroAddress();
         }
         if (vetoWindow_ < 60 || vetoWindow_ > 1 days || claimWindow_ < 1 days) revert BadConfig();
+        // ind1-L4: claims open only after the veto window, so a claim window not longer than it leaves no claim time.
+        if (claimWindow_ <= vetoWindow_) revert BadConfig();
         if (assets_.length == 0) revert BadConfig();
         if (assets_.length != caps_.length) revert BadTotalsLength();
         for (uint256 i = 0; i < assets_.length; ++i) {
