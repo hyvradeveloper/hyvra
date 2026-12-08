@@ -27,20 +27,32 @@ export function usdMicrosOf(costWei: bigint, hypeUsdMicros: bigint): bigint {
 
 export const utcDay = (now: Date): string => now.toISOString().slice(0, 10);
 
+/**
+ * When the SPONSOR_HYPE_USD_MICROS constant was taken as "the price": this process's start. There is no live
+ * price source yet, so the constant ages from boot like any quote and goes stale after PRICE_MAX_AGE_S; from then
+ * on callers refuse sponsorship ('price_stale', ops go unsponsored) instead of under-counting the USD budget if
+ * HYPE rises (fail closed, audit quick-1 L-6).
+ */
+export const CONSTANT_PRICE_AT = new Date();
+
 let warned = false;
 /**
  * HYPE price for sponsor costs. Until todo 14's guarded price source lands this is the SPONSOR_HYPE_USD_MICROS
- * constant (a warning is logged once). Todo 14 replaces the body; callers already check freshness.
+ * constant stamped at `priceAt` (process start), never at `now`, so `priceFresh` can fire. A warning is logged
+ * once. Todo 14 replaces the body with a live source and its quote time; callers already check freshness.
  */
-export function hypePrice(now = new Date()): { usdMicros: bigint; at: Date } {
+export function hypePrice(
+  _now = new Date(),
+  priceAt: Date = CONSTANT_PRICE_AT,
+): { usdMicros: bigint; at: Date } {
   if (!warned) {
     warned = true;
     logger.warn(
-      { usdMicros: String(config.SPONSOR_HYPE_USD_MICROS) },
-      'sponsor uses the constant HYPE price',
+      { usdMicros: String(config.SPONSOR_HYPE_USD_MICROS), stalesAfterS: PRICE_MAX_AGE_S },
+      'sponsor uses the constant HYPE price; sponsorship stops when it is stale',
     );
   }
-  return { usdMicros: config.SPONSOR_HYPE_USD_MICROS, at: now };
+  return { usdMicros: config.SPONSOR_HYPE_USD_MICROS, at: priceAt };
 }
 
 export function priceFresh(at: Date, now: Date): boolean {

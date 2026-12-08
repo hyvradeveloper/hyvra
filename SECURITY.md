@@ -31,7 +31,10 @@ vendors, the Hyperliquid and Elysium chains themselves, Kyber's router, and thir
 - Paymaster (Pimlico verifying paymaster). It decides whether to pay gas; it cannot move user funds. Our spend is
   capped in the backend (`SPONSOR_DAILY_BUDGET_USD_MICROS`, `SPONSOR_TOTAL_BUDGET_USD_MICROS`, per-account daily
   ops), reserved before send and settled from the receipt under a row lock. A refused, exhausted or stale-priced
-  sponsorship falls back to an unsponsored op (the user pays gas in HYPE); it never blocks the action.
+  sponsorship falls back to an unsponsored op (the user pays gas in HYPE); it never blocks the action. Until the
+  live HYPE price source (todo 14) lands, the HYPE price is the `SPONSOR_HYPE_USD_MICROS` constant stamped at
+  process start, so it goes stale after 10 minutes and sponsorship then fails closed instead of under-counting the
+  USD budget if HYPE rises.
 - Passkey accounts are ZeroDev Kernel v3.3 accounts (factory 0x2577...F2E9) whose root validator is the ZeroDev
   WebAuthn validator v0.0.3 (0x7ab1...9e69, same bytecode on 99901, 99801 and 999). The validator refuses high-s
   signatures (proved on a fork); the backend also normalises s and refuses high s before sending.

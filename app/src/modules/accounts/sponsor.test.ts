@@ -3,6 +3,10 @@ import fc from 'fast-check';
 import { setupTestDb, type TestDb } from '../../../test/db-setup';
 import { sponsorBudget, sponsorSpend } from '../../db/schema';
 import {
+  CONSTANT_PRICE_AT,
+  hypePrice,
+  PRICE_MAX_AGE_S,
+  priceFresh,
   releaseSponsor,
   reserveSponsor,
   type SponsorLimits,
@@ -42,6 +46,24 @@ const budget = async () => {
   const rows = await t.db.select().from(sponsorBudget);
   return Object.fromEntries(rows.map((r) => [r.key, { spent: r.spentMicros, reserved: r.reservedMicros }]));
 };
+
+describe('sponsor price guard (fail closed, audit quick-1 L-6)', () => {
+  test('the constant HYPE price is stamped at process start, not at now', () => {
+    const later = new Date(CONSTANT_PRICE_AT.getTime() + 3_600_000);
+    expect(hypePrice(later).at).toEqual(CONSTANT_PRICE_AT);
+  });
+
+  test('the stale-price guard fires once the constant is older than its max age', () => {
+    const at = new Date('2026-12-11T12:00:00Z');
+    const fresh = new Date(at.getTime() + PRICE_MAX_AGE_S * 1000);
+    const stale = new Date(at.getTime() + PRICE_MAX_AGE_S * 1000 + 1);
+    expect(priceFresh(hypePrice(fresh, at).at, fresh)).toBe(true);
+    expect(priceFresh(hypePrice(stale, at).at, stale)).toBe(false);
+    // a day into the run the constant can never count as fresh
+    const dayLater = new Date(CONSTANT_PRICE_AT.getTime() + 86_400_000);
+    expect(priceFresh(hypePrice(dayLater).at, dayLater)).toBe(false);
+  });
+});
 
 describe('sponsor budget', () => {
   test('usd conversion rounds up', () => {
