@@ -5,17 +5,18 @@ for `api.get-hyvra.com`. Postgres and Redis run on the same box (127.0.0.1). The
 root-owned wrapper `hyvra-deploy-release`, which calls the pinned copy of `deploy.sh --local`
 (docs/runner/OPS.md in the private docs).
 
-| File | What |
-|---|---|
-| `provision.sh` | once, as root on the box: users, `/opt/hyvra`, Bun 1.4.5 (checksum-verified), database, `/etc/hyvra/*.env`, units (not enabled), Caddy site staged |
-| `deploy.sh` | `--local --repo <git dir> --ref <sha>`: release dir, capped build, config check, migrate, restart, health by content, automatic return to the previous release; `--local --check` read-only |
-| `systemd/` | `hyvra-api`, `hyvra-worker` (part of `hyvra.target`), `hyvra-migrate` (oneshot), `hyvra-backup` + timer |
-| `env.example` | the two env files the units read; `#OWNER NAME=` lines are filled by the owner only |
-| `Caddyfile` | the API site, staged as `/etc/caddy/hyvra-api.caddy` until DNS points at the box |
-| `backup.sh` | `/usr/local/sbin/hyvra-backup`: nightly `pg_dump` to `/opt/hyvra/backups`, 14 kept |
-| `deploy-local.test.sh` | deploy.sh against a fake root (ci-local job `guard`) |
+| File                   | What                                                                                                                                                                                        |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `provision.sh`         | once, as root on the box: users, `/opt/hyvra`, Bun 1.4.5 (checksum-verified), database, `/etc/hyvra/*.env`, units (not enabled), Caddy site staged                                          |
+| `deploy.sh`            | `--local --repo <git dir> --ref <sha>`: release dir, capped build, config check, migrate, restart, health by content, automatic return to the previous release; `--local --check` read-only |
+| `systemd/`             | `hyvra-api`, `hyvra-worker` (part of `hyvra.target`), `hyvra-migrate` (oneshot), `hyvra-backup` + timer                                                                                     |
+| `env.example`          | the two env files the units read; `#OWNER NAME=` lines are filled by the owner only                                                                                                         |
+| `Caddyfile`            | the API site, staged as `/etc/caddy/hyvra-api.caddy` until DNS points at the box                                                                                                            |
+| `backup.sh`            | `/usr/local/sbin/hyvra-backup`: nightly `pg_dump` to `/opt/hyvra/backups`, 14 kept                                                                                                          |
+| `deploy-local.test.sh` | deploy.sh against a fake root (ci-local job `guard`)                                                                                                                                        |
 
 ## Layout on the box
+
 - Users: `hyvra` (builds, migrations, owns the release dirs), `hyvra-api`, `hyvra-worker` (services, nologin).
 - `/opt/hyvra/releases/<UTC time>-<sha12>` (0755, files 0644), `/opt/hyvra/current` -> the live one, with
   `REVISION` (the sha the runner reads) and `release.env` (`APP_VERSION=<sha>`, so `/health` names the running commit).
@@ -27,6 +28,7 @@ root-owned wrapper `hyvra-deploy-release`, which calls the pinned copy of `deplo
   its next restart (`systemctl restart hyvra-worker`).
 
 ## Deploy and health
+
 deploy.sh refuses unless `HYVRA_ALLOW_REAL_DEPLOY=1` and the file named by `HYVRA_ALLOW_FILE` exists. It stages the
 commit, builds inside `systemd-run -p MemoryMax=1200M`, loads every service's environment through `src/config.ts`
 (names of bad variables only, never values), checks that every service user can read the release, migrates, then
@@ -36,6 +38,7 @@ for 20 s. A failure after the switch puts the previous release back (exit 1); a 
 (exit 75: the runner retries). Migrations are never reversed.
 
 ## Rehearsal state (before the mainnet contracts and the owner's secrets)
+
 `provision.sh --rehearsal-on` writes `/etc/hyvra/rehearsal.env` (`NODE_ENV=development`). With it, deploy.sh accepts
 the `#OWNER` lines and a missing deployment record, and the app boots in its not-deployed-yet state (no contract
 addresses: nothing indexed, no keys: nothing signed). The production config needs `PIMLICO_API_KEY` and
@@ -44,6 +47,7 @@ put the deployment record `99901.json` in `/var/lib/hyvra-release/deployments`, 
 The runner's arming refuses while `rehearsal.env` exists.
 
 ## Hand deploy (root, first release or a rehearsal)
+
 ```
 touch /root/hyvra-hand-deploy.ok
 HYVRA_ALLOW_REAL_DEPLOY=1 HYVRA_ALLOW_FILE=/root/hyvra-hand-deploy.ok HYVRA_DEPLOYMENTS_SRC=/var/lib/hyvra-release/deployments \
@@ -53,9 +57,11 @@ rm -f /root/hyvra-hand-deploy.ok
 After that the runner and `hyvra-deploy` take over (they need a running revision).
 
 ## DNS and Caddy
+
 Add `A api.get-hyvra.com -> <the box's public IPv4>` (DNS only, no proxy), wait until it resolves, then
 `bash /opt/hyvra/current/app/scripts/server/provision.sh --enable-caddy`.
 
 ## Backups
+
 `systemctl enable --now hyvra-backup.timer` once there is data (installed disabled). Restore:
 `runuser -u postgres -- pg_restore --clean --if-exists -d hyvra /opt/hyvra/backups/<file>.dump`.
