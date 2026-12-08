@@ -1,28 +1,18 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { tabs } from "@/views/dashboard/account";
 import { Dashboard } from "@/views/dashboard";
+import { fakeApi } from "./helpers";
 
-// jsdom has no matchMedia; the dashboard reads prefers-reduced-motion through it.
-if (!window.matchMedia) {
-  window.matchMedia = ((query: string) => ({
-    matches: false,
-    media: query,
-    onchange: null,
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    addListener: () => {},
-    removeListener: () => {},
-    dispatchEvent: () => false,
-  })) as typeof window.matchMedia;
-}
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe("dashboard", () => {
-  it("renders the seven dashboard tabs", () => {
+  it("renders the seven dashboard tabs", async () => {
     expect(tabs).toHaveLength(7);
+    fakeApi({});
     render(<Dashboard />);
     for (const tab of tabs) {
-      expect(screen.getAllByText(tab.label).length).toBeGreaterThan(0);
+      expect((await screen.findAllByText(tab.label)).length).toBeGreaterThan(0);
     }
   });
 });

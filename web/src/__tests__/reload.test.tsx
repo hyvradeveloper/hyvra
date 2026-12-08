@@ -1,0 +1,67 @@
+import { cleanup, act } from "@testing-library/react";
+import { afterEach, vi } from "vitest";
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); vi.clearAllMocks(); });
+import { describe, expect, it } from "vitest";
+import { S } from "@/content/new-strings";
+import { signUserOp } from "@/lib/passkey";
+import { FakeError, click, fakeApi, fixtureAccount, renderTab, screen, type, waitFor } from "./helpers";
+
+const quoteOf = (amount: string) => ({ amount, fee: String(Math.floor(Number(amount) * 0.015)), total: String(Math.floor(Number(amount) * 1.015)), capLeftAccountDay: "0", capLeftGlobalDay: "0", deadlineSec: 900, sponsored: true });
+const reloadHandlers = (status: () => string) => ({
+  "reload.quote": (i: unknown) => { const a = (i as { amount: string }).amount; if (BigInt(a) > BigInt(250000000)) throw new FakeError(400, "OVER_CAP", "Over the per-reload cap."); return quoteOf(a); },
+  "reload.build": (i: unknown) => ({ prepId: "p1", challenge: "0x00", hash: "0x" + "00".repeat(32), sponsored: true, orderRef: "77", quote: quoteOf((i as { amount: string }).amount) }),
+  "reload.status": () => ({ id: "77", status: status(), source: "chain" }),
+});
+async function quote(amount: string) { renderTabWith(); type(/Amount/, amount); click(S.quoteButton); }
+function renderTabWith() { return renderTab("cards"); }
+
+describe("reload", () => {
+  it("filled: quote, build with the exact quoted amount, sign, poll to filled", async () => {
+    const calls = fakeApi(reloadHandlers(() => "filled"));
+    await quote("100.00");
+    await waitFor(() => screen.getByText(S.confirmReload));
+    expect(screen.getByText("1.50 USDC")).toBeTruthy(); // fee 1.5% comes from the server
+    click(S.confirmReload);
+    await waitFor(() => expect(signUserOp).toHaveBeenCalled());
+    expect(calls.find(c => c.proc === "reload.build")!.input).toMatchObject({ amount: "100000000" });
+    await waitFor(() => screen.getByText(S.filled));
+  });
+  it("refunded after deadline", async () => {
+    fakeApi(reloadHandlers(() => "refunded"));
+    await quote("10.00");
+    await waitFor(() => screen.getByText(S.confirmReload));
+    click(S.confirmReload);
+    await waitFor(() => screen.getByText(S.refunded));
+  });
+  it("stale for over 20 minutes shows Refund", async () => {
+    fakeApi({ ...reloadHandlers(() => "open"), "reload.refund": () => ({ prepId: "r1", challenge: "0x00", hash: "0x" + "00".repeat(32), sponsored: true }) });
+    await quote("10.00");
+    await waitFor(() => screen.getByText(S.confirmReload));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    click(S.confirmReload);
+    await waitFor(() => screen.getByText(S.pending));
+    expect(screen.queryByText(S.refundButton)).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(21 * 60_000); });
+    await waitFor(() => screen.getByText(S.refundButton));
+  });
+  it("at cap: exactly 250.00 is accepted", async () => {
+    fakeApi(reloadHandlers(() => "open"));
+    await quote("250.00");
+    await waitFor(() => screen.getByText(S.confirmReload));
+  });
+  it("over cap: 250.01 is refused with the server's code", async () => {
+    fakeApi(reloadHandlers(() => "open"));
+    await quote("250.01");
+    await waitFor(() => screen.getByText(/OVER_CAP/));
+    expect(screen.queryByText(S.confirmReload)).toBeNull();
+  });
+  it("frozen card refused", async () => {
+    fakeApi({ ...reloadHandlers(() => "open"), "reload.build": () => { throw new FakeError(403, "FORBIDDEN", "Reloads are paused for this account."); } });
+    renderTab("cards", fixtureAccount({ card: { ...fixtureAccount().card!, status: "frozen" } }));
+    screen.getByText(S.frozenCard);
+    type(/Amount/, "5.00"); click(S.quoteButton);
+    await waitFor(() => screen.getByText(S.confirmReload));
+    click(S.confirmReload);
+    await waitFor(() => screen.getByText(/FORBIDDEN/));
+  });
+});

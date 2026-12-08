@@ -1,0 +1,90 @@
+/**
+ * Every visible string the wiring adds. Nothing else in src/views may add visible text (copy.test.ts).
+ * Each line is pending team OK and is listed in docs/reviews/site-copy-notes.md under "New strings".
+ */
+export const S = {
+  // states
+  loading: "Loading…", // pending team OK
+  empty: "Nothing here yet.", // pending team OK
+  errorPrefix: "Something went wrong. Code:", // pending team OK
+  offline: "You are offline. Money actions are paused until you reconnect.", // pending team OK
+  retry: "Try again", // pending team OK
+  unavailable: "This is not available yet.", // pending team OK
+  notOffered: "Not offered", // pending team OK
+  // auth gate
+  gateTitle: "Sign in to your account", // pending team OK
+  gateBody: "Use your passkey. No password is needed.", // pending team OK
+  gateSignIn: "Sign in with passkey", // pending team OK
+  gateRegister: "Create an account with a passkey", // pending team OK
+  signOut: "Sign out", // pending team OK
+  passkeyCancelled: "The passkey request was cancelled.", // pending team OK
+  // signing
+  signing: "Confirm with your passkey…", // pending team OK
+  pending: "Pending", // pending team OK
+  filled: "Filled", // pending team OK
+  refunded: "Refunded", // pending team OK
+  failed: "Failed", // pending team OK
+  refundAvailable: "Refund available", // pending team OK
+  refundButton: "Refund", // pending team OK
+  youPayGas: "Gas is not sponsored right now. You pay the network fee.", // pending team OK
+  reloadsPaused: "Reloads are paused:", // pending team OK
+  quoteButton: "Get a quote", // pending team OK
+  quoteAmount: "Amount", // pending team OK
+  quoteFee: "Fee", // pending team OK
+  quoteTotal: "Total", // pending team OK
+  confirmReload: "Confirm reload", // pending team OK
+  // account
+  balanceUnavailable: "Balance unavailable", // pending team OK
+  accountAddress: "Address", // pending team OK
+  copy: "Copy", // pending team OK
+  copied: "Copied", // pending team OK
+  fundOwn: "Your Elysium address", // pending team OK
+  fundRelay: "Relay from HyperEVM", // pending team OK
+  fundSwap: "Swap HYPE or kHYPE", // pending team OK
+  lookup: "Look up", // pending team OK
+  resolved: "Recipient found:", // pending team OK
+  selfPay: "You cannot pay your own account number.", // pending team OK
+  lookupFirst: "Look up the recipient first.", // pending team OK
+  badAmount: "Enter an amount of at least 0.01 with at most two decimal places.", // pending team OK
+  settingsUnavailable: "Saving preferences is not available yet.", // pending team OK
+  // card
+  getCard: "Get your card", // pending team OK
+  showDetails: "Show card details", // pending team OK
+  hideDetails: "Hide card details", // pending team OK
+  detailsLink: "Open card details", // pending team OK
+  frozenCard: "Your card is frozen.", // pending team OK
+  cardActive: "Your card is active.", // pending team OK
+  autoSet: "Save policy", // pending team OK
+  autoClear: "Turn off auto-reload", // pending team OK
+  autoOverCap: "Limits cannot exceed the program caps shown on the status page.", // pending team OK
+  // rewards
+  rewardSaved: "Reward mix saved. It applies from epoch", // pending team OK
+  needsLink: "Link your HyperCore address first.", // pending team OK
+  historyRoute: "Route", // pending team OK
+  historyUnits: "Units", // pending team OK
+  historyPrice: "Executed price", // pending team OK
+  historyTx: "Transaction", // pending team OK
+  // hyperliquid link
+  linkSign: "Sign with your wallet", // pending team OK
+  linkPendingUntil: "Change takes effect at", // pending team OK
+  linkUnlink: "Unlink", // pending team OK
+  linkWrongSigner: "Your wallet does not control that address.", // pending team OK
+  linkWrongChain: "This request is for another network. Please reload.", // pending team OK
+  linkSwitchNetwork: "Switch your wallet to the Hyvra network, then try again.", // pending team OK
+  linkNoWallet: "No wallet found in this browser.", // pending team OK
+  linkVerified: "Verified", // pending team OK
+  // status page
+  statusTitle: "Program status", // pending team OK
+  statusBin: "Card program", // pending team OK
+  statusFloat: "Float balances", // pending team OK
+  statusRun: "Last reward run", // pending team OK
+  statusNoRun: "No reward run has happened yet.", // pending team OK
+  statusPool: "Pool size", // pending team OK
+  statusCaps: "Caps in force", // pending team OK
+  statusPaymaster: "Gas budget left today", // pending team OK
+  statusLeaves: "Leaves file", // pending team OK
+  statusPerReload: "Per reload", // pending team OK
+  statusPerDay: "Per day", // pending team OK
+  refundNotReady: "Refund is not available yet.", // pending team OK
+  statusEpoch: "Epoch", // pending team OK
+} as const;

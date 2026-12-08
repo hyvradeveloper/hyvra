@@ -1,0 +1,26 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+
+type H = { source: string; headers: { key: string; value: string }[] };
+const cfg = JSON.parse(readFileSync("vercel.json", "utf8")) as { rewrites: { source: string; destination: string }[]; headers: H[] };
+const of = (src: string, key: string) => cfg.headers.find(h => h.source === src)?.headers.find(h => h.key === key)?.value;
+
+describe("vercel.json", () => {
+  it("rewrites /api to the API origin placeholder", () => {
+    expect(cfg.rewrites).toContainEqual({ source: "/api/:path*", destination: "https://API_HOST/:path*" });
+  });
+  it("no-store on the dashboard; status is public and indexable; hashed assets immutable", () => {
+    expect(of("/dashboard/(.*)", "Cache-Control")).toBe("no-store");
+    expect(cfg.headers.some(h => h.headers.some(x => x.key === "X-Robots-Tag"))).toBe(false);
+    expect(of("/_next/static/(.*)", "Cache-Control")).toMatch(/immutable/);
+  });
+  it("sets nosniff, referrer policy and a self-only CSP with the API origin and WebAuthn", () => {
+    expect(of("/(.*)", "X-Content-Type-Options")).toBe("nosniff");
+    expect(of("/(.*)", "Referrer-Policy")).toBe("strict-origin-when-cross-origin");
+    const csp = of("/(.*)", "Content-Security-Policy")!;
+    expect(csp).toContain("default-src 'self'");
+    expect(csp).toContain("connect-src 'self' https://API_HOST");
+    expect(csp).not.toMatch(/\*|http:\/\/(?!localhost)/);
+    expect(csp).toContain("frame-ancestors 'none'");
+  });
+});

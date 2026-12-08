@@ -85,6 +85,14 @@ export const ROUTES = [
     changeFrequency: "yearly",
     priority: 0.2,
   },
+  {
+    path: "/status",
+    label: "Status",
+    summary: "Card program state, float, last reward run and the caps in force.",
+    indexable: true,
+    changeFrequency: "daily",
+    priority: 0.3,
+  },
 ] as const satisfies readonly SiteRoute[];
 
 export type RoutePath = (typeof ROUTES)[number]["path"];

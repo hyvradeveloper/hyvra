@@ -25,6 +25,10 @@ const optionalUrl = () =>
 
 const publicSchema = z.object({
   NEXT_PUBLIC_SITE_URL: optionalUrl(),
+  /** The API origin; empty means same origin (the vercel.json rewrite). */
+  NEXT_PUBLIC_API_ORIGIN: optionalUrl(),
+  /** 99901 prod, 99801 testnet, 31337 fork. */
+  NEXT_PUBLIC_CHAIN_ID: z.preprocess((v) => (v === "" || v === undefined ? 99901 : Number(v)), z.number().int().positive()),
 });
 
 /** An optional string, empty treated as unset (same reason as `optionalUrl`). */
@@ -54,6 +58,8 @@ const serverSchema = z.object({
 /** Public env — safe to read anywhere (server or client). */
 export const publicEnv = publicSchema.parse({
   NEXT_PUBLIC_SITE_URL: process.env.NEXT_PUBLIC_SITE_URL,
+  NEXT_PUBLIC_API_ORIGIN: process.env.NEXT_PUBLIC_API_ORIGIN,
+  NEXT_PUBLIC_CHAIN_ID: process.env.NEXT_PUBLIC_CHAIN_ID,
 });
 
 let cachedServerEnv: z.infer<typeof serverSchema> | undefined;

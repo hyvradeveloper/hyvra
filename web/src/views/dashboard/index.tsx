@@ -2,24 +2,25 @@
 
 import Link from "next/link";
 import Image from "next/image";
-import { useEffect, useId, useRef, useState, type Dispatch, type SetStateAction, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { motion, useReducedMotion } from "motion/react";
 import { animated, useSpring } from "@react-spring/web";
 import { useStill } from "@/hooks/use-motion-off";
 import "./dashboard.css";
 import { SocialButtons } from "@/components/ui/social-buttons";
-import { features as sections, initialAccount, applyAutoReload, isAccount, money, tabs, type Account, type WorkspaceTab } from "./account";
+import { features as sections, money, tabs, type WorkspaceTab } from "./account";
 import { WorkspacePanel } from "./panels";
+import { AuthGate } from "./auth-gate";
+import { Async } from "./async";
+import { S } from "@/content/new-strings";
+import { renderNumber } from "@/lib/api/amounts";
+import { api } from "@/lib/api/client";
+import { purgeLegacyStorage, useAccount, useOnline, useQuery, type AccountView } from "./state";
 
 const balances = {
-  D: { amount: "125.00", count: 8, period: "Today" },
-  W: { amount: "486.25", count: 14, period: "This week" },
-  M: { amount: "1,274.50", count: 20, period: "This month" },
-};
-const assets = {
-  HYPE: { network: "Elysium" },
-  kHYPE: { network: "Elysium" },
-  USDC: { network: "Elysium / HyperCore" },
+  D: { count: 8, period: "Today" },
+  W: { count: 14, period: "This week" },
+  M: { count: 20, period: "This month" },
 };
 
 type IconName = "home" | "play" | "balance" | "key" | "card" | "reward" | "search" | "left" | "right" | "menu" | "activity" | "settings";
@@ -48,14 +49,19 @@ function PanelEntrance({ children }: { children: ReactNode }) {
 }
 
 export function Dashboard() {
+  const acct = useAccount();
+  useEffect(() => { purgeLegacyStorage(); }, []);
+  if (acct.state === "error" && (acct.code === "UNAUTHENTICATED")) return <AuthGate onDone={acct.reload} />;
+  if (acct.state !== "ready") return <div className="hyvra-dashboard"><div className="app"><main className="main"><section className="panel"><Async state={acct}>{() => null}</Async></section></main></div></div>;
+  return <Workspace account={acct.data} refresh={acct.reload} />;
+}
+
+function Workspace({ account, refresh }: { account: AccountView; refresh: () => void }) {
   const [range, setRange] = useState<keyof typeof balances>("D");
-  const [account, setAccount] = useState<Account>(initialAccount);
-  const updateAccount: Dispatch<SetStateAction<Account>> = action => setAccount(previous => applyAutoReload(typeof action === "function" ? action(previous) : action));
-  const [ready, setReady] = useState(false);
+  const online = useOnline();
+  const history = useQuery(() => api["rewards.history"]());
   const [tab, setTab] = useState<WorkspaceTab>("overview");
   const [message, setMessage] = useState("");
-  const asset = account.reward;
-  const setAsset = (reward: keyof typeof assets) => { setAccount(a => ({ ...a, reward, rewardMix: undefined, stockReward: undefined })); setMessage(`${reward} selected for the next weekly run.`); };
   const [slide, setSlide] = useState(0);
   const [query, setQuery] = useState("");
   const [searched, setSearched] = useState(false);
@@ -67,21 +73,12 @@ export function Dashboard() {
   const dialog = useRef<HTMLDialogElement>(null);
   const episode = sections[slide];
   const balance = balances[range];
-  const reward = assets[asset];
   const searchResults = query.trim() ? sections.filter((item) => `${item.title} ${item.label} ${item.description}`.toLowerCase().includes(query.trim().toLowerCase())) : [];
   const changeSlide = (offset: number) => setSlide((i) => (i + offset + sections.length) % sections.length);
   const playVideo = () => {
     dialog.current?.showModal();
     void player.current?.play().catch(() => {});
   };
-  useEffect(() => {
-    const frame = requestAnimationFrame(() => {
-    try { const saved: unknown = JSON.parse(localStorage.getItem("hyvra-account-v1") || "null"); if (isAccount(saved)) setAccount(applyAutoReload({ ...saved, name: /\bjustin\b/i.test(saved.name) ? "" : saved.name, transactions: saved.transactions.map(t => t.id === "HYV-1041" && t.amount === 225 ? { ...t, amount: 211.6 } : t.id === "HYV-1043" ? { ...t, date: "2026-12-01T15:00:00.000Z" } : t) })); } catch { /* Start with the account defaults if storage is unavailable. */ }
-    setReady(true);
-    });
-    return () => cancelAnimationFrame(frame);
-  }, []);
-  useEffect(() => { if (ready) { try { localStorage.setItem("hyvra-account-v1", JSON.stringify(account)); } catch { /* Browsing remains available without storage. */ } } }, [account, ready]);
   useEffect(() => { if (!message) return; const timer = setTimeout(() => setMessage(""), 5000); return () => clearTimeout(timer); }, [message]);
   const navigate = (next: WorkspaceTab) => { setTab(next); setRailOpen(false); setSearched(false); window.history.pushState(null, "", `#${next}`); window.scrollTo({ top: 0, behavior: "instant" }); };
   useEffect(() => {
@@ -116,7 +113,7 @@ export function Dashboard() {
 
         <main className="main">
           <header className="top">
-            <div><h1>{tab === "overview" ? "Hyvra Dashboard" : tabs.find(t => t.id === tab)?.label}</h1><p className="sub">{account.name ? `Welcome back, ${account.name}.` : "Welcome back."}</p></div>
+            <div><h1>{tab === "overview" ? "Hyvra Dashboard" : tabs.find(t => t.id === tab)?.label}</h1><p className="sub">Welcome back.</p></div>
             <div className="tools">
               <form className="search" role="search" onSubmit={(e) => { e.preventDefault(); setSearched(true); }}>
                 <Icon name="search" />
@@ -131,7 +128,7 @@ export function Dashboard() {
             </div>
           </header>
 
-          <PanelEntrance key={tab}>{tab !== "overview" ? <WorkspacePanel key={`${tab}-${ready}`} tab={tab} account={account} update={updateAccount} notify={setMessage} /> : <><div className="rowA">
+          <PanelEntrance key={tab}>{tab !== "overview" ? <WorkspacePanel key={tab} tab={tab} account={account} refresh={refresh} notify={setMessage} online={online} /> : <><div className="rowA">
             <section className="card hero" aria-labelledby="walkthrough-title">
               <div className="hero-photo" aria-hidden="true" />
               <Image className="video-card-mark" src="/hyvra-mark.svg" alt="" width={42} height={42} />
@@ -153,7 +150,7 @@ export function Dashboard() {
                   </motion.span>
                 ))}
               </div>
-              <div className="big" aria-live="polite"><b>{money(account.balance)}</b><span>USDC</span></div>
+              <div className="big" aria-live="polite"><b>{account.balance ? money(renderNumber(account.balance.balance.raw, account.balance.balance.decimals)) : S.balanceUnavailable}</b><span>USDC</span></div>
               <div className="rng" role="group" aria-label="Balance period">
                 {(["D", "W", "M"] as const).map((value) => <button key={value} aria-label={balances[value].period} aria-pressed={range === value} onClick={() => setRange(value)}>{value}</button>)}
               </div>
@@ -177,23 +174,20 @@ export function Dashboard() {
 
             <section className="card cal" id="rewards" aria-labelledby="rewards-title">
               <div className="hd"><span className="chip"><Icon name="reward" /></span><h3 id="rewards-title">Weekly cashback</h3></div>
-              <div className="sr"><span>Accrued value</span><span>{reward.network}</span></div>
-              <div className="cb" aria-live="polite">{money(account.transactions.filter(t => t.category === "Cashback").reduce((sum,t) => sum + t.amount, 0))}<small> USDC</small></div>
-              <div className="bars" aria-hidden="true">{Array.from({ length: 30 }, (_, i) => <i key={i} className={i < (asset === "USDC" ? 25 : asset === "kHYPE" ? 18 : 21) ? "on" : ""} />)}</div>
-              <div className="mac reward-choice" role="group" aria-label="Reward asset">
-                {(Object.keys(assets) as (keyof typeof assets)[]).map((item) => <button key={item} aria-pressed={!account.rewardMix && !account.stockReward && asset === item} onClick={() => setAsset(item)}>{item}</button>)}
-              </div>
+              <div className="sr"><span>Accrued value</span><span>Elysium</span></div>
+              <Async state={history} emptyText={money(0)}>{rows => <div className="cb" aria-live="polite">{money(rows.reduce((sum, r) => sum + renderNumber(r.usdMicros), 0))}<small> USDC</small></div>}</Async>
+              <div className="mac reward-choice"><button type="button" onClick={() => navigate("rewards")}>Cashback rewards</button></div>
             </section>
 
             <section className="card wt" aria-labelledby="card-title">
               <div className="hd"><span className="chip"><Icon name="card" /></span><h3 id="card-title">Virtual card</h3></div>
-              <div className="sr2"><span>Reload policy</span><span>{account.autoReload ? "Enabled" : "Opt-in"}</span></div>
+              <div className="sr2"><span>Reload policy</span><span>{account.autoreload?.rule ? "Enabled" : "Opt-in"}</span></div>
               <svg className="spark" viewBox="0 0 351 116" fill="none" strokeLinecap="round" aria-hidden="true">
                 <path d="M8 74c27-24 52-66 73-60 29 8 44 76 94 90 40 8 60-24 87-44 28-22 58-20 81 0" stroke="#838180" opacity=".68" strokeWidth="10" />
                 <path d="M8 68c37-28 77-28 112-6 30 18 50-24 85-42 35-15 70 20 95 42 20 16 35 18 43 16" stroke="#bfc2bb" opacity=".8" strokeWidth="8" />
                 <circle cx="81" cy="14" r="6" fill="#656963" />
               </svg>
-              <div className="kg">{account.target}<small>USDC</small></div>
+              <div className="kg">{account.autoreload?.rule ? money(renderNumber(account.autoreload.rule.target)) : "–"}<small>USDC</small></div>
               <div className="wr">Target balance<br />Auto-reload<button type="button" onClick={() => navigate("cards")}>Manage card</button></div>
             </section>
           </div></>}</PanelEntrance>
