@@ -52,9 +52,8 @@ else {
     WEBAUTHN_USE_PRECOMPILE: 'true',
     WEBAUTHN_RP_ID: 'localhost',
     WEBAUTHN_ORIGINS: `http://localhost:${env('WEB')}`,
-    // todo 21 tried BUNDLER_MODE=pimlico (PIMLICO_BASE_URL = the sponsor proxy): the auto-reload keeper stopped topping
-    // up (docs/handoffs/21.md finding 3), so the fork stays on alto, where number claim, HyperCore link and pay come back
-    // unsponsored for a fresh 0-HYPE account.
+    // the worker (keeper) stays on alto; up.sh starts the API with BUNDLER_MODE=pimlico pointing at the sponsor proxy so
+    // number claim, HyperCore link and pay are sponsored for a 0-HYPE account (todo 21b).
     BUNDLER_MODE: 'alto',
     // the sponsor proxy forwards every bundler method to Alto (and answers pm_sponsorUserOperation)
     ALTO_URL: `http://127.0.0.1:${env('SPONSOR')}`,

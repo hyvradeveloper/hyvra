@@ -10,8 +10,6 @@ export { expect };
 /** One signed-in-or-not browser page with its console errors, screenshots and the horizontal-scroll check. */
 export class Session {
   errors: string[] = [];
-  expected401 = 0;
-  known400 = 0;
   /** Network errors a test provokes on purpose (a refused reload); counted, not failed. */
   allowed: RegExp[] = [];
   refused = 0;
@@ -22,14 +20,9 @@ export class Session {
     page.on("console", (m) => {
       if (m.type() !== "error") return;
       const line = `${m.text()} @ ${m.location().url}`;
-      // The signed-out gate is decided by auth.me answering 401; Chromium logs that network status as a console error.
-      // Known and accepted (finding in docs/handoffs/21.md); any other error counts.
-      if (/status of 401 .*@ .*\/trpc\/auth\.me$/.test(line)) this.expected401 += 1;
-      // reload.status 400: the page polls with the orderRef, the API wants the numeric order id (finding 2); each of
-      // those tests already fails on its own soft assertion, so the same root cause is not counted twice here.
-      else if (/status of 400 .*@ .*\/trpc\/reload\.status\?/.test(line)) this.known400 += 1;
-      // the shared-IP registration limit (see register())
-      else if (/status of 429 .*\/trpc\/(account\.(register|registerOptions)|auth\.loginOptions)/.test(line)) this.rateLimited += 1;
+      // no allowance for 401 or 400 console errors: the signed-out gate asks auth.session (200) and reload.status takes
+      // the orderRef. Only the shared-IP registration limit (see register()) and a refusal a test provokes are counted.
+      if (/status of 429 .*\/trpc\/(account\.(register|registerOptions)|auth\.loginOptions)/.test(line)) this.rateLimited += 1;
       else if (this.allowed.some((r) => r.test(line))) this.refused += 1;
       else this.errors.push(line);
     });

@@ -10,9 +10,13 @@ export REPORT_DIR="${1:-$BACKEND/../docs/reports/frontend-fork-$(date +%F)}"
 export WEB API FORK_PORTS
 PW() { (cd "$BACKEND/web" && "$BUN" x playwright test "$@") || FAILED=1; }
 FAILED=0
+KEEP=""
+trap '[ -n "$KEEP" ] && kill "$KEEP" 2>/dev/null; true' EXIT
 rm -rf "$REPORT_DIR"; mkdir -p "$REPORT_DIR"
 /bin/bash "$FORK_SCRIPTS/reset.sh" >"$LOGS/pass-reset-1.log" 2>&1 || die "fork reset failed (see .fork/logs/pass-reset-1.log)"
 /bin/bash "$FORK_SCRIPTS/web-up.sh"
+/bin/bash "$FORK_SCRIPTS/price-keepalive.sh" >"$LOGS/price-keepalive.log" 2>&1 & KEEP=$!
+say "price keepalive pid $KEEP"
 say "phase A: every test without a warp"
 PW --grep-invert '@warp'
 say "phase B: reward run, desktop"

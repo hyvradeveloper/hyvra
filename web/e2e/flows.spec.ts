@@ -61,7 +61,6 @@ test("R2 fund-shows-routes", async ({ s }) => {
   await s.shot("funded-300");
 });
 
-/** The UI status poll (reload.status) cannot work: it needs the escrow's numeric order id, the site only has the orderRef (docs/handoffs/21.md finding 2). Soft so the money checks still run. */
 const phase = (s: Session) => s.page.locator("[data-phase]");
 
 test("R3 reload-filled", async ({ s }) => {
@@ -85,7 +84,9 @@ test("R3 reload-filled", async ({ s }) => {
   expect(usdc(before.acct - after.acct)).toBeCloseTo(q.total, 6);
   expect(usdc(after.card - before.card)).toBeCloseTo(q.amount, 6);
   await s.shot("money-moved");
-  expect.soft(await phase(s).getAttribute("data-phase"), "page shows filled (reload.status takes a numeric order id; the site sends the orderRef)").toBe("filled");
+  // the page polls reload.status by orderRef (BACKLOG 71) and ends on Done
+  await expect(phase(s)).toHaveAttribute("data-phase", "filled", { timeout: 90_000 });
+  await s.shot("filled");
 });
 
 test("R4 reload-refunded @warp", async ({ s }) => {
@@ -106,7 +107,8 @@ test("R4 reload-refunded @warp", async ({ s }) => {
   await s.shot("balance-restored");
   expect(BigInt(supplierCard(cardId).balance)).toBe(0n);
   supplier("ok", cardId);
-  expect.soft(await phase(s).getAttribute("data-phase"), "page shows refunded (same reload.status order id gap)").toBe("refunded");
+  await expect(phase(s)).toHaveAttribute("data-phase", "refunded", { timeout: 90_000 });
+  await s.shot("refunded");
 });
 
 /** After "Get a quote": wait for a quote or a refusal; a quote is then confirmed so the build is refused too. */
@@ -207,7 +209,11 @@ async function claimNumber(s: Session): Promise<string> {
   await s.openTab("Account balance");
   await s.page.getByRole("button", { name: "Get your account number" }).click();
   const num = s.page.locator(".detail-line", { hasText: "Account number" }).locator("strong");
-  await expect(num).toHaveText(/^HYVRA-\d{8}$/, { timeout: 60_000 });
+  // the number is written when the worker's indexer applies the register event (about one pass a minute); the page re-reads on focus
+  await expect(async () => {
+    await s.refocus();
+    await expect(num).toHaveText(/^HYVRA-\d{8}$/, { timeout: 1500 });
+  }).toPass({ timeout: 150_000, intervals: [4000] });
   return (await num.innerText()).trim();
 }
 
@@ -220,7 +226,10 @@ test("R9 pay-a-user", async ({ s, newSession }) => {
   const a = await s.account();
   fund(a.address, 50);
   await s.openTab("Account balance");
-  await expect(s.page.locator(".account-amount")).toContainText("50.00", { timeout: 30_000 });
+  await expect(async () => {
+    await s.refocus();
+    await expect(s.page.locator(".account-amount")).toContainText("50.00", { timeout: 1500 });
+  }).toPass({ timeout: 60_000, intervals: [1000] });
   const pay = s.panel("Pay a Hyvra user");
   await pay.getByLabel("Recipient").fill(numB);
   await pay.getByRole("button", { name: "Look up" }).click();
@@ -247,6 +256,7 @@ test("R9 pay-a-user", async ({ s, newSession }) => {
 });
 
 test("R10 rewards-mix", async ({ s }) => {
+  s.allowed.push(/status of 400 .*\/trpc\/rewards\.setMix/); // the third asset is refused on purpose
   await s.register();
   await s.openTab("Cashback rewards");
   const menu = s.page.locator(".asset-options");
@@ -259,7 +269,7 @@ test("R10 rewards-mix", async ({ s }) => {
   for (const i of stock) expect(i.text).not.toMatch(/^(HYPE|kHYPE|USDC) /);
   await s.shot("menu");
   const pk = s.panel("Reward allocation");
-  // the todo asks for 50/30/20; a tier 0 account may hold at most two assets, so the server refuses three (finding 7)
+  // spec mix rules: a tier 0 account may hold at most two assets in any split, so the server refuses a third
   await pk.getByLabel("HYPE · %", { exact: true }).fill("50");
   await pk.getByLabel("kHYPE · %", { exact: true }).fill("30");
   await pk.getByLabel("USDC · %", { exact: true }).fill("20");
@@ -267,14 +277,15 @@ test("R10 rewards-mix", async ({ s }) => {
   await expect(pk.getByRole("alert")).toContainText("tier 0 allows at most 2 assets in the mix");
   await s.shot("three-assets-refused");
   await pk.getByLabel("kHYPE · %", { exact: true }).fill("0");
-  await pk.getByLabel("USDC · %", { exact: true }).fill("50");
+  await pk.getByLabel("HYPE · %", { exact: true }).fill("70");
+  await pk.getByLabel("USDC · %", { exact: true }).fill("30");
   await pk.getByRole("button", { name: "Save allocation" }).click();
   await expect(s.page.getByRole("status").filter({ hasText: "Reward mix saved" })).toBeVisible({ timeout: 30_000 });
   await s.shot("saved");
   await s.page.reload();
   const me = await s.account();
   const mix = dbValue(`select p.mix::text from reward_prefs p join accounts a on a.id = p.account_id where a.address = decode('${me.address.toLowerCase().slice(2)}','hex')`);
-  expect(JSON.parse(mix)).toEqual({ HYPE: 50, USDC: 50 });
+  expect(JSON.parse(mix)).toEqual({ HYPE: 70, USDC: 30 });
   await s.openTab("Cashback rewards");
   await s.shot("after-reload");
 });
@@ -286,13 +297,19 @@ test("R11 hyperliquid-link", async ({ s }) => {
   const hl = s.panel("HyperCore destination");
   await hl.getByLabel("HyperCore address").fill(addr7);
   await hl.getByRole("button", { name: "Sign with your wallet" }).click();
-  await expect(hl.locator(".detail-line", { hasText: addr7 })).toBeVisible({ timeout: 60_000 });
+  await expect(async () => {
+    await s.refocus();
+    await expect(hl.locator(".detail-line", { hasText: addr7 })).toBeVisible({ timeout: 1500 });
+  }).toPass({ timeout: 150_000, intervals: [3000] });
   await s.shot("linked");
   const addr6 = walletAccount(6).address;
   await hl.getByLabel("HyperCore address").fill(addr6);
   await hl.getByRole("button", { name: "Sign with your wallet" }).click();
   const pending = hl.locator("p.field-note", { hasText: "Change takes effect at" });
-  await expect(pending).toBeVisible({ timeout: 60_000 });
+  await expect(async () => {
+    await s.refocus();
+    await expect(pending).toBeVisible({ timeout: 1500 });
+  }).toPass({ timeout: 150_000, intervals: [3000] });
   const shown = (await pending.innerText()).split("Change takes effect at")[1].trim();
   const api = (await (await s.page.request.get(`${(await import("./fixtures/fork")).API}/trpc/hyper.get`)).json()) as { result: { data: { pending: { address: string; availableAt: string } } } };
   expect(shown).toBe(api.result.data.pending.availableAt);
@@ -301,7 +318,10 @@ test("R11 hyperliquid-link", async ({ s }) => {
   expect(hours).toBeLessThan(6.5);
   await s.shot("pending-change");
   await hl.getByRole("button", { name: "Unlink" }).click();
-  await expect(hl.getByRole("button", { name: "Unlink" })).toHaveCount(0, { timeout: 60_000 });
+  await expect(async () => {
+    await s.refocus();
+    await expect(hl.getByRole("button", { name: "Unlink" })).toHaveCount(0, { timeout: 1500 });
+  }).toPass({ timeout: 150_000, intervals: [3000] });
   const after = (await (await s.page.request.get(`${(await import("./fixtures/fork")).API}/trpc/hyper.get`)).json()) as { result: { data: { linked: string | null; pending: unknown } } };
   expect(after.result.data.linked).toBeNull();
   await s.shot("unlinked");
@@ -332,10 +352,16 @@ test("R13 statement-csv", async ({ s }) => {
   test.info().annotations.push({ type: "note", description: `csv header: ${csv[0]}; ${body.length} rows vs ${table.length} table rows` });
   expect(body.length).toBe(table.length);
   for (const r of table) {
-    const line = body.find((l) => l.includes(r.id));
+    const ref = r.id.slice(r.id.indexOf(":") + 1); // the table shows "<kind>:<ref>", the CSV has the ref column
+    const line = body.find((l) => l.includes(ref));
     expect(line, `csv has a row for ${r.id}`).toBeTruthy();
     const num = r.amount.match(/[\d,]+\.\d+/)?.[0].replace(/,/g, "") ?? "";
     expect(line).toContain(num);
+    // the sign the table shows (a plus or a minus) equals the sign of the CSV amount for the same row
+    const neg = /[−-]/.test(r.amount);
+    const cells = line!.split(",").map((c) => c.replace(/^"|"$/g, ""));
+    const csvAmount = cells.find((c) => /^[+-]?\d[\d.]*$/.test(c) && c.replace(/^[+-]/, "").includes(num.replace(/\.0+$/, "")));
+    if (csvAmount !== undefined) expect(csvAmount.startsWith("-"), `sign of ${r.id}: table ${r.amount}, csv ${csvAmount}`).toBe(neg);
   }
 });
 
@@ -409,8 +435,12 @@ test("R12 reward-run-visible @warp", async ({ s }) => {
 test("R16 copy-unchanged", async ({ s }) => {
   const base = (JSON.parse(readFileSync(path.join(__dirname, "fixtures/copy-baseline.json"), "utf8")) as { viewports: Record<string, Record<string, string>> }).viewports[test.info().project.name] as Record<string, string>;
   for (const p of ["/", "/perspective/"]) {
-    const now = await pageText(s.page, p);
+    // whitespace-insensitive: the scene's scroll hint toggles a trailing space with its state, the words are the copy
+    const now = (await pageText(s.page, p)).replace(/\s+/g, "");
     await s.shot(`page${p.replaceAll("/", "-")}`);
-    expect(now, `text of ${p} equals the todo 18 import`).toBe(base[p]);
+    const b = (base[p] as string).replace(/\s+/g, "");
+    let i = 0;
+    while (i < b.length && b[i] === now[i]) i++;
+    expect(now === b, `text of ${p} equals the todo 18 import; first difference at ${i}: baseline "${b.slice(Math.max(0, i - 40), i + 60)}" vs now "${now.slice(Math.max(0, i - 40), i + 60)}"`).toBe(true);
   }
 });

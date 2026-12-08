@@ -107,7 +107,10 @@ fi
 
 # 9. API and worker from the shipped entry points
 cd "$APP"
-start_bg api "$API" env ROLE=api "$BUN" --env-file="$ENVF" run src/bin/server.ts
+# The API's passkey path sponsors through the fork's sponsor proxy (BUNDLER_MODE=pimlico, the proxy answers
+# pm_sponsorUserOperation), so a 0-HYPE account can claim a number, link HyperCore and pay. The worker's keeper stays
+# on alto: sessionOp.ts reaches the sponsor through ALTO_URL (the proxy) and, in pimlico mode, would call the real host.
+start_bg api "$API" env ROLE=api BUNDLER_MODE=pimlico PIMLICO_BASE_URL="http://127.0.0.1:$SPONSOR" PIMLICO_API_KEY=fork-sponsor-proxy "$BUN" --env-file="$ENVF" run src/bin/server.ts
 start_bg worker 0 env ROLE=worker "$BUN" --env-file="$ENVF" run src/bin/worker.ts
 wait_for api "curl -sf http://127.0.0.1:$API/health" 60
 sleep 2
