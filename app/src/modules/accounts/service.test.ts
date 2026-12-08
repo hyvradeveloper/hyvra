@@ -1,9 +1,13 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import type { Hex } from 'viem';
+import { zeroAddress } from 'viem';
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { setupTestDb, type TestDb } from '../../../test/db-setup';
 import { accounts, indexedLogs, passkeys, reloadOrders, sponsorBudget, sponsorSpend } from '../../db/schema';
 import { AppError } from '../../lib/errors';
 import { closeRedis, getRedis } from '../../lib/redis';
+import { buildLink, buildUnlink, linkChallenge, linkDeps } from '../hyper/link';
+import { buildClaimNumber, numberDeps } from '../pay/numbers';
 import { type Bundler, NotSponsoredError } from './bundler';
 import { callPolicyDeps } from './callPolicy';
 import { settleSponsorships, UNSENT_RELEASE_MS } from './jobs';
@@ -224,6 +228,75 @@ describe('service', () => {
       status: 409,
     });
     expect((await t.db.select().from(sponsorSpend)).length).toBe(before);
+  });
+
+  test('BACKLOG 71.3: a fresh 0-HYPE account gets its number claim and HyperCore link sponsored', async () => {
+    // todo 21 finding 3: both came back "would fail on chain" (AA21) for a new account. Through the real
+    // prepareUserOp and the real SR-M1 call policy (purposes number and link), the paymaster estimate sponsors them.
+    const NUMBERS = '0x00000000000000000000000000000000000000d1' as const;
+    const REG = '0x00000000000000000000000000000000000000d2' as const;
+    const savedNum = { ...numberDeps };
+    const savedLink = { ...linkDeps };
+    callPolicyDeps.addresses = () => ({
+      usdc: CALL_TO,
+      escrow: TEST_ESCROW,
+      numbers: NUMBERS,
+      registry: REG,
+    });
+    Object.assign(numberDeps, {
+      registry: () => NUMBERS,
+      numberOf: async () => 0,
+      accountOf: async () => zeroAddress,
+    });
+    const hyperKey = privateKeyToAccount(generatePrivateKey());
+    chainMode = 'zeroHype';
+    code = '0x'; // counterfactual: the first op carries initCode
+    try {
+      const a = await newAccount(0x7131);
+      const acct = `0x${(0x7131).toString(16).padStart(40, '0')}` as Hex;
+      // the indexed account row the number claim reads (the passkey row carries the same id)
+      await t.db.insert(accounts).values({ id: a.id, address: acct });
+      Object.assign(linkDeps, {
+        registry: () => REG,
+        chainId: () => 99901,
+        accountAddress: async () => acct,
+        domain: async () => ({
+          name: 'HyvraHyperAddressRegistry',
+          version: '1',
+          chainId: 99901,
+          verifyingContract: REG,
+        }),
+        nonce: async () => 0n,
+        screen: async () => ({ ok: true }),
+      });
+      const n = await buildClaimNumber(a.id);
+      expect(n.sponsored).toBe(true);
+      expect(n.notice).toBeUndefined();
+      expect(n.userOp.paymaster).toBe(PM);
+      expect(n.userOp.factory).toBeDefined();
+
+      const { typedData } = await linkChallenge(a.id, hyperKey.address);
+      const sig = await hyperKey.signTypedData(typedData);
+      const l = await buildLink(a.id, hyperKey.address, sig);
+      expect(l.sponsored).toBe(true);
+      expect(l.notice).toBeUndefined();
+      expect(l.userOp.paymaster).toBe(PM);
+      expect(l.challenge).toBeTruthy();
+      const u = await buildUnlink(a.id);
+      expect(u.sponsored).toBe(true);
+      // both reserved on the sponsor budget under their own purpose
+      const spent = await t.db.select().from(sponsorSpend);
+      expect(spent.map((x) => x.purpose).sort()).toEqual(['link', 'link', 'number']);
+      // the call policy is what decides: a link call to some other contract is built unsponsored with the notice
+      linkDeps.registry = () => '0x00000000000000000000000000000000000000d3';
+      const stray = await buildUnlink(a.id);
+      expect(stray.sponsored).toBe(false);
+      expect(stray.notice?.code).toBe('SPONSOR_NOT_COVERED');
+    } finally {
+      Object.assign(numberDeps, savedNum);
+      Object.assign(linkDeps, savedLink);
+      callPolicyDeps.addresses = () => ({ usdc: CALL_TO, escrow: TEST_ESCROW });
+    }
   });
 
   test('BACKLOG 61: a fresh 0-HYPE account reload (approve + open, initCode) is sponsored; a refund then gates it', async () => {

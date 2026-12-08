@@ -125,11 +125,7 @@ export async function linkChallenge(
 }
 
 /** R1: the signature must recover to `hyperAddress` over the on-chain domain and nonce; else nothing is built. */
-export async function buildLink(
-  accountId: string,
-  hyperAddress: Address,
-  sig: Hex,
-): Promise<{ prepId: string; userOp: UnsignedUserOp; hash: Hex }> {
+export async function buildLink(accountId: string, hyperAddress: Address, sig: Hex): Promise<LinkBuilt> {
   const h = hyper(hyperAddress);
   if (!/^0x[0-9a-fA-F]{130}$/.test(sig) || size(sig) !== 65)
     throw new AppError('VALIDATION', 'The signature must be 65 bytes.');
@@ -152,18 +148,38 @@ export async function buildLink(
   const r = await linkDeps.prepare(accountId, [{ to: linkDeps.registry(), value: 0n, data }], {
     purpose: 'link',
   });
-  return { prepId: r.id, userOp: r.userOp, hash: r.hash };
+  return built(r);
 }
 
+/**
+ * BACKLOG 71.3: what a link or unlink build hands the site. Like the number claim, it carries `sponsored` and the
+ * sponsor `notice`, so a fresh 0-HYPE account (BACKLOG 54: sponsored through the paymaster estimate, purpose `link`
+ * in the SR-M1 call policy) is told when it would have to pay gas itself.
+ */
+export type LinkBuilt = {
+  prepId: string;
+  userOp: UnsignedUserOp;
+  hash: Hex;
+  challenge: string;
+  sponsored: boolean;
+  notice?: { code: string; message: string };
+};
+const built = (r: Awaited<ReturnType<typeof prepareUserOp>>): LinkBuilt => ({
+  prepId: r.id,
+  userOp: r.userOp,
+  hash: r.hash,
+  challenge: r.challenge,
+  sponsored: r.sponsored,
+  ...(r.notice ? { notice: r.notice } : {}),
+});
+
 /** Spec 3.7: unlinking is immediate (also clears a pending change). */
-export async function buildUnlink(
-  accountId: string,
-): Promise<{ prepId: string; userOp: UnsignedUserOp; hash: Hex }> {
+export async function buildUnlink(accountId: string): Promise<LinkBuilt> {
   const data = encodeFunctionData({ abi: hyperAddressRegistryAbi, functionName: 'unlink' } as never);
   const r = await linkDeps.prepare(accountId, [{ to: linkDeps.registry(), value: 0n, data }], {
     purpose: 'link',
   });
-  return { prepId: r.id, userOp: r.userOp, hash: r.hash };
+  return built(r);
 }
 
 export type LinkState = {
