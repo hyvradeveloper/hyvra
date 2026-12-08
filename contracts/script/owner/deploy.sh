@@ -112,11 +112,26 @@ for addr in $("$PY" -c 'import json,sys; print(" ".join(json.load(open(sys.argv[
   checked=$((checked + 1))
 done
 if [ "$PHASE" = "2" ]; then
-  code="$("$CAST" code "$HYVR_TOKEN" --rpc-url "$RPC")"
-  [ "$code" != "0x" ] || die "no code at HYVR_TOKEN $HYVR_TOKEN"
-  dec="$("$CAST" call "$HYVR_TOKEN" 'decimals()(uint8)' --rpc-url "$RPC")"
-  sup="$("$CAST" call "$HYVR_TOKEN" 'totalSupply()(uint256)' --rpc-url "$RPC")"
-  say "    HYVR_TOKEN $HYVR_TOKEN: decimals $dec, totalSupply $sup"
+  # Todo 23 R7: the CA's name, symbol, decimals and code size are read first and must equal what the owner typed
+  # (env HYVR_NAME, HYVR_SYMBOL, HYVR_DECIMALS, optional HYVR_CODESIZE, or asked at a prompt). Any mismatch stops.
+  csize="$("$CAST" codesize "$HYVR_TOKEN" --rpc-url "$RPC")" || die "could not read code size of HYVR_TOKEN"
+  [ "$csize" -gt 0 ] 2>/dev/null || die "no code at HYVR_TOKEN $HYVR_TOKEN"
+  name="$("$CAST" call "$HYVR_TOKEN" 'name()(string)' --rpc-url "$RPC")" || die "HYVR_TOKEN has no name()"
+  sym="$("$CAST" call "$HYVR_TOKEN" 'symbol()(string)' --rpc-url "$RPC")" || die "HYVR_TOKEN has no symbol()"
+  dec="$("$CAST" call "$HYVR_TOKEN" 'decimals()(uint8)' --rpc-url "$RPC")" || die "HYVR_TOKEN has no decimals()"
+  sup="$("$CAST" call "$HYVR_TOKEN" 'totalSupply()(uint256)' --rpc-url "$RPC")" || die "HYVR_TOKEN has no totalSupply()"
+  name="${name#\"}"; name="${name%\"}"; sym="${sym#\"}"; sym="${sym%\"}"; sup="${sup%% *}"
+  if [ -z "${HYVR_NAME:-}" ]; then printf 'Token name as /token sent it: '; read -r HYVR_NAME; fi
+  if [ -z "${HYVR_SYMBOL:-}" ]; then printf 'Token symbol as /token sent it: '; read -r HYVR_SYMBOL; fi
+  if [ -z "${HYVR_DECIMALS:-}" ]; then printf 'Token decimals as /token sent it: '; read -r HYVR_DECIMALS; fi
+  [ "$name" = "$HYVR_NAME" ] || die "HYVR_TOKEN name is '$name', you typed '$HYVR_NAME'"
+  [ "$sym" = "$HYVR_SYMBOL" ] || die "HYVR_TOKEN symbol is '$sym', you typed '$HYVR_SYMBOL'"
+  [ "$dec" = "$HYVR_DECIMALS" ] || die "HYVR_TOKEN decimals is $dec, you typed $HYVR_DECIMALS"
+  if [ -n "${HYVR_CODESIZE:-}" ]; then
+    [ "$csize" = "$HYVR_CODESIZE" ] || die "HYVR_TOKEN code size is $csize, you typed $HYVR_CODESIZE"
+  fi
+  [ "$sup" != "0" ] || die "HYVR_TOKEN has zero supply"
+  say "    HYVR_TOKEN $HYVR_TOKEN: name '$name', symbol $sym, decimals $dec, code $csize B, totalSupply $sup (matches)"
   checked=$((checked + 1))
 fi
 stage 3 "code present at $checked config addresses"
