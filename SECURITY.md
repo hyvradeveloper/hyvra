@@ -37,9 +37,11 @@ vendors, the Hyperliquid and Elysium chains themselves, Kyber's router, and thir
 - Operator float (settlement address). Each `fill` sends the order amount to it; the float pays the supplier's
   invoice. Live invoice payment is not wired in this build: with `IZIPAY_MODE=live` the filler refuses with
   `FLOAT_PAYER_NOT_CONFIGURED` and every order refunds (runbook 11).
-- Price quotes (Kyber): there is no on-chain price guard in this code yet; it is planned for todo 14 (swaps). Today
-  the only on-chain swap check is HyvrBurner's: `minHyvrOut > 0`, `usdcIn <= maxPerCall` and the HYVR actually
-  received (see Accepted risks). The RewardVault's swap route only sends USDC to the fixed swap executor.
+- Price quotes (Kyber): the reward runner's swaps are guarded off chain (todo 14, see "Reward runner" below): no
+  swap without two verified pools agreeing within 1% over a 60-300 s TWAP, and the router's `minReturnAmount` is
+  set from that TWAP minus 50 bps, never from Kyber's quote. HyvrBurner's own checks are unchanged: `minHyvrOut > 0`,
+  `usdcIn <= maxPerCall` and the HYVR actually received (see Accepted risks). The RewardVault's swap route only sends
+  USDC to the fixed swap executor.
 - Bundler (Pimlico, free tier; a local Alto only in tests). It sees every UserOp before it is mined and can delay,
   drop or reorder it; it cannot change one: the passkey signs the EntryPoint userOpHash, and the backend sends the
   same bytes on any retry. If it is down the API answers `UPSTREAM_UNAVAILABLE`; escrow refunds stay callable by
@@ -264,6 +266,25 @@ Todo 13, `app/src/modules/rewards/`. All amounts are integer micros (USD and USD
 - Merkle leaf = `keccak256(bytes.concat(keccak256(abi.encode(account, asset, amount))))`, asset `address(0)` = native
   HYPE, the same as `RewardDistributor._claim`; checked against the Solidity vector file and by a claim on anvil.
 - 10,000-account simulation with a 37% short pool, a failed guard and a HyperCore failure reconciles to the micro.
+
+## Reward runner (todo 14): operated, not trustless
+
+The daily reward run is operated by the team's backend (`app/src/modules/runner/`). Users trust it to compute, buy
+and post honestly; the contracts bound what a wrong or stolen key can do, and the leaves file lets anyone re-check a
+run (`GET /v1/epochs/:epoch/leaves.json`, its sha256 equals `epochs.published_cid`).
+
+| Key or input | Held by | What it can do | What it cannot do | If it fails or is stolen |
+| --- | --- | --- | --- | --- |
+| RUNNER (`RUNNER_PRIVATE_KEY`, vault runner; distributor publisher too unless `PUBLISHER_PRIVATE_KEY` is set) | backend worker (hot) | draw exactly the run's USD totals from the RewardVault to the three fixed destinations; `postEpoch(lastEpoch + 1, root, totals)` | pick a recipient; post above the per-asset cap or above funds held net of earlier epochs; skip an epoch number; edit a posted root | guardian Safe vetoes inside the 1 h window and pauses `draw`; at most 2,000 USDC a UTC day |
+| SWAP_EXECUTOR (`SWAP_EXECUTOR_PRIVATE_KEY`) | backend worker (hot) | approve and swap the drawn USDC through the verified Kyber router `0x6131B5fa...37b5`, recipient the RewardDistributor | send the bought asset anywhere but the distributor (`assertBuildSafe` refuses another router, recipient, tokenIn, amountIn, a minReturn under ours, or a non-zero value) | holds at most one run's swap USDC (<= 2,000 USDC); a stolen key can take that float |
+| Price guard (TWAP) | runner, on-chain `observe` of the verified pools | allow a swap only when two pools agree within 100 bps over the window and 2x size impact is under 200 bps | swap on a stale, single or thin price: fail closed | retry every 15 min for up to 24 h (final run: until `SHUTDOWN_AT`), then that asset's USD is paid in USDC (`route_fallback`) |
+| Kyber API (free, no key) | third party | propose a route; the guard and `assertBuildSafe` decide | lower our minReturn, change the recipient | down, or its quote under the TWAP floor: same as a guard fail. A swap that reverts on chain (minReturn, an expired RFQ leg) moves no funds and also counts as a guard fail |
+| Multisig veto | guardian Safe | cancel a posted epoch for 1 h | edit a root or move funds | the runner marks the epoch `vetoed`, never re-posts the same root; a corrected run uses the next epoch number |
+| Balance check before post | runner | post only when `balanceOf(distributor, asset) >= totals` for the epoch | post an unfunded root | run stops with alert `epoch_underfunded`; ops re-run `advanceRun` after fixing |
+
+Every signed runner transaction is persisted before broadcast, so a crash resumes with the same bytes: no second
+draw, swap or post (`run.test.ts: resume after crash at <step>`, 10 cases). The 0x fallback the spec names is not
+built (it needs an API key; Rule zero is free APIs only).
 
 ## Accepted risks
 

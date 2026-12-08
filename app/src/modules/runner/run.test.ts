@@ -2,11 +2,13 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:tes
 import { eq } from 'drizzle-orm';
 import { setupTestDb, type TestDb } from '../../../test/db-setup';
 import { accounts, epochFiles, epochs, kv, rewardLeaves } from '../../db/schema';
+import { AppError } from '../../lib/errors';
 import { getRedis } from '../../lib/redis';
 import { computeCore } from '../rewards/engine';
 import { acct, addrOf, idOf } from '../rewards/testkit';
 import { rewardSettings } from '../rewards/tiers';
 import type { EngineResult, EpochWindow, Mix } from '../rewards/types';
+import { QUOTE_BELOW_FLOOR } from './kyber';
 import { advanceRun, LOCK_KEY, loadState, runToEnd, STEPS, startRun } from './run';
 import { runnerDeps } from './steps';
 import { fakeChain } from './testkit';
@@ -136,6 +138,36 @@ describe('runner state machine', () => {
     expect(chain.counts.transfer).toBe(2);
     const rows = await t.db.select().from(rewardLeaves).where(eq(rewardLeaves.status, 'route_fallback'));
     expect(rows.length).toBeGreaterThan(0);
+  });
+
+  for (const [name, fail] of [
+    ['kyber down', new AppError('UPSTREAM_UNAVAILABLE', 'kyber: unreachable (fetch failed)')],
+    ['quote below the TWAP floor', new AppError('CHAIN_STATE', QUOTE_BELOW_FLOOR)],
+  ] as const)
+    test(`${name} acts like a guard failure: waits, then USDC`, async () => {
+      let now = NOW;
+      Object.assign(runnerDeps, {
+        now: () => now,
+        kyberRoute: async () => {
+          throw fail;
+        },
+      });
+      const epoch = await start();
+      expect(await runToEnd(epoch)).toBe('drawn');
+      expect(chain.counts.swap).toBe(0);
+      now = new Date(NOW.getTime() + 86_400_000 + 1000);
+      expect(await runToEnd(epoch)).toBe('hypercore_handed_off');
+      expect(chain.counts.swap).toBe(0);
+      expect(chain.counts.transfer).toBe(2);
+    });
+
+  test('an unsafe build is not retried quietly', async () => {
+    runnerDeps.kyberRoute = async () => {
+      throw new AppError('CHAIN_STATE', 'unsafe kyber build: recipient');
+    };
+    const epoch = await start();
+    await expect(runToEnd(epoch)).rejects.toThrow('unsafe kyber build');
+    expect(chain.counts.swap).toBe(0);
   });
 
   test('underfunded epoch is not posted', async () => {

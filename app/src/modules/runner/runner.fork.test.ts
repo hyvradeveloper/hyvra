@@ -25,12 +25,17 @@ import { setupTestDb, type TestDb } from '../../../test/db-setup';
 import { accounts, epochs } from '../../db/schema';
 import { getRedis } from '../../lib/redis';
 import { rewardDistributorAbi } from '../../shared/abi';
+import { altoBundler } from '../accounts/bundler';
+import { opStatus, registerAccount, setAccountsDeps, submitUserOp } from '../accounts/service';
+import { type SoftAuthenticator, softAuthenticator } from '../accounts/testkit';
+import { setUsePrecompile } from '../accounts/userop';
+import { registrationOptions } from '../accounts/webauthn';
 import { computeCore } from '../rewards/engine';
 import { NATIVE } from '../rewards/leaves';
 import { acct, addrOf, idOf, randomMix, rng } from '../rewards/testkit';
 import { rewardSettings } from '../rewards/tiers';
 import type { EpochWindow, Mix } from '../rewards/types';
-import { claimCall, claimItems } from './claims';
+import { claimBuild, claimDeps, claimItems } from './claims';
 import { guardDeps, minOutFor, priceGuard } from './guard';
 import { KYBER_ROUTER, kyberBuild, kyberRoute, kyberRouterAbi } from './kyber';
 import { HYPE_POOLS, KHYPE, KYBER_NATIVE, poolAbi, USDC } from './pools';
@@ -64,12 +69,25 @@ async function kyberUp(): Promise<boolean> {
   }
 }
 
+const ARBSYS = '0x0000000000000000000000000000000000000064';
 const NOW = new Date('2026-12-12T15:30:00.000Z');
-// kHYPE routes (ramses-v3 -> aero-cl kHYPE/WHYPE) revert inside Kyber's executor on an anvil fork ("Call failed",
-// 2026-12-07, also for a plain simulation): the fork run uses HYPE and USDC; kHYPE fork execution is an open item.
-const forkAssets = ['HYPE', 'USDC'] as const;
+// Kyber routes can carry an RFQ leg signed with a ~5 min expiry: the fork's clock must track the wall clock, or the
+// executor reverts QuoteExpired() (0x8727a7f9) and the router reports "Call failed" (root cause, handoffs/14.md).
+const forkAssets = ['HYPE', 'kHYPE', 'USDC'] as const;
 const savedRunner = { ...runnerDeps };
 const savedGuard = { ...guardDeps };
+const savedClaims = { ...claimDeps };
+const ALTO_PORT = 8607 + 40;
+const rpc2 = async (u: string, method: string, params: unknown[]) => {
+  const r = await fetch(u, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+  });
+  const j = (await r.json()) as { result?: unknown; error?: { message: string } };
+  if (j.error) throw new Error(j.error.message);
+  return j.result;
+};
 
 describe.skipIf(!url)('runner on an Elysium fork', () => {
   let client: PublicClient;
@@ -149,15 +167,33 @@ describe.skipIf(!url)('runner on an Elysium fork', () => {
     await rpc('anvil_stopImpersonatingAccount', [whale]);
   }
 
+  /**
+   * Re-fork at the live head before every test. Kyber builds its route from live state and may add an RFQ leg signed
+   * with a ~5 min expiry, so the fork must match the route's build block and clock: a stale fork makes the quote
+   * fall below our TWAP floor, and a warped clock (the claims test's 1 h veto wait) reverts the RFQ leg with
+   * QuoteExpired() (0x8727a7f9, reported by the router as "Call failed"). Root cause: docs/handoffs/14.md.
+   */
+  async function freshFork(): Promise<void> {
+    const info = (await rpc('anvil_nodeInfo', [])) as { forkConfig?: { forkUrl?: string } };
+    const forkUrl = info.forkConfig?.forkUrl;
+    if (!forkUrl) throw new Error('ELYSIUM_RPC_URL must be an anvil fork of Elysium');
+    await rpc('anvil_reset', [{ forking: { jsonRpcUrl: forkUrl } }]);
+    // Elysium is an Arbitrum Orbit chain: some kHYPE pools (0x180aa783... via plugin 0xc0ed888a...) call
+    // ArbSys.arbBlockNumber() at precompile 0x64, which anvil does not serve (InvalidFEOpcode; live returns the L2
+    // block). Shim it with code that returns NUMBER (the fork's block number is the L2 block number). Fork only.
+    await rpc('anvil_setCode', [ARBSYS, '0x435f5260205ff3']);
+    for (const k of Object.values(keys)) await rpc('anvil_setBalance', [k.address, '0x56BC75E2D63100000']);
+  }
+
   beforeAll(async () => {
     client = createPublicClient({ transport: http(url), pollingInterval: 100 }) as PublicClient;
     t = await setupTestDb();
     rewardSettings.launchEpochStart = '2026-12-11T15:00:00.000Z';
-    for (const k of Object.values(keys)) await rpc('anvil_setBalance', [k.address, '0x56BC75E2D63100000']);
     online = await kyberUp();
   });
   beforeEach(async () => {
     await t.reset();
+    await freshFork();
     await getRedis().del(LOCK_KEY);
     // the fork's clock: one fresh block so the guard's head is now
     const head = Number((await client.getBlock()).timestamp);
@@ -275,8 +311,12 @@ describe.skipIf(!url)('runner on an Elysium fork', () => {
     });
   });
   afterAll(async () => {
+    // leave the anvil at the live head with a true clock (no 1 h warp left behind for the next run)
+    await freshFork().catch(() => undefined);
     Object.assign(runnerDeps, savedRunner);
     Object.assign(guardDeps, savedGuard);
+    setAccountsDeps(undefined);
+    setUsePrecompile(undefined);
     await t.close();
   });
 
@@ -334,41 +374,121 @@ describe.skipIf(!url)('runner on an Elysium fork', () => {
 
   test('daily run then claims', async () => {
     if (!online) return;
+    // 20 passkey accounts (soft authenticator), each claims through rewards.claimBuild -> account.submit -> Alto
+    const altoUrl = `http://127.0.0.1:${ALTO_PORT}`;
+    setAccountsDeps({ client, bundler: altoBundler(altoUrl), chainId: await client.getChainId() });
+    setUsePrecompile(false);
+    const users: Array<{ id: string; address: Address; auth: SoftAuthenticator }> = [];
+    for (let i = 0; i < accountsN; i++) {
+      const auth = softAuthenticator();
+      const opts = await registrationOptions({
+        userHandle: `runner-${i}`,
+        rpId: 'localhost',
+        rpName: 'Hyvra',
+      });
+      const { accountId, address } = await registerAccount(auth.register(opts.challenge));
+      users.push({ id: accountId, address: address.toLowerCase() as Address, auth });
+      // the spec accounts row shares the passkey row's id (auth ensureAccountRow at first sign-in)
+      await t.db.insert(accounts).values({ id: accountId, address: address.toLowerCase() as Address });
+      await rpc('anvil_setBalance', [address, '0xDE0B6B3A7640000']); // 1 HYPE: no paymaster on the fork
+    }
+    runnerDeps.compute = async (w: EpochWindow, p: bigint) => {
+      const r = rng(7);
+      const accts = users.map((u, i) => ({
+        ...acct(i, BigInt(r.int(5_000_000, 60_000_000))),
+        accountId: u.id,
+        address: u.address,
+      }));
+      const mixes = new Map<string, Mix>(accts.map((a) => [a.accountId, randomMix(r, 3, forkAssets)]));
+      return { window: w, ...computeCore(accts, mixes, p, 2_000_000_000n) };
+    };
     const { epoch } = await startRun({ now: NOW });
     expect(await runToEnd(epoch)).toBe('hypercore_handed_off');
     const s = await loadState(epoch);
-    // units from balance delta, at or above the TWAP minOut of every part
-    for (const a of ['HYPE', 'kHYPE'] as const)
+    // units from balance delta, at or above the TWAP minOut of every part; both assets really swapped
+    for (const a of ['HYPE', 'kHYPE'] as const) {
+      expect((s?.swaps[a]?.parts ?? []).length).toBeGreaterThan(0);
       for (const p of s?.swaps[a]?.parts ?? [])
         expect(BigInt(p.units as string) >= BigInt(p.minOut)).toBe(true);
+    }
     const [e] = await t.db.select().from(epochs).where(eq(epochs.epoch, epoch));
     expect(e?.status).toBe('published');
-    // warp past the 1 h veto window; every account claims every asset with the claimBuild calldata
+    // warp past the 1 h veto window, then every account claims every asset with one passkey-signed UserOp
     await rpc('evm_increaseTime', [3601]);
     await rpc('evm_mine', []);
-    let claimed = 0;
-    for (let i = 0; i < accountsN; i++) {
-      const { distributor, items } = await claimItems(epoch, addrOf(1000 + i));
-      if (items.length === 0) continue;
-      const c = claimCall(distributor, items);
-      const r = await sendAs(keys.relayer, c.to, c.data);
-      expect(r.status).toBe('success');
-      claimed += items.length;
-      for (const it of items) {
-        const bal =
-          it.asset === NATIVE
-            ? await client.getBalance({ address: it.account })
-            : await client.readContract({
-                address: it.asset,
-                abi: erc20Abi,
-                functionName: 'balanceOf',
-                args: [it.account],
-              });
-        expect(bal >= it.amount).toBe(true);
+    const executor = generatePrivateKey();
+    const utility = generatePrivateKey();
+    for (const k of [executor, utility])
+      await rpc('anvil_setBalance', [privateKeyToAccount(k).address, '0x56BC75E2D63100000']);
+    const bin = new URL('../../../node_modules/.bin/alto', import.meta.url).pathname;
+    const alto = Bun.spawn(
+      [
+        bin,
+        '--rpc-url',
+        url as string,
+        '--entrypoints',
+        '0x0000000071727De22E5E9d8BAf0edAc6f37da032',
+        '--executor-private-keys',
+        executor,
+        '--utility-private-key',
+        utility,
+        '--safe-mode',
+        'false',
+        '--port',
+        String(ALTO_PORT),
+        '--log-level',
+        'warn',
+      ],
+      { stdout: 'ignore', stderr: 'ignore' },
+    );
+    try {
+      for (let i = 0; i < 120; i++) {
+        try {
+          if (((await rpc2(altoUrl, 'eth_supportedEntryPoints', [])) as string[]).length > 0) break;
+        } catch {
+          await new Promise((r) => setTimeout(r, 500));
+        }
       }
+      claimDeps.isClaimed = (d: Address, ce: number, account: Address, asset: Address) =>
+        client.readContract({
+          address: d,
+          abi: rewardDistributorAbi,
+          functionName: 'isClaimed',
+          args: [BigInt(ce), account, asset],
+        } as never) as Promise<boolean>;
+      let claimed = 0;
+      for (const u of users) {
+        const { items } = await claimItems(epoch, u.address);
+        if (items.length === 0) continue;
+        const b = await claimBuild(u.id, epoch);
+        const sub = await submitUserOp(u.id, b.prepId, u.auth.assert(b.challenge));
+        let st = await opStatus(sub.userOpHash);
+        for (let i = 0; i < 120 && st.status === 'pending'; i++) {
+          await new Promise((r) => setTimeout(r, 250));
+          st = await opStatus(sub.userOpHash);
+        }
+        expect(st.status).toBe('success');
+        claimed += items.length;
+        for (const it of items) {
+          if (it.asset === NATIVE) continue; // the account paid its own gas in HYPE: checked by isClaimed below
+          const bal = await client.readContract({
+            address: it.asset,
+            abi: erc20Abi,
+            functionName: 'balanceOf',
+            args: [it.account],
+          });
+          expect(bal).toBe(it.amount);
+        }
+        expect((await claimItems(epoch, u.address)).items).toHaveLength(0);
+      }
+      expect(claimed).toBeGreaterThan(accountsN);
+    } finally {
+      alto.kill();
+      claimDeps.isClaimed = savedClaims.isClaimed;
+      setAccountsDeps(undefined);
+      setUsePrecompile(undefined);
     }
-    expect(claimed).toBeGreaterThan(accountsN);
-  }, 180_000);
+  }, 300_000);
 
   test('underfunded epoch not posted', async () => {
     if (!online) return;

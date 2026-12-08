@@ -25,7 +25,9 @@ export type BuiltTx = { to: Address; data: Hex; value: bigint };
 /** Swappable for tests (the HTTP API is mocked; one fork test calls it live). */
 export const kyberDeps = {
   fetch: (url: string, init?: RequestInit): Promise<Response> =>
-    fetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) }),
+    fetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) }).catch((err: unknown) => {
+      throw new AppError('UPSTREAM_UNAVAILABLE', `kyber: unreachable (${(err as Error).message})`);
+    }),
   nowSec: () => Math.floor(Date.now() / 1000),
 };
 
@@ -60,9 +62,23 @@ export async function kyberRoute(
   return s;
 }
 
+export const QUOTE_BELOW_FLOOR = 'quote below the TWAP floor';
+
+/**
+ * Spec 6.2 safety table: "Kyber API down" and a quote under our TWAP floor act like a guard fail (wait, retry, then
+ * USDC after the window). An unsafe build is NOT in this set: it fails loudly.
+ */
+export function isQuoteUnavailable(err: unknown): boolean {
+  if (!(err instanceof AppError)) return false;
+  return (
+    (err.code === 'UPSTREAM_UNAVAILABLE' && err.message.startsWith('kyber')) ||
+    err.message === QUOTE_BELOW_FLOOR
+  );
+}
+
 /** Slippage in bps such that Kyber's minReturn = amountOut * (10000 - bps) / 10000 stays at or above `minOut`. */
 export function slippageFor(amountOut: bigint, minOut: bigint): number {
-  if (amountOut < minOut || amountOut <= 0n) throw new AppError('CHAIN_STATE', 'quote below the TWAP floor');
+  if (amountOut < minOut || amountOut <= 0n) throw new AppError('CHAIN_STATE', QUOTE_BELOW_FLOOR);
   const bps = ((amountOut - minOut) * 10_000n) / amountOut;
   return Number(bps > 5000n ? 5000n : bps);
 }

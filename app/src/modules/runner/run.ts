@@ -14,7 +14,7 @@ import { leavesFile, type RouteExecution, routeAsset, treeRows } from '../reward
 import { buildRewardTree } from '../rewards/merkle';
 import type { EngineResult, Route } from '../rewards/types';
 import { minOutFor } from './guard';
-import { assertBuildSafe } from './kyber';
+import { assertBuildSafe, isQuoteUnavailable } from './kyber';
 import { KYBER_NATIVE } from './pools';
 import { assertTransition, publishEpoch, setStatus } from './publish';
 import { execPriceMicros, type Receipt, runnerDeps, splitParts, type TxIn, type Who } from './steps';
@@ -424,14 +424,22 @@ async function stepSwap(s: RunState, asset: SwapAsset): Promise<RunStep> {
           `swap ${asset}`,
         );
       } catch (err) {
-        if (part.swap?.status !== 'reverted') throw err;
-        // the router refused (minReturn not met or a pool call failed): no funds moved, fail closed like the guard
-        part.reverted = [...(part.reverted ?? []), part.swap.hash];
-        part.swap = undefined;
-        part.approve = undefined;
+        let reason: string;
+        if (!part.swap && isQuoteUnavailable(err)) {
+          // nothing signed: Kyber down or its quote under our TWAP floor acts like a guard fail (spec 6.2 table)
+          reason = 'quote_unavailable';
+          st.firstFailAt ??= runnerDeps.now().getTime();
+          logger.warn({ epoch: s.epoch, asset, err: (err as Error).message }, 'runner: no usable quote');
+        } else if (part.swap?.status === 'reverted') {
+          // the router refused (minReturn not met, quote expired, a pool call failed): no funds moved, fail closed
+          reason = 'swap_reverted';
+          part.reverted = [...(part.reverted ?? []), part.swap.hash];
+          part.swap = undefined;
+          part.approve = undefined;
+        } else throw err;
         await saveState(s);
         if (runnerDeps.now().getTime() < guardDeadline(s, st) || st.parts.some((p) => p.units !== undefined))
-          throw new RunDelayed('swap_reverted');
+          throw new RunDelayed(reason);
         st.status = 'guard_failed';
         break;
       }
