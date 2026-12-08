@@ -206,6 +206,28 @@ async function prepare(hl: HlClient, r: Row): Promise<Row | 'fallback' | 'wait'>
   return u ?? 'wait';
 }
 
+/**
+ * SR-L4: a row that was ever attempted is checked with a final findSend before it falls back to USDC, whatever the
+ * last answer was (a later clear refusal does not prove an earlier unclear send never landed). Found: it is sent,
+ * never paid twice. Ledger unreadable: wait for the next pass. Never attempted: falls back directly.
+ */
+async function checkedFallback(hl: HlClient, r: Row, reason: string): Promise<'sent' | 'fallback' | 'wait'> {
+  if (r.attempts > 0 && r.destination) {
+    let found: { hash: string } | null;
+    try {
+      found = await hl.findSend(r.nonceMs, r.destination as Address);
+    } catch {
+      return 'wait';
+    }
+    if (found) {
+      await markSent(r, found.hash);
+      return 'sent';
+    }
+  }
+  await fallback(r, reason);
+  return 'fallback';
+}
+
 /** Step 5: write before send, findSend before any retry, same nonce only, 3 failures -> fallback. */
 async function send(hl: HlClient, r0: Row): Promise<'sent' | 'fallback' | 'wait'> {
   let r = r0;
@@ -225,10 +247,8 @@ async function send(hl: HlClient, r0: Row): Promise<'sent' | 'fallback' | 'wait'
         return 'sent';
       }
     }
-    if (r.attempts >= MAX_ATTEMPTS) {
-      await fallback(r, `send_failed: ${r.lastError ?? 'unknown'}`.slice(0, 300));
-      return 'fallback';
-    }
+    if (r.attempts >= MAX_ATTEMPTS)
+      return checkedFallback(hl, r, `send_failed: ${r.lastError ?? 'unknown'}`.slice(0, 300));
     // claim the attempt (only one worker can move attempts from n to n+1)
     const [c] = await db
       .update(hlDeliveries)
@@ -291,10 +311,20 @@ export async function deliverEpoch(epoch: number): Promise<DeliveryResult> {
     await finishFile(epoch);
     return out;
   }
-  // R11: route off pays USDC
+  const tally = (res: 'sent' | 'fallback' | 'wait') => {
+    if (res === 'sent') out.sent++;
+    else if (res === 'fallback') out.fallback++;
+    else out.skipped++;
+  };
+  // R11: route off pays USDC (SR-L4: an attempted row is checked on the ledger first)
   if (!hlSettings.enabled) {
-    for (const r of pending) await fallback(r, 'route_off');
-    out.fallback += pending.length;
+    const hlOff = pending.some((r) => r.attempts > 0) ? deliveryDeps.hl() : null;
+    for (const r of pending)
+      if (hlOff) tally(await checkedFallback(hlOff, r, 'route_off'));
+      else {
+        await fallback(r, 'route_off');
+        out.fallback++;
+      }
     await finishFile(epoch);
     return out;
   }
@@ -342,8 +372,7 @@ export async function deliverEpoch(epoch: number): Promise<DeliveryResult> {
       logger.warn({ epoch, need: need.toString() }, 'hyper: float short, no sends this pass');
       return out;
     }
-    for (const r of ready) await fallback(r, 'float_unavailable');
-    out.fallback += ready.length;
+    for (const r of ready) tally(await checkedFallback(hl, r, 'float_unavailable'));
     await finishFile(epoch);
     return out;
   }

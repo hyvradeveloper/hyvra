@@ -124,6 +124,33 @@ describe('delivery', () => {
     expect(r?.attempts).toBe(1);
   });
 
+  test('SR-L4: an unclear first send that lands late is found before the USDC fallback, never paid twice', async () => {
+    await seed(1);
+    // attempt 1 times out without landing yet, attempts 2 and 3 are clear refusals; the first send then shows up in
+    // the ledger: the final findSend before the fallback sees it
+    const f = fakeHl({
+      mode: (d, n) => {
+        if (n === 1) return 'timeout';
+        if (n === 3) {
+          const first = f.calls.usdSend[0];
+          f.ledger.push({
+            nonce: first?.nonce as number,
+            dest: d.toLowerCase(),
+            amount: first?.amount ?? '',
+            hash: '0xab',
+          });
+        }
+        return 'err';
+      },
+    });
+    useHl(f);
+    expect(await deliverEpoch(E)).toEqual({ sent: 1, fallback: 0, skipped: 0 });
+    expect(f.calls.usdSend.length).toBe(3);
+    const [r] = await t.db.select().from(hlDeliveries);
+    expect(r?.status).not.toBe('fallback');
+    expect((await leafStatus(0))?.status).not.toBe('fallback');
+  });
+
   test('forced failure moves to USDC leaf', async () => {
     await seed(2);
     const f = fakeHl({ mode: (d) => (d.toLowerCase() === hyperOf(1).toLowerCase() ? 'err' : 'ok') });
