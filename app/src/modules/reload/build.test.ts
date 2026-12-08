@@ -15,10 +15,21 @@ import { quoteDeps } from './quote';
 let t: TestDb;
 let f: ReturnType<typeof fakeEscrow>;
 let captured: Call[][] = [];
-const saved = { prepare: buildDeps.prepare, sponsored: quoteDeps.sponsored };
+/** A one-account USDC allowance ledger standing in for the chain (owner -> escrow). */
+let allowance = 0n;
+let allowanceReads: unknown[][] = [];
+const saved = {
+  prepare: buildDeps.prepare,
+  allowance: buildDeps.allowance,
+  sponsored: quoteDeps.sponsored,
+};
 beforeAll(async () => {
   t = await setupTestDb();
   quoteDeps.sponsored = async () => false;
+  buildDeps.allowance = async (...args) => {
+    allowanceReads.push(args);
+    return allowance;
+  };
   buildDeps.prepare = (async (_accountId: string, calls: Call[]) => {
     captured.push(calls);
     return {
@@ -34,12 +45,14 @@ beforeEach(async () => {
   await t.reset();
   await clearCardKeys();
   captured = [];
+  allowance = 0n;
+  allowanceReads = [];
   f = fakeEscrow();
   setEscrow(f.e);
 });
 afterAll(async () => {
   setEscrow(undefined);
-  Object.assign(buildDeps, { prepare: saved.prepare });
+  Object.assign(buildDeps, { prepare: saved.prepare, allowance: saved.allowance });
   quoteDeps.sponsored = saved.sponsored;
   await t.close();
   await closeRedis();
@@ -81,5 +94,81 @@ describe('buildReload', () => {
       ((await buildReload(mine.accountId, mine.card.id, 5_000_000n, false).catch((e) => e)) as AppError).code,
     ).toBe('CONFLICT');
     expect(captured).toHaveLength(0);
+  });
+
+  /** Runs a captured batch against the ledger: approve sets, open spends (an infinite approval is never spent). */
+  const execute = (calls: Call[]) => {
+    for (const c of calls) {
+      if (c.to === f.e.address) {
+        const o = decodeFunctionData({ abi: reloadEscrowAbi, data: c.data as `0x${string}` });
+        const amount = (o.args as readonly unknown[])[1] as bigint;
+        const total = amount + (amount * 50n) / 10_000n;
+        if (allowance < total) throw new Error('ERC20InsufficientAllowance');
+        if (allowance !== maxUint256) allowance -= total;
+      } else {
+        const a = decodeFunctionData({ abi: erc20Abi, data: c.data as `0x${string}` });
+        if (a.functionName === 'approve') allowance = a.args?.[1] as bigint;
+      }
+    }
+  };
+  const fns = (calls: Call[]) =>
+    calls.map((c) =>
+      c.to === f.e.address
+        ? decodeFunctionData({ abi: reloadEscrowAbi, data: c.data as `0x${string}` }).functionName
+        : decodeFunctionData({ abi: erc20Abi, data: c.data as `0x${string}` }).functionName,
+    );
+  /** The auto-reload install's standing approval (install.ts approves the escrow for max). */
+  const installAutoReload = () => {
+    allowance = maxUint256;
+  };
+
+  test('reads the allowance of the account to the escrow', async () => {
+    const { accountId, address, card } = await seedCard(t.db);
+    await buildReload(accountId, card.id, 5_000_000n, false);
+    expect(allowanceReads).toHaveLength(1);
+    const [usdc, owner, spender] = allowanceReads[0] as string[];
+    expect(usdc).toBe(await f.e.usdc());
+    expect(owner?.toLowerCase()).toBe(address.toLowerCase());
+    expect(spender).toBe(f.e.address);
+  });
+
+  test('approve only when the allowance is below the total', async () => {
+    const { accountId, card } = await seedCard(t.db);
+    allowance = 20_100_000n - 1n;
+    await buildReload(accountId, card.id, 20_000_000n, false);
+    expect(fns(captured[0] as Call[])).toEqual(['approve', 'open']);
+    allowance = 20_100_000n;
+    await buildReload(accountId, card.id, 20_000_000n, false);
+    expect(fns(captured[1] as Call[])).toEqual(['open']);
+  });
+
+  test('auto then manual: a manual reload never lowers the auto-reload approval', async () => {
+    const { accountId, card } = await seedCard(t.db);
+    installAutoReload();
+    await buildReload(accountId, card.id, 20_000_000n, false);
+    const batch = captured[0] as Call[];
+    expect(fns(batch)).toEqual(['open']);
+    execute(batch);
+    expect(allowance).toBe(maxUint256);
+    // a second manual reload still leaves it alone, so the keeper never skips with reason "allowance"
+    await buildReload(accountId, card.id, 100_000_000n, false);
+    execute(captured[1] as Call[]);
+    expect(fns(captured[1] as Call[])).toEqual(['open']);
+    expect(allowance).toBe(maxUint256);
+  });
+
+  test('manual then auto: the manual approve is exact and auto-reload keeps its approval after', async () => {
+    const { accountId, card } = await seedCard(t.db);
+    await buildReload(accountId, card.id, 20_000_000n, false);
+    const first = captured[0] as Call[];
+    expect(fns(first)).toEqual(['approve', 'open']);
+    execute(first);
+    expect(allowance).toBe(0n); // the exact approve is spent by open, nothing left over
+    installAutoReload();
+    await buildReload(accountId, card.id, 20_000_000n, false);
+    const second = captured[1] as Call[];
+    expect(fns(second)).toEqual(['open']);
+    execute(second);
+    expect(allowance).toBe(maxUint256);
   });
 });

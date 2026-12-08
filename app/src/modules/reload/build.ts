@@ -1,9 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
-import { encodeAbiParameters, encodeFunctionData, erc20Abi, type Hex, keccak256 } from 'viem';
+import {
+  type Address,
+  encodeAbiParameters,
+  encodeFunctionData,
+  erc20Abi,
+  getAddress,
+  type Hex,
+  keccak256,
+} from 'viem';
 import { db } from '../../db/client';
 import { accounts, cards } from '../../db/schema';
 import { AppError } from '../../lib/errors';
+import { publicClient } from '../../lib/viem';
 import { reloadEscrowAbi } from '../../shared/abi';
 import { prepareUserOp } from '../accounts/service';
 import type { Call, UnsignedUserOp } from '../accounts/userop';
@@ -11,7 +20,17 @@ import { FROZEN_MESSAGE } from '../cards/settings';
 import { requireEscrow } from './escrow';
 import { quoteReload, type ReloadQuote } from './quote';
 
-export const buildDeps = { prepare: prepareUserOp };
+export const buildDeps = {
+  prepare: prepareUserOp,
+  /** The account's current USDC allowance to the escrow (on chain). */
+  allowance: (usdc: Address, owner: Address, spender: Address): Promise<bigint> =>
+    publicClient.readContract({
+      address: usdc,
+      abi: erc20Abi,
+      functionName: 'allowance',
+      args: [owner, spender],
+    }),
+};
 
 /** orderRef = keccak256(abi.encode(accountId, cardId, uuidv4)); it is also the supplier idempotency key. */
 export const orderRefOf = (accountId: string, cardId: string, nonce: string = randomUUID()): Hex =>
@@ -24,7 +43,9 @@ export const orderRefOf = (accountId: string, cardId: string, nonce: string = ra
 
 /**
  * One UserOp, batch [USDC.approve(escrow, amount + fee), ReloadEscrow.open(cardRef, amount, orderRef)] (R3), only for
- * an issued card owned by the session's account (R4). The approve is the exact total, never max.
+ * an issued card owned by the session's account (R4). The approve is the exact total, never max, and it is added only
+ * when the current allowance is below the total: auto-reload (todo 13) holds a standing max approval, and a manual
+ * reload that re-approved the exact total would lower it, so the keeper would then skip with reason "allowance".
  */
 export async function buildReload(
   accountId: string,
@@ -46,7 +67,7 @@ export async function buildReload(
   if (card.status !== 'issued' || !card.cardRef)
     throw new AppError('CONFLICT', 'Your card is not ready yet.');
   const [acct] = await db
-    .select({ frozen: accounts.frozen })
+    .select({ frozen: accounts.frozen, address: accounts.address })
     .from(accounts)
     .where(eq(accounts.id, accountId));
   if (!acct || acct.frozen) throw new AppError('FORBIDDEN', 'Reloads are paused for this account.');
@@ -54,8 +75,10 @@ export async function buildReload(
   const e = requireEscrow();
   const usdc = await e.usdc();
   const orderRef = orderRefOf(accountId, cardId);
-  const calls: Call[] = [
-    {
+  const allowance = await buildDeps.allowance(usdc, getAddress(acct.address), e.address);
+  const calls: Call[] = [];
+  if (allowance < quote.totalMicros)
+    calls.push({
       to: usdc,
       value: 0n,
       data: encodeFunctionData({
@@ -63,17 +86,16 @@ export async function buildReload(
         functionName: 'approve',
         args: [e.address, quote.totalMicros],
       }),
-    },
-    {
-      to: e.address,
-      value: 0n,
-      data: encodeFunctionData({
-        abi: reloadEscrowAbi,
-        functionName: 'open',
-        args: [card.cardRef, amountMicros, orderRef],
-      }),
-    },
-  ];
+    });
+  calls.push({
+    to: e.address,
+    value: 0n,
+    data: encodeFunctionData({
+      abi: reloadEscrowAbi,
+      functionName: 'open',
+      args: [card.cardRef, amountMicros, orderRef],
+    }),
+  });
   const p = await buildDeps.prepare(accountId, calls, { purpose: auto ? 'reload' : 'reload' });
   return {
     prepId: p.id,
