@@ -7,7 +7,9 @@ import {PackedUserOperation} from "kernel/interfaces/PackedUserOperation.sol";
 /// @notice Kernel v3.3 ERC-7579 policy (module type 5) for the auto-reload session key: the key may call only
 /// `ReloadEscrow.open` for the account's own configured card, within a per-reload amount, a daily cap and an expiry.
 /// @dev Everything else (batch, delegatecall, try mode, executeUserOp prefix, module changes, any other target or
-/// selector, value, extra bytes) returns validation failure (1). The policy has no owner and no privileged function.
+/// selector, value, extra bytes) returns validation failure (1), as does an amount under `minReload` or an op that is
+/// not sponsored by the configured paymaster (so the key can never spend the account's own native balance as gas).
+/// The policy has no owner and no privileged function.
 interface IAutoReloadPolicy {
     struct Config {
         bytes32 cardRef;
@@ -15,7 +17,9 @@ interface IAutoReloadPolicy {
         uint128 target; // amount per reload is capped by min(maxPerReload, target)
         uint128 dailyCap; // user's own cap, <= escrow maxPerAccountDay
         uint128 maxPerReload; // <= escrow maxPerReload
+        uint128 minReload; // > 0, >= escrow minReload, <= min(maxPerReload, target); smaller amounts fail validation
         uint48 expiry; // <= install time + 90 days
+        address paymaster; // != 0; every session op's paymasterAndData must start with it (the account never pays gas)
     }
 
     event PolicyInstalled(address indexed account, bytes32 indexed permissionId, Config config);

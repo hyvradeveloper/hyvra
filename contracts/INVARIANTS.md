@@ -67,12 +67,15 @@ a narrow window and from the full uint32 range). 200 runs x depth 500 = 100,000 
 
 Handler: `AutoReloadPolicyHandler` (3 accounts with their own card, target, per-reload and daily caps; random UserOps of
 every shape: valid open, other card, batch, delegatecall, try mode, executeUserOp prefix, installModule, USDC
-transfer, value, trailing bytes, random bytes; days only move forward). 200 runs x depth 500 = 100,000 calls.
+transfer, value, trailing bytes, random bytes; amounts inside and outside [minReload, perReload]; paymasterAndData
+naming the configured paymaster, none, another paymaster, or a truncated address; days only move forward).
+200 runs x depth 500 = 100,000 calls.
 
 | #   | Invariant | Checked by (file : function) |
 | --- | --------- | ---------------------------- |
-| A-1 | Auto-reload: the only UserOp that passes is `execute(single, default)` -> `escrow.open` with value 0 for the caller's own configured card and `amount <= min(maxPerReload, target)`; every other shape returns 1 | `invariant/AutoReloadPolicyInvariant.t.sol : invariant_OnlyOpenOnOwnCardPasses`, `unit/AutoReloadPolicy.t.sol : testFuzz_RejectsAnyOtherCall` |
+| A-1 | Auto-reload: the only UserOp that passes is `execute(single, default)` -> `escrow.open` with value 0 for the caller's own configured card and `minReload <= amount <= min(maxPerReload, target)`; every other shape returns 1 | `invariant/AutoReloadPolicyInvariant.t.sol : invariant_OnlyOpenOnOwnCardPasses`, `unit/AutoReloadPolicy.t.sol : testFuzz_RejectsAnyOtherCall` |
 | A-2 | Auto-reload: per account and UTC day, the sum of amounts that passed validation never exceeds that account's `dailyCap` | `invariant/AutoReloadPolicyInvariant.t.sol : invariant_DailySpendWithinCap`, `unit/AutoReloadPolicy.t.sol : testFuzz_SpendNeverExceedsDailyCap` |
+| A-4 | Auto-reload (ind1-M2): no UserOp passes unless its `paymasterAndData` starts with the paymaster fixed in the config at install, so the session key can never make the account pay gas from its own native balance; amounts under `minReload` (> 0) fail, so no op is free against `dailyCap` | `invariant/AutoReloadPolicyInvariant.t.sol : invariant_OnlySponsoredOpsPass`, `unit/AutoReloadPolicy.t.sol : testFuzz_ind1M2_OnlyConfiguredPaymasterPasses`, `unit/AutoReloadPolicy.t.sol : test_ind1M2_AmountUnderMinReloadFails`, `integration/AutoReloadKernel.t.sol : test_ind1M2_SessionKeyCannotDrainHypeAsGas` |
 | A-3 | Auto-reload: validation reads no TIMESTAMP/NUMBER and touches only storage keyed by the sender (ERC-7562); its result does not depend on time | `unit/AutoReloadPolicy.t.sol : test_NoTimeOpcodesInValidation`, `unit/AutoReloadPolicy.t.sol : test_ValidationStorageAssociatedWithSender`, `unit/AutoReloadPolicy.t.sol : testFuzz_ValidationIgnoresTime` |
 
 ### Staking

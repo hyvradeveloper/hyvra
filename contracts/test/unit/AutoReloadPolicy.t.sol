@@ -52,6 +52,7 @@ abstract contract AutoReloadBase is Test {
     bytes1 internal constant DELEGATE = 0xff;
     bytes1 internal constant DEFAULT = 0x00;
     bytes1 internal constant TRY = 0x01;
+    address internal constant PAYMASTER = address(0x9a7A);
 
     MockUSDC internal usdc;
     ReloadEscrow internal escrow;
@@ -87,7 +88,9 @@ abstract contract AutoReloadBase is Test {
             target: 100e6,
             dailyCap: 200e6,
             maxPerReload: 150e6,
-            expiry: uint48(block.timestamp + 30 days)
+            minReload: 1e6,
+            expiry: uint48(block.timestamp + 30 days),
+            paymaster: PAYMASTER
         });
     }
 
@@ -120,6 +123,7 @@ abstract contract AutoReloadBase is Test {
     {
         op.sender = sender;
         op.callData = callData;
+        op.paymasterAndData = abi.encodePacked(PAYMASTER, uint128(100_000), uint128(50_000));
         op.signature = abi.encodePacked(day);
     }
 
@@ -149,6 +153,40 @@ contract AutoReloadPolicyTest is AutoReloadBase {
         assertEq(vd, _dayVd(DAY), "time-bounded data");
         assertEq(uint160(vd), 0, "no failure bit");
         assertEq(policy.spentOnDay(PID, acct, DAY), 100e6);
+    }
+
+    /// @dev ind1-M2: amounts under minReload fail (a zero amount never counted toward dailyCap, so it was free to
+    /// repeat); minReload itself passes.
+    function test_ind1M2_AmountUnderMinReloadFails() public {
+        assertEq(_check(acct, PID, _openCall(CARD, 0, _ref()), DAY), 1);
+        assertEq(_check(acct, PID, _openCall(CARD, 1e6 - 1, _ref()), DAY), 1);
+        assertEq(policy.spentOnDay(PID, acct, DAY), 0);
+        assertEq(_check(acct, PID, _openCall(CARD, 1e6, _ref()), DAY), _dayVd(DAY));
+        assertEq(policy.spentOnDay(PID, acct, DAY), 1e6);
+    }
+
+    function _checkPmd(bytes memory pmd) internal returns (uint256) {
+        PackedUserOperation memory op = _op(acct, _openCall(CARD, 10e6, _ref()), DAY);
+        op.paymasterAndData = pmd;
+        vm.prank(acct);
+        return policy.checkUserOpPolicy(PID, op);
+    }
+
+    /// @dev ind1-M2: only ops whose paymasterAndData starts with the configured paymaster pass, so the session key
+    /// can never make the account pay gas from its own native balance.
+    function test_ind1M2_UnsponsoredOpFails() public {
+        assertEq(_checkPmd(hex""), 1, "no paymaster: the account would pay");
+        assertEq(_checkPmd(abi.encodePacked(bytes19(bytes20(PAYMASTER)))), 1, "truncated address");
+        assertEq(_checkPmd(abi.encodePacked(makeAddr("other-pm"), uint128(1), uint128(1))), 1, "another paymaster");
+        assertEq(policy.spentOnDay(PID, acct, DAY), 0);
+        assertEq(_checkPmd(abi.encodePacked(PAYMASTER)), _dayVd(DAY), "exactly the 20-byte address passes");
+        assertEq(_checkPmd(abi.encodePacked(PAYMASTER, uint128(1), uint128(1), hex"beef")), _dayVd(DAY));
+        assertEq(policy.spentOnDay(PID, acct, DAY), 20e6);
+    }
+
+    function testFuzz_ind1M2_OnlyConfiguredPaymasterPasses(bytes memory pmd) public {
+        bool ok = pmd.length >= 20 && address(bytes20(pmd)) == PAYMASTER;
+        assertEq(_checkPmd(pmd) == 1, !ok);
     }
 
     // ---------------------------------------------------------------- R2
@@ -192,7 +230,8 @@ contract AutoReloadPolicyTest is AutoReloadBase {
             );
         bool good = (mask & 1024) == 0 && s.outerSel == IERC7579Account.execute.selector && s.callType == SINGLE
             && s.execType == DEFAULT && s.modeTail == bytes30(0) && s.target == address(escrow) && s.value == 0
-            && s.innerSel == IReloadEscrow.open.selector && s.card == CARD && s.amount <= 100e6 && s.extra.length == 0;
+            && s.innerSel == IReloadEscrow.open.selector && s.card == CARD && s.amount >= 1e6 && s.amount <= 100e6
+            && s.extra.length == 0;
         uint256 vd = _check(acct, PID, cd, DAY);
         if (good) assertEq(vd, _dayVd(DAY), "R1 shape must pass");
         else assertEq(vd, 1, "any other call must fail");
@@ -476,6 +515,23 @@ contract AutoReloadPolicyTest is AutoReloadBase {
         c = _cfg();
         c.expiry = uint48(block.timestamp); // already expired
         _expectInstallRevert(c, IAutoReloadPolicy.BadConfig.selector);
+        // ind1-M2: minReload > 0, >= escrow minReload, <= min(maxPerReload, target); a paymaster is required.
+        c = _cfg();
+        c.minReload = 0;
+        _expectInstallRevert(c, IAutoReloadPolicy.BadConfig.selector);
+        c = _cfg();
+        c.minReload = 1e6 - 1; // under escrow minReload
+        _expectInstallRevert(c, IAutoReloadPolicy.BadConfig.selector);
+        c = _cfg();
+        c.target = 200e6;
+        c.minReload = c.maxPerReload + 1;
+        _expectInstallRevert(c, IAutoReloadPolicy.BadConfig.selector);
+        c = _cfg();
+        c.minReload = c.target + 1; // target 100 < maxPerReload 150
+        _expectInstallRevert(c, IAutoReloadPolicy.BadConfig.selector);
+        c = _cfg();
+        c.paymaster = address(0);
+        _expectInstallRevert(c, IAutoReloadPolicy.BadConfig.selector);
 
         // Wrong data length (short and long).
         vm.startPrank(makeAddr("fresh"));
@@ -595,7 +651,7 @@ contract AutoReloadPolicyTest is AutoReloadBase {
         _install(other, PID, _cfg());
         _check(acct, PID, _openCall(CARD, 100e6, _ref()), DAY);
         _check(acct, PID, _openCall(CARD, 100e6, _ref()), DAY);
-        assertEq(_check(acct, PID, _openCall(CARD, 1, _ref()), DAY), 1);
+        assertEq(_check(acct, PID, _openCall(CARD, 1e6, _ref()), DAY), 1);
         // The other account's full cap is untouched.
         assertEq(policy.spentOnDay(PID, other, DAY), 0);
         assertEq(_check(other, PID, _openCall(CARD, 100e6, _ref()), DAY), _dayVd(DAY));
@@ -604,8 +660,8 @@ contract AutoReloadPolicyTest is AutoReloadBase {
         // Uninstalling one account leaves the other live.
         vm.prank(other);
         policy.onUninstall(abi.encodePacked(PID));
-        assertEq(_check(acct, PID, _openCall(CARD, 1, _ref()), DAY + 1), _dayVd(DAY + 1));
+        assertEq(_check(acct, PID, _openCall(CARD, 1e6, _ref()), DAY + 1), _dayVd(DAY + 1));
         // Another permission id on the same account is separate too.
-        assertEq(_check(acct, bytes32(bytes4(0xdeadbeef)), _openCall(CARD, 1, _ref()), DAY + 1), 1);
+        assertEq(_check(acct, bytes32(bytes4(0xdeadbeef)), _openCall(CARD, 1e6, _ref()), DAY + 1), 1);
     }
 }

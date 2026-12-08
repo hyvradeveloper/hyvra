@@ -26,6 +26,7 @@ import {IAutoReloadPolicy} from "../../src/interfaces/IAutoReloadPolicy.sol";
 import {ReloadEscrow} from "../../src/ReloadEscrow.sol";
 import {IReloadEscrow} from "../../src/interfaces/IReloadEscrow.sol";
 import {MockUSDC} from "../../src/mocks/MockUSDC.sol";
+import {AcceptAllPaymaster} from "../mocks/AcceptAllPaymaster.sol";
 
 /// @dev Shared Kernel plumbing for the local integration test and the Elysium fork test.
 abstract contract KernelHarness is Test {
@@ -40,6 +41,7 @@ abstract contract KernelHarness is Test {
     IERC20 internal token;
     IReloadEscrow internal escrow;
     Kernel internal account;
+    address internal paymaster;
 
     uint256 internal ownerKey = uint256(keccak256("passkey-stand-in"));
     uint256 internal sessionKey = uint256(keccak256("keeper-session-key"));
@@ -58,7 +60,10 @@ abstract contract KernelHarness is Test {
             )
         );
         account = Kernel(payable(factory.createAccount(initData, bytes32(uint256(1)))));
-        vm.deal(address(account), 10 ether); // prefund for gas; no paymaster here
+        // Native HYPE held by the account (cashback lands here); session ops never spend it (ind1-M2).
+        vm.deal(address(account), 10 ether);
+        paymaster = address(new AcceptAllPaymaster(address(ep)));
+        ep.depositTo{value: 10 ether}(paymaster);
     }
 
     function _vId() internal pure returns (ValidationId) {
@@ -72,7 +77,9 @@ abstract contract KernelHarness is Test {
             target: 100e6,
             dailyCap: 200e6,
             maxPerReload: 100e6,
-            expiry: uint48(block.timestamp + 30 days)
+            minReload: 1e6,
+            expiry: uint48(block.timestamp + 30 days),
+            paymaster: paymaster
         });
     }
 
@@ -111,6 +118,14 @@ abstract contract KernelHarness is Test {
     }
 
     function _sessionOp(bytes memory callData, uint32 day) internal view returns (PackedUserOperation memory op) {
+        op = _sessionOpWith(callData, day, abi.encodePacked(paymaster, uint128(200_000), uint128(50_000)), 1 gwei);
+    }
+
+    function _sessionOpWith(bytes memory callData, uint32 day, bytes memory pmd, uint256 feeWei)
+        internal
+        view
+        returns (PackedUserOperation memory op)
+    {
         uint192 key = ValidatorLib.encodeAsNonceKey(0x00, 0x02, bytes20(PERM), 0);
         op = PackedUserOperation({
             sender: address(account),
@@ -119,8 +134,8 @@ abstract contract KernelHarness is Test {
             callData: callData,
             accountGasLimits: bytes32((uint256(1_000_000) << 128) | uint256(1_000_000)),
             preVerificationGas: 100_000,
-            gasFees: bytes32((uint256(1 gwei) << 128) | uint256(1 gwei)),
-            paymasterAndData: hex"",
+            gasFees: bytes32((feeWei << 128) | feeWei),
+            paymasterAndData: pmd,
             signature: hex""
         });
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(sessionKey, ep.getUserOpHash(op));
@@ -233,6 +248,60 @@ contract AutoReloadKernelTest is KernelHarness {
             )
         );
         ep.handleOps(ops, payable(beneficiary));
+    }
+
+    function _expectPolicyFailed(PackedUserOperation memory op, address bundler) internal {
+        PackedUserOperation[] memory ops = new PackedUserOperation[](1);
+        ops[0] = op;
+        vm.prank(bundler, bundler);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IEntryPoint.FailedOpWithRevert.selector,
+                0,
+                "AA23 reverted",
+                abi.encodeWithSelector(ValidationManager.PolicyFailed.selector, 0)
+            )
+        );
+        ep.handleOps(ops, payable(bundler));
+    }
+
+    /// @dev ind1-M2 regression (port of .audit-grade/poc/ArSessionGasDrain.t.sol): a stolen session key bundles
+    /// zero-amount, unsponsored ops itself at 200 gwei. Before the fix 67 ops moved 4.25 of 5 HYPE to the thief; now
+    /// the first op fails validation, so the account pays nothing.
+    function test_ind1M2_SessionKeyCannotDrainHypeAsGas() public {
+        address thief = makeAddr("thief-bundler");
+        vm.deal(address(account), 5 ether);
+        uint256 usdcBefore = token.balanceOf(address(account));
+        uint256 price = 200 gwei;
+        // The PoC's exact op: amount 0, no paymaster.
+        _expectPolicyFailed(_sessionOpWith(_openCall(0), _today(), hex"", price), thief);
+        // Each half of the fix holds on its own: a real amount without a paymaster, another paymaster, and amount 0
+        // (or under minReload) even when sponsored. (A truncated paymasterAndData is refused by the EntryPoint
+        // itself, AA93, before the account; the unit tests cover it in the policy.)
+        _expectPolicyFailed(_sessionOpWith(_openCall(10e6), _today(), hex"", price), thief);
+        address other = address(new AcceptAllPaymaster(address(ep)));
+        ep.depositTo{value: 1 ether}(other);
+        _expectPolicyFailed(
+            _sessionOpWith(
+                _openCall(10e6), _today(), abi.encodePacked(other, uint128(200_000), uint128(50_000)), price
+            ),
+            thief
+        );
+
+        _expectPolicyFailed(_sessionOp(_openCall(0), _today()), thief);
+        _expectPolicyFailed(_sessionOp(_openCall(1e6 - 1), _today()), thief);
+
+        assertEq(address(account).balance, 5 ether, "account HYPE untouched");
+        assertEq(thief.balance, 0, "thief received nothing");
+        assertEq(token.balanceOf(address(account)), usdcBefore, "no reload happened");
+        assertEq(escrow.nextId(), 1, "no order opened");
+        assertEq(policy.spentOnDay(bytes32(PERM), address(account), _today()), 0);
+
+        // A sponsored reload still works, and its gas comes from the paymaster's deposit, not the account.
+        uint256 depositBefore = ep.balanceOf(paymaster);
+        _assertReloads();
+        assertEq(address(account).balance, 5 ether, "gas paid by the paymaster");
+        assertLt(ep.balanceOf(paymaster), depositBefore);
     }
 
     function test_KernelSessionKeyCannotTransfer() public {

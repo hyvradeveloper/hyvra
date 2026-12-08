@@ -9,7 +9,9 @@ import {IReloadEscrow} from "./interfaces/IReloadEscrow.sol";
 /// @title AutoReloadPolicy
 /// @notice Kernel v3.3 policy module for the auto-reload session key. A UserOp passes only if its callData is exactly
 /// `Kernel.execute(mode = 0 (single call, default exec), escrow ++ 0 ++ open(config.cardRef, amount, orderRef))` with
-/// `amount <= min(maxPerReload, target)` and the day's total within `dailyCap`. Everything else returns 1.
+/// `minReload <= amount <= min(maxPerReload, target)`, the day's total within `dailyCap`, and `paymasterAndData`
+/// starting with the configured paymaster (ind1-M2: the session key never spends the account's own native balance as
+/// gas, and a zero amount can never be replayed for free). Everything else returns 1.
 /// @dev Validation never reads TIMESTAMP or NUMBER (ERC-7562): the day index comes from the policy's signature slice
 /// and is turned into a validAfter/validUntil window that the EntryPoint enforces. Storage is keyed
 /// `[permissionId][account]`, so every slot read or written during validation is associated with the sender.
@@ -23,8 +25,8 @@ contract AutoReloadPolicy is IAutoReloadPolicy, IPolicy {
     bytes4 internal constant EXECUTE_SELECTOR = bytes4(keccak256("execute(bytes32,bytes)"));
     /// @dev 4 selector + 32 mode + 32 offset + 32 length + 160 (152 bytes = 20 target + 32 value + 4 + 3 * 32, padded).
     uint256 internal constant CALLDATA_LENGTH = 260;
-    /// @dev Config encodes as 6 static words.
-    uint256 private constant INSTALL_DATA_LENGTH = 32 + 6 * 32;
+    /// @dev Config encodes as 8 static words.
+    uint256 private constant INSTALL_DATA_LENGTH = 32 + 8 * 32;
 
     struct Slot {
         Config config;
@@ -71,6 +73,8 @@ contract AutoReloadPolicy is IAutoReloadPolicy, IPolicy {
         if (
             c.cardRef == bytes32(0) || c.dailyCap == 0 || c.maxPerReload == 0 || c.maxPerReload > c.dailyCap
                 || c.dailyCap > lim.maxPerAccountDay || c.maxPerReload > lim.maxPerReload || c.expiry <= block.timestamp
+                || c.minReload == 0 || c.minReload < lim.minReload || c.minReload > c.maxPerReload
+                || c.minReload > c.target || c.paymaster == address(0)
         ) revert BadConfig();
         if (c.expiry > block.timestamp + _MAX_EXPIRY) revert ExpiryTooFar();
 
@@ -117,6 +121,10 @@ contract AutoReloadPolicy is IAutoReloadPolicy, IPolicy {
         uint256 dayStart = uint256(day) * 1 days;
         if (dayStart > c.expiry) return FAIL;
 
+        // ind1-M2: only ops sponsored by the configured paymaster pass. Without one the EntryPoint takes the gas from
+        // the account's native balance, so a leaked key could burn it as fees paid to its own bundler.
+        if (!_sponsoredBy(userOp.paymasterAndData, c.paymaster)) return FAIL;
+
         bytes calldata cd = userOp.callData;
         if (cd.length != CALLDATA_LENGTH) return FAIL;
         uint256 amount = uint256(bytes32(cd[188:220]));
@@ -132,7 +140,7 @@ contract AutoReloadPolicy is IAutoReloadPolicy, IPolicy {
         if (keccak256(cd) != keccak256(expected)) return FAIL;
 
         uint256 perReload = c.maxPerReload < c.target ? c.maxPerReload : c.target;
-        if (amount > perReload) return FAIL;
+        if (amount < c.minReload || amount > perReload) return FAIL;
 
         uint256 spent = 0;
         if (s.spendDay == day) spent = s.spent;
@@ -146,6 +154,11 @@ contract AutoReloadPolicy is IAutoReloadPolicy, IPolicy {
         if (validUntil > c.expiry) validUntil = c.expiry;
         // ERC-4337 v0.7 packing: authorizer (160 bits, 0 = ok) | validUntil << 160 | validAfter << 208.
         return (validUntil << 160) | (dayStart << 208);
+    }
+
+    /// @dev True when `paymasterAndData` starts with `paymaster` (ERC-4337 v0.7: the first 20 bytes name the paymaster).
+    function _sponsoredBy(bytes calldata pmd, address paymaster) private pure returns (bool) {
+        return pmd.length >= 20 && address(bytes20(pmd[0:20])) == paymaster;
     }
 
     /// @inheritdoc IAutoReloadPolicy

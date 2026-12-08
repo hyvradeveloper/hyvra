@@ -16,6 +16,8 @@ import {MockUSDC} from "../../src/mocks/MockUSDC.sol";
 /// @dev Sends random UserOps of every shape for 3 accounts (each with its own card and caps) through the policy.
 contract AutoReloadPolicyHandler is Test {
     bytes32 internal constant PID = bytes32(bytes4(0xa1b2c3d4));
+    address public constant PAYMASTER = address(0x9a7A);
+    uint128 public constant MIN_RELOAD = 1e6;
     uint32 internal immutable day0;
 
     AutoReloadPolicy public policy;
@@ -27,6 +29,7 @@ contract AutoReloadPolicyHandler is Test {
     uint128[3] public caps;
 
     uint256 public ghostBadPasses; // passed ops that were not R1-shaped for the caller's own card
+    uint256 public ghostUnsponsoredPasses; // passed ops not sponsored by the configured paymaster (ind1-M2)
     uint256 public ghostPasses;
     uint256 public ghostOverCap; // days where the sum of passed amounts went over the account's cap
     mapping(address => mapping(uint32 => uint256)) public ghostSpent;
@@ -60,18 +63,50 @@ contract AutoReloadPolicyHandler is Test {
         return abi.encodeCall(IERC7579Account.execute, (_mode(0x00, 0x00), abi.encodePacked(target, value, inner)));
     }
 
-    /// @param kind selects the shape; only kind 0 with the caller's own card is R1-shaped.
-    function op(uint256 who, uint256 kind, uint256 cardPick, uint256 amount, bytes memory raw, bool advanceDay)
-        external
+    /// @dev Builds the op's paymasterAndData from `pmPick` (hashed with the call counter so dictionary values cannot
+    /// pin one choice for a whole run) and runs the policy as `acct`.
+    function _send(address acct, bytes memory cd, uint32 day, uint256 pmPick)
+        internal
+        returns (uint256 vd, bool sponsored)
     {
+        PackedUserOperation memory u;
+        u.sender = acct;
+        u.callData = cd;
+        pmPick = uint256(keccak256(abi.encode(pmPick, refSeq))) % 8;
+        sponsored = pmPick < 5;
+        if (sponsored) u.paymasterAndData = abi.encodePacked(PAYMASTER, uint128(100_000), uint128(50_000));
+        else if (pmPick == 6) u.paymasterAndData = abi.encodePacked(address(this), uint128(100_000), uint128(50_000));
+        else if (pmPick == 7) u.paymasterAndData = abi.encodePacked(bytes19(bytes20(PAYMASTER)));
+        u.signature = abi.encodePacked(day);
+        vm.prank(acct);
+        vd = policy.checkUserOpPolicy(PID, u);
+    }
+
+    /// @param kind selects the shape; only kind 0 with the caller's own card is R1-shaped.
+    /// @param pmPick (hashed) 0-4: the configured paymaster; 5: none; 6: another paymaster; 7: a truncated address.
+    function op(
+        uint256 who,
+        uint256 kind,
+        uint256 cardPick,
+        uint256 amount,
+        bytes memory raw,
+        bool advanceDay,
+        uint256 pmPick
+    ) external {
         uint256 i = who % 3;
         address acct = accounts[i];
         if (advanceDay && dayOffset < 30) dayOffset++;
         uint32 day = day0 + dayOffset;
-        bytes32 card = cards[cardPick % 3];
-        amount = bound(amount, 0, 300e6);
+        bytes32 card = cardPick % 2 == 0 ? cards[i] : cards[(cardPick / 2) % 3]; // own card half the time
+        // Half the calls (hashed choice) stay inside the caller's [minReload, perReload] band, the rest roam 0..300.
+        if (uint256(keccak256(abi.encode(amount, refSeq, "band"))) % 2 == 0) {
+            amount = bound(amount, MIN_RELOAD, perReload[i]);
+        } else {
+            amount = bound(amount, 0, 300e6);
+        }
         bytes memory open = abi.encodeCall(IReloadEscrow.open, (card, amount, keccak256(abi.encode(++refSeq))));
-        kind = kind % 10;
+        kind = kind % 12;
+        if (kind >= 10) kind = 0; // more R1-shaped ops, so passes stay frequent with the paymaster and card picks
         bytes memory cd;
         if (kind == 0) {
             cd = _single(escrow, 0, open);
@@ -100,15 +135,11 @@ contract AutoReloadPolicyHandler is Test {
         } else {
             cd = raw;
         }
-        PackedUserOperation memory u;
-        u.sender = acct;
-        u.callData = cd;
-        u.signature = abi.encodePacked(day);
-        vm.prank(acct);
-        uint256 vd = policy.checkUserOpPolicy(PID, u);
+        (uint256 vd, bool sponsored) = _send(acct, cd, day, pmPick);
         if (vd == 1) return;
         ghostPasses++;
-        bool r1 = kind == 0 && card == cards[i] && amount <= perReload[i];
+        if (!sponsored) ghostUnsponsoredPasses++;
+        bool r1 = kind == 0 && card == cards[i] && amount >= MIN_RELOAD && amount <= perReload[i];
         if (!r1) ghostBadPasses++;
         ghostSpent[acct][day] += amount;
         if (ghostSpent[acct][day] > caps[i]) ghostOverCap++;
@@ -147,7 +178,9 @@ contract AutoReloadPolicyInvariantTest is Test {
                 target: target[i],
                 dailyCap: caps[i],
                 maxPerReload: maxPer[i],
-                expiry: uint48(block.timestamp + 60 days)
+                minReload: 1e6,
+                expiry: uint48(block.timestamp + 60 days),
+                paymaster: address(0x9a7A)
             });
             vm.prank(a[i]);
             policy.onInstall(abi.encodePacked(bytes32(bytes4(0xa1b2c3d4)), abi.encode(cfg)));
@@ -158,6 +191,12 @@ contract AutoReloadPolicyInvariantTest is Test {
 
     function invariant_OnlyOpenOnOwnCardPasses() public view {
         assertEq(handler.ghostBadPasses(), 0);
+    }
+
+    /// @dev ind1-M2: no op passes unless the configured paymaster pays its gas, so the account's native balance is
+    /// never spent by the session key.
+    function invariant_OnlySponsoredOpsPass() public view {
+        assertEq(handler.ghostUnsponsoredPasses(), 0);
     }
 
     function invariant_DailySpendWithinCap() public view {

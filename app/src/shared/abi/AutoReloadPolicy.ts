@@ -176,9 +176,19 @@ export const autoReloadPolicyAbi = [
             internalType: 'uint128',
           },
           {
+            name: 'minReload',
+            type: 'uint128',
+            internalType: 'uint128',
+          },
+          {
             name: 'expiry',
             type: 'uint48',
             internalType: 'uint48',
+          },
+          {
+            name: 'paymaster',
+            type: 'address',
+            internalType: 'address',
           },
         ],
       },
@@ -339,9 +349,19 @@ export const autoReloadPolicyAbi = [
             internalType: 'uint128',
           },
           {
+            name: 'minReload',
+            type: 'uint128',
+            internalType: 'uint128',
+          },
+          {
             name: 'expiry',
             type: 'uint48',
             internalType: 'uint48',
+          },
+          {
+            name: 'paymaster',
+            type: 'address',
+            internalType: 'address',
           },
         ],
       },
