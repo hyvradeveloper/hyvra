@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { encodeFunctionData, erc20Abi } from 'viem';
+import { depositData, relayOrder } from '../../../test/relay-order';
 import { AppError } from '../../lib/errors';
 import {
   assertRelayInQuoteIsSafe,
@@ -29,7 +30,11 @@ function goodQuote(): RelayInQuote {
       {
         id: 'deposit',
         kind: 'transaction',
-        items: [{ data: { to: DEPOSITORY, data: '0xe8017952', value: '0', chainId: 999 } }],
+        items: [
+          {
+            data: { to: DEPOSITORY, data: depositData(ACCOUNT, HEVM_USDC, AMOUNT), value: '0', chainId: 999 },
+          },
+        ],
       },
     ],
     fees: { relayer: { amountUsd: '0.032563' } },
@@ -39,6 +44,17 @@ function goodQuote(): RelayInQuote {
       currencyOut: { currency: { chainId: 99901, address: ELY_USDC }, amount: '9967433' },
       timeEstimate: 1,
     },
+    protocol: relayOrder({
+      user: ACCOUNT,
+      recipient: ACCOUNT,
+      amount: AMOUNT,
+      originChain: 'hyperevm',
+      destinationChain: 'elysium',
+      originCurrency: HEVM_USDC,
+      destinationCurrency: ELY_USDC,
+      minimumOut: 9_768_092n,
+      depository: DEPOSITORY,
+    }),
   } as RelayInQuote;
 }
 const NOW = 1_800_000_000_000;
@@ -57,6 +73,9 @@ describe('relay in', () => {
   const tx = (q: RelayInQuote, step: number): Tx =>
     (q.steps[step] as { items: Array<{ data: Tx }> }).items[0]?.data as Tx;
   const OTHER = '0x3333333333333333333333333333333333333333';
+  // biome-ignore lint/suspicious/noExplicitAny: test reaches into the passthrough protocol block
+  const ord = (q: RelayInQuote): any => (q.protocol as { v2: unknown }).v2;
+  const pay = (q: RelayInQuote) => ord(q).orderData.output.payments[0];
   const cases: Array<[string, (q: RelayInQuote) => number | undefined]> = [
     [
       'origin chain',
@@ -143,6 +162,101 @@ describe('relay in', () => {
       },
     ],
     ['expired', () => NOW - RELAY_QUOTE_TTL_SEC * 1000 - 1],
+    // BACKLOG 47: Relay lies in the quote; details.recipient still names the account
+    ['order missing', (q) => void delete (q as { protocol?: unknown }).protocol],
+    [
+      'order recipient',
+      (q) => {
+        ord(q).orderData.output.payments[0].recipient = OTHER;
+        return undefined;
+      },
+    ],
+    [
+      'order output chain',
+      (q) => {
+        ord(q).orderData.output.chainId = 'base';
+        return undefined;
+      },
+    ],
+    [
+      'order output currency',
+      (q) => {
+        ord(q).orderData.output.payments[0].currency = OTHER;
+        return undefined;
+      },
+    ],
+    [
+      'order minimum too low',
+      (q) => {
+        ord(q).orderData.output.payments[0].minimumAmount = '9000000';
+        return undefined;
+      },
+    ],
+    ['order output calls', (q) => void ord(q).orderData.output.calls.push({ to: OTHER })],
+    [
+      'order second payment',
+      (q) => void ord(q).orderData.output.payments.push({ ...pay(q), recipient: OTHER }),
+    ],
+    [
+      'order refund to a third party',
+      (q) => {
+        ord(q).orderData.inputs[0].refunds[0].recipient = OTHER;
+        return undefined;
+      },
+    ],
+    [
+      'order input amount',
+      (q) => {
+        ord(q).orderData.inputs[0].payment.amount = '1';
+        return undefined;
+      },
+    ],
+    [
+      'order depository',
+      (q) => {
+        ord(q).paymentDetails.depository = OTHER;
+        return undefined;
+      },
+    ],
+    [
+      'deposit id',
+      (q) => {
+        tx(q, 1).data = depositData(ACCOUNT, HEVM_USDC, AMOUNT, `0x${'ab'.repeat(32)}`);
+        return undefined;
+      },
+    ],
+    [
+      'deposit depositor',
+      (q) => {
+        tx(q, 1).data = depositData(OTHER, HEVM_USDC, AMOUNT);
+        return undefined;
+      },
+    ],
+    [
+      'deposit amount',
+      (q) => {
+        tx(q, 1).data = depositData(ACCOUNT, HEVM_USDC, AMOUNT - 1n);
+        return undefined;
+      },
+    ],
+    [
+      'deposit token',
+      (q) => {
+        tx(q, 1).data = depositData(ACCOUNT, ELY_USDC, AMOUNT);
+        return undefined;
+      },
+    ],
+    [
+      'deposit undecodable',
+      (q) => {
+        tx(q, 1).data = '0xe8017952';
+        return undefined;
+      },
+    ],
+    [
+      'second deposit',
+      (q) => void (q.steps[1] as { items: unknown[] }).items.push({ data: { ...tx(q, 1) } }),
+    ],
   ];
   for (const [name, mutate] of cases)
     test(`relayIn.test.ts: unsafe quote refused ${name}`, () => {
@@ -179,5 +293,12 @@ describe('relay in', () => {
       return new Response(JSON.stringify(q), { status: 200 });
     };
     await expect(relayInQuote(ACCOUNT, AMOUNT)).rejects.toThrow('recipient');
+    // a lying Relay: details.recipient is the account, the order it binds pays someone else
+    relayInDeps.fetch = async () => {
+      const q = goodQuote();
+      ord(q).orderData.output.payments[0].recipient = OTHER;
+      return new Response(JSON.stringify(q), { status: 200 });
+    };
+    await expect(relayInQuote(ACCOUNT, AMOUNT)).rejects.toThrow('order recipient differs');
   });
 });

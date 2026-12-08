@@ -171,8 +171,9 @@ export async function refillIfNeeded(
     }
     const amount = BigInt(st.amount);
     const recipient = floatDeps.rewardsAddress();
-    const q = await floatDeps.quote({ user: floatDeps.bridgeAddress(), recipient, amountMicros: amount });
-    assertRefillQuoteIsSafe(q, amount, recipient);
+    const bridge = floatDeps.bridgeAddress();
+    const q = await floatDeps.quote({ user: bridge, recipient, amountMicros: amount });
+    assertRefillQuoteIsSafe(q, amount, recipient, bridge);
     const bridgeTxs = await floatDeps.sendQuote(q);
     await writeState(epoch, { ...st, status: 'bridged', bridgeTxs });
     return 'refilled';

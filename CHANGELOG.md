@@ -7,6 +7,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Relay: the float refill and the HyperEVM fund quote no longer trust the quote's echoed `details.recipient` alone.
+  The deposit call is decoded (`depositErc20` depositor, token, exact amount, `bytes32 id`) and must match the quote's
+  `protocol.v2.orderId`, and that order must pay only the expected recipient on the expected chain and currency with a
+  minimum within the fee bound, no output calls and no third-party refund; anything else is refused before signing
+  (audit r2-L1, BACKLOG 47).
 - Risk: the reload-open inflow screen covers the last 24 h by block timestamp. The indexer now records USDC Transfer
   logs into known accounts in `usdc_inflows` (reorg-safe), and the screen reads senders with `at >= now - 24 h`.
   The old scan sized the window as 43,200 blocks, about 76 min on Elysium's 0.106 s blocks; `RISK_INFLOW_LOOKBACK_BLOCKS`

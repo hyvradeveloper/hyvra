@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:tes
 import { eq } from 'drizzle-orm';
 import { type Address, encodeFunctionData, erc20Abi, type Hex } from 'viem';
 import { setupTestDb, type TestDb } from '../../../test/db-setup';
+import { depositData, relayOrder } from '../../../test/relay-order';
 import { epochRoutes, kv } from '../../db/schema';
 import type { RelayQuote } from '../relay/client';
 import { floatDeps, refillIfNeeded } from './float';
@@ -19,7 +20,16 @@ const TOTAL = 40_000_000n;
 /** Shape of the live 99901 -> 1337 quote (chain-facts F31). */
 function quote(
   amount: bigint,
-  o: { recipient?: string; spender?: string; target?: string; approve?: bigint; out?: bigint } = {},
+  o: {
+    recipient?: string;
+    spender?: string;
+    target?: string;
+    approve?: bigint;
+    out?: bigint;
+    orderRecipient?: string;
+    depositor?: string;
+    orderMin?: bigint;
+  } = {},
 ): RelayQuote {
   return {
     steps: [
@@ -44,7 +54,16 @@ function quote(
       {
         id: 'deposit',
         kind: 'transaction',
-        items: [{ data: { to: o.target ?? DEPOSITORY, chainId: 99901, value: '0', data: '0xe8017952' } }],
+        items: [
+          {
+            data: {
+              to: o.target ?? DEPOSITORY,
+              chainId: 99901,
+              value: '0',
+              data: depositData(o.depositor ?? BRIDGE, USDC, amount),
+            },
+          },
+        ],
       },
     ],
     fees: {},
@@ -53,6 +72,17 @@ function quote(
       currencyIn: { amount: amount.toString() },
       currencyOut: { amount: (o.out ?? (amount * 9964n) / 100n).toString() },
     },
+    protocol: relayOrder({
+      user: BRIDGE,
+      recipient: o.orderRecipient ?? REWARDS,
+      amount,
+      originChain: 'elysium',
+      destinationChain: 'hyperliquid',
+      originCurrency: USDC,
+      destinationCurrency: '0x00000000000000000000000000000000',
+      minimumOut: o.orderMin ?? (amount * 9764n) / 100n,
+      depository: DEPOSITORY,
+    }),
   } as RelayQuote;
 }
 
@@ -126,6 +156,10 @@ describe('float', () => {
     ['approve above the amount', { approve: TOTAL + 1n }],
     ['call to an unknown contract', { target: BRIDGE }],
     ['output too low', { out: TOTAL * 90n }],
+    // BACKLOG 47: a lying Relay echoes the rewards account in details but binds the deposit to another order
+    ['order pays another recipient', { orderRecipient: BRIDGE }],
+    ['deposit from another depositor', { depositor: REWARDS }],
+    ['order minimum output too low', { orderMin: TOTAL * 90n }],
   ] as const) {
     test(`bad quote refused: ${name}`, async () => {
       q = (a) => quote(a, bad);

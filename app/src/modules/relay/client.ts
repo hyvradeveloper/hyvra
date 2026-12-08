@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { config } from '../../config';
 import { AppError } from '../../lib/errors';
 import { logger } from '../../lib/logger';
+import { assertRelayOrderBinds, RELAY_CHAIN_NAMES } from './order';
 
 /**
  * Relay client, ported from the base project's relay client and quote check, cut down to the one
@@ -31,6 +32,8 @@ export const RelayQuoteResponse = z
         timeEstimate: z.number().optional(),
       })
       .passthrough(),
+    // checked by assertRelayOrderBinds (BACKLOG 47)
+    protocol: z.unknown().optional(),
   })
   .passthrough();
 export type RelayQuote = z.infer<typeof RelayQuoteResponse>;
@@ -91,7 +94,12 @@ export const MAX_REFILL_FEE_BPS = 300n;
  * allowed spender up to the amount and calls to allowed Relay contracts, no native value, our chain only, and an
  * output no worse than MAX_REFILL_FEE_BPS below the input.
  */
-export function assertRefillQuoteIsSafe(q: RelayQuote, amountMicros: bigint, recipient: string): void {
+export function assertRefillQuoteIsSafe(
+  q: RelayQuote,
+  amountMicros: bigint,
+  recipient: string,
+  user: string,
+): void {
   const refuse = (why: string): never => {
     logger.error({ why }, 'relay refill quote refused');
     throw new AppError('UPSTREAM_UNAVAILABLE', `Relay quote refused: ${why}`);
@@ -116,6 +124,24 @@ export function assertRefillQuoteIsSafe(q: RelayQuote, amountMicros: bigint, rec
       } else if (!allowed.includes(to)) refuse('call to an unknown contract');
     }
   }
+  // BACKLOG 47: the deposit call and the order it commits to, not only the echoed details.recipient
+  assertRelayOrderBinds(
+    q,
+    q.steps.flatMap((s) => s.items.map((i) => i.data)),
+    {
+      user,
+      recipient,
+      amountMicros,
+      originChain: RELAY_CHAIN_NAMES.elysium,
+      destinationChain: RELAY_CHAIN_NAMES.hypercore,
+      originCurrency: relaySettings.usdc,
+      destinationCurrency: RELAY_HYPERCORE_USDC,
+      outScale: 100n,
+      maxFeeBps: MAX_REFILL_FEE_BPS,
+      allowedTargets: allowed,
+    },
+    refuse,
+  );
 }
 
 function decodeApprove(data: string): { spender: string; amount: bigint } | null {

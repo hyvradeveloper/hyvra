@@ -320,7 +320,15 @@ built (it needs an API key; Rule zero is free APIs only).
   readable float move the amount to the account's next Elysium USDC leaf (leaf status `fallback`).
 - The refill path runs the vault draw (runner key, HypercoreUsdc route, `Draw` event) then a Relay deposit signed by
   the reserve bridge key, after a check of the quote (exact amount, recipient = rewards account, allowed targets, no
-  value, fee at most 3%). A drawn but unbridged amount stays on the reserve bridge key; it is never drawn twice.
+  value, fee at most 3%) and of the deposit it signs (BACKLOG 47): the one `depositErc20` call must name the bridge key
+  as depositor, Elysium USDC, the exact amount and the quote's `protocol.v2.orderId`, and that order must pay exactly
+  the rewards account on HyperCore with a minimum output within 3%, no output calls, refunds only to the bridge key or
+  the rewards account. A drawn but unbridged amount stays on the reserve bridge key; it is never drawn twice.
+- Relay trust (BACKLOG 47, audit r2-L1): Relay's free API has no endpoint that states a request's recipient before the
+  deposit (`/intents/status/v3` answers only `waiting`; `/requests/v3` needs an API key and lists a request only once
+  deposited), so the check binds the deposit call to the order in the quote instead of trusting `details.recipient`.
+  What stays trusted is that Relay's solver settles the order behind that `orderId` as quoted; a compromised Relay
+  could still mis-settle, bounded by one deposit (one epoch's HyperCore route total, or the user's own fund amount).
 - Residual: a fallback after an unclear send relies on the ledger read; a send that lands after the 10 min ledger
   window would be paid twice (once on HyperCore, once as USDC credit), bounded by one leaf.
 
@@ -359,7 +367,7 @@ fallback), or a HyperEVM transaction the user signs in their own wallet.
 | --- | --- | --- | --- |
 | NumberRegistry `accountOf` (todo 05) | pay resolves the recipient on chain when the op is built and transfers USDC to exactly that address; a number never changes owner (no transfer, no admin) | an unregistered number or one owned by a non-Hyvra address is refused | n/a |
 | Number pick | 8 digits from a crypto source by rejection sampling (no modulo bias) in the registry's range 10,000,000 to 99,999,999; free in the index and on chain, held 300 s in Redis so two claims never pick the same one | taken between pick and build: `NUMBER_TAKEN_RETRY`, the next claim picks another | n/a |
-| Relay quote, HyperEVM USDC in (chain-facts F33) | refused unless origin 999 and destination 99901, USDC on both, exact amount, recipient = the account, only `approve` on 999 USDC to and calls into `RELAY_IN_ALLOWED_TARGETS`, no native value, output within 3% | older than 300 s: refused, the user re-quotes; Relay down: the route shows `relay_down` | automatic |
+| Relay quote, HyperEVM USDC in (chain-facts F33) | refused unless origin 999 and destination 99901, USDC on both, exact amount, recipient = the account, only `approve` on 999 USDC to and calls into `RELAY_IN_ALLOWED_TARGETS`, no native value, output within 3%; the one `depositErc20` names the account, 999 USDC, the exact amount and the quote's `orderId`, and that order pays only the account on Elysium with a minimum within 3% (BACKLOG 47) | older than 300 s: refused, the user re-quotes; Relay down: the route shows `relay_down` | automatic |
 | Kyber price guard (swap HYPE or kHYPE in) | the todo 14 guard; minOut from the TWAP less 50 bps; the built calldata passes `assertBuildSafe` (router, `swap`, recipient = the account, tokenIn, amountIn, no fee, minReturn at or above ours); native HYPE must carry exactly `amountIn` as value | guard failing: that swap route shows `price_guard_<reason>`, the others stay | automatic |
 | Frozen account (16) | pay and swap-in refused; receiving USDC (by address or bridge) still works | n/a | admin `unfreezeAccount` |
 | Statement transfer indexer | USDC `Transfer` logs to or from Hyvra accounts up to head - `INDEXER_CONFIRMATIONS` (never reorged); a USDC arrival from outside Hyvra is `fund_in` and its sender is screened (16 `allowFundingSource`, a hit freezes) | RPC gap: the pass fails and retries from the same cursor | n/a |

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { config } from '../../config';
 import { AppError } from '../../lib/errors';
 import { logger } from '../../lib/logger';
+import { assertRelayOrderBinds, RELAY_CHAIN_NAMES } from '../relay/order';
 
 /**
  * Todo 17 R12: fund from HyperEVM. A Relay quote moves USDC on HyperEVM 999 to USDC on Elysium 99901, to the user's
@@ -35,6 +36,8 @@ export const RelayInQuote = z
         timeEstimate: z.number().optional(),
       })
       .passthrough(),
+    // checked by assertRelayOrderBinds (BACKLOG 47)
+    protocol: z.unknown().optional(),
   })
   .passthrough();
 export type RelayInQuote = z.infer<typeof RelayInQuote>;
@@ -109,6 +112,24 @@ export function assertRelayInQuoteIsSafe(
         else if (call.amount > expect.amountMicros) refuse('approve above the amount');
       } else if (!allowed.includes(to)) refuse('call to an unknown contract');
     }
+  // BACKLOG 47: the deposit call and the order it commits to, not only the echoed details.recipient
+  assertRelayOrderBinds(
+    q,
+    q.steps.flatMap((st) => st.items.map((i) => i.data)),
+    {
+      user: expect.account,
+      recipient: expect.account,
+      amountMicros: expect.amountMicros,
+      originChain: RELAY_CHAIN_NAMES.hyperevm,
+      destinationChain: RELAY_CHAIN_NAMES.elysium,
+      originCurrency: s.originUsdc(),
+      destinationCurrency: s.destinationUsdc(),
+      outScale: 1n,
+      maxFeeBps: MAX_RELAY_IN_FEE_BPS,
+      allowedTargets: allowed,
+    },
+    refuse,
+  );
 }
 
 export type RelayInView = {
