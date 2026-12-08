@@ -11,6 +11,8 @@ export const STATEMENT_KINDS = [
   'reload_fee',
   'refund',
   'card_txn',
+  'card_reload',
+  'card_refund',
   'reward_claim',
   'reward_hl',
   'pay_in',
@@ -154,16 +156,20 @@ export async function statementRows(accountId: string, from: Date, to: Date): Pr
     .innerJoin(cards, eq(cards.id, cardTxns.cardId))
     .where(and(eq(cards.accountId, accountId), gte(cardTxns.at, from), lt(cardTxns.at, to)))
     .limit(cap);
-  for (const { t } of txns)
+  for (const { t } of txns) {
+    // BACKLOG 71.4: card_txns keeps the feed's sign (reconcile.ts, rewards/spend.ts): a purchase is negative, a credit
+    // positive. A credit with no merchant category is a reload landing on the card; one with an MCC is a merchant refund.
+    const amount = BigInt(t.amount);
     push({
       at: t.at.toISOString(),
-      kind: 'card_txn',
-      raw: -BigInt(t.amount),
+      kind: amount < 0n ? 'card_txn' : t.mcc === null ? 'card_reload' : 'card_refund',
+      raw: amount,
       decimals: 6,
       asset: t.currency,
       ref: `card:${t.id}`,
       status: t.status,
     });
+  }
 
   const leaves = await db.select().from(rewardLeaves).where(eq(rewardLeaves.accountId, accountId)).limit(cap);
   for (const l of leaves) {

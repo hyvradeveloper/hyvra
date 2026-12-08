@@ -6,7 +6,9 @@ import { closeRedis } from '../../lib/redis';
 import { DEADLINE_SEC } from '../reload/quote';
 import { rewardSettings } from '../rewards/tiers';
 import { addr, makeAccount } from '../risk/testkit';
-import { type RawRow, STATEMENT_KINDS, statement, totalsOf } from './statement';
+import { toCsv } from './csv';
+import { siteRow } from './router';
+import { type RawRow, STATEMENT_KINDS, statement, statementRows, totalsOf } from './statement';
 
 let t: TestDb;
 beforeAll(async () => {
@@ -99,14 +101,35 @@ describe('statements', () => {
       .insert(cards)
       .values({ accountId: a.id, provider: 'mock', status: 'issued' })
       .returning();
-    await t.db.insert(cardTxns).values({
-      id: 'tx1',
-      cardId: card?.id as string,
-      at: new Date(T + 60_000),
-      amount: '9990000',
-      currency: 'USD',
-      status: 'settled',
-    });
+    // BACKLOG 71.4: the feed's sign: a purchase is negative, the reload credit and a merchant refund positive
+    await t.db.insert(cardTxns).values([
+      {
+        id: 'tx1',
+        cardId: card?.id as string,
+        at: new Date(T + 60_000),
+        amount: '-9990000',
+        currency: 'USD',
+        mcc: '5812',
+        status: 'settled',
+      },
+      {
+        id: 'tx0',
+        cardId: card?.id as string,
+        at: new Date(T + 30_000),
+        amount: '20000000',
+        currency: 'USD',
+        status: 'settled',
+      },
+      {
+        id: 'tx2',
+        cardId: card?.id as string,
+        at: new Date(T + 90_000),
+        amount: '1500000',
+        currency: 'USD',
+        mcc: '5812',
+        status: 'settled',
+      },
+    ]);
     await t.db.insert(accountTransfers).values([
       {
         chainId: 99901,
@@ -167,7 +190,9 @@ describe('statements', () => {
       expect(s.rows.map((r) => [r.kind, r.amount, r.asset])).toEqual([
         ['reload', '-50', 'USDC'],
         ['reload_fee', '-0.5', 'USDC'],
+        ['card_reload', '20', 'USD'],
         ['card_txn', '-9.99', 'USD'],
+        ['card_refund', '1.5', 'USD'],
         ['pay_out', '-1', 'USDC'],
         ['pay_in', '12.34', 'USDC'],
         ['reload', '-20', 'USDC'],
@@ -177,7 +202,22 @@ describe('statements', () => {
         ['reward_hl', '0.5', 'USDC'],
       ]);
       expect(s.rows.every((r) => !r.ref.includes(b.id))).toBe(true);
-      expect(s.totals).toEqual({ USDC: '-38.66', USD: '-9.99', HYPE: '0.017' });
+      expect(s.totals).toEqual({ USDC: '-38.66', USD: '11.51', HYPE: '0.017' });
+      // BACKLOG 71.4: the CSV and the site rows carry the same signs: the reload credit is a positive "Reload" row
+      const csv = toCsv(s.rows);
+      expect(csv).toContain(',card_reload,20,USD,card:tx0,settled\r\n');
+      expect(csv).toContain(',card_txn,-9.99,USD,card:tx1,settled\r\n');
+      expect(csv).toContain(',card_refund,1.5,USD,card:tx2,settled\r\n');
+      const site = (await statementRows(a.id, new Date(T - 86_400_000), new Date(T + 86_400_000))).map(
+        siteRow,
+      );
+      const byRef = (ref: string) => site.find((r) => r.ref === ref);
+      expect([byRef('card:tx0')?.title, byRef('card:tx0')?.amount.raw]).toEqual(['Reload', '20000000']);
+      expect([byRef('card:tx1')?.title, byRef('card:tx1')?.amount.raw]).toEqual([
+        'Card purchase',
+        '-9990000',
+      ]);
+      expect([byRef('card:tx2')?.title, byRef('card:tx2')?.amount.raw]).toEqual(['Card refund', '1500000']);
       // the fund_in three days later is outside the range
       expect(s.rows.some((r) => r.kind === 'fund_in')).toBe(false);
     } finally {
