@@ -90,6 +90,13 @@ export async function buildReload(
     }
     if (risk.reason === 'program_paused')
       throw new AppError('UPSTREAM_UNAVAILABLE', 'Reloads are paused. Please try again later.', 503);
+    // BACKLOG 49: the inflow screen could not read; retryable, nothing is frozen
+    if (risk.reason === 'screening_unavailable')
+      throw new AppError(
+        'UPSTREAM_UNAVAILABLE',
+        'We could not finish a safety check. Please try again in a minute.',
+        503,
+      );
     throw new AppError('FORBIDDEN', 'Reloads are paused for this account.');
   }
   const quote = await quoteReload(accountId, amountMicros);

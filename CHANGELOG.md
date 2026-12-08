@@ -7,6 +7,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Risk: the reload-open inflow screen fails closed. If the 24 h inflow sources cannot be read (DB or RPC error),
+  reload open is refused with the retryable reason `screening_unavailable` (HTTP 503, "please try again"), the
+  account is not frozen, and a `screening_unavailable` risk event is logged; the next reload after the read recovers
+  is allowed. Before, the screen was skipped with a warning (BACKLOG 49).
 - Deploy: BURN_KEEPER is a hot role in the GUARDIAN/ADMIN Safe check. `DeployPhase2` re-runs the check on the recorded
   Safes with the burn keeper added, and `verify-deploy.ts` adds the recorded `phase2.args.keeper`, so the burner's
   server key can no longer be a Safe owner (audit r2-L2, BACKLOG 48).

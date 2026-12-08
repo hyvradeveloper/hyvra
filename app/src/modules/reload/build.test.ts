@@ -8,6 +8,7 @@ import { closeRedis } from '../../lib/redis';
 import { reloadEscrowAbi } from '../../shared/abi';
 import type { Call } from '../accounts/userop';
 import { clearCardKeys, fakeEscrow, seedCard } from '../cards/testkit';
+import { riskDeps } from '../risk';
 import { buildDeps, buildReload } from './build';
 import { setEscrow } from './escrow';
 import { quoteDeps } from './quote';
@@ -94,6 +95,24 @@ describe('buildReload', () => {
       ((await buildReload(mine.accountId, mine.card.id, 5_000_000n, false).catch((e) => e)) as AppError).code,
     ).toBe('CONFLICT');
     expect(captured).toHaveLength(0);
+  });
+
+  test('BACKLOG 49: an unreadable inflow screen refuses the build as retryable (503), nothing is prepared', async () => {
+    const { accountId, card } = await seedCard(t.db);
+    const savedSources = riskDeps.inflowSources;
+    riskDeps.inflowSources = async () => {
+      throw new Error('rpc down');
+    };
+    try {
+      const err = (await buildReload(accountId, card.id, 5_000_000n, false).catch((e) => e)) as AppError;
+      expect(err.code).toBe('UPSTREAM_UNAVAILABLE');
+      expect(err.status).toBe(503);
+      expect(captured).toHaveLength(0);
+    } finally {
+      riskDeps.inflowSources = savedSources;
+    }
+    await buildReload(accountId, card.id, 5_000_000n, false);
+    expect(captured).toHaveLength(1);
   });
 
   /** Runs a captured batch against the ledger: approve sets, open spends (an infinite approval is never spent). */

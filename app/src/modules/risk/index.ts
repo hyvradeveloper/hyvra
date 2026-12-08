@@ -16,7 +16,9 @@ export type RiskReason =
   | 'velocity_global'
   | 'frozen'
   | 'country'
-  | 'program_paused';
+  | 'program_paused'
+  /** BACKLOG 49: the inflow screen could not read its sources (DB or RPC); retryable, the account is not frozen */
+  | 'screening_unavailable';
 
 type Ctx = { ipCountry: string | null };
 export type AllowReload = { ok: true } | { ok: false; reason: RiskReason; leftMicros?: bigint };
@@ -65,12 +67,24 @@ async function accountGate(accountId: string, where: string, screenInflow: boole
   const own = await screenFor(accountId, a.address, where);
   if (own) return { ok: false, reason: own };
   if (screenInflow) {
-    let sources: Address[] = [];
+    let sources: Address[];
     try {
       sources = await riskDeps.inflowSources(getAddress(a.address));
     } catch (err) {
-      // the on-chain caps stay the limit; a DB read gap must not stop every reload
-      logger.warn({ err: String(err), accountId }, 'risk: inflow sources unreadable, skipped');
+      // BACKLOG 49: a safety check fails closed. Refuse with a retryable reason (no freeze) and record it.
+      logger.warn({ err: String(err), accountId }, 'risk: inflow sources unreadable, refused');
+      await db
+        .insert(riskEvents)
+        .values({
+          accountId,
+          kind: 'screening_unavailable',
+          detail: { for: where, check: 'inflow', error: String(err).slice(0, 200) },
+          action: 'blocked',
+        })
+        .catch((e) =>
+          logger.error({ err: String(e), accountId }, 'risk: screening_unavailable event not written'),
+        );
+      return { ok: false, reason: 'screening_unavailable' };
     }
     for (const s of sources) {
       const hit = await screenFor(accountId, s, `${where}:inflow`);

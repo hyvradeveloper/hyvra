@@ -72,4 +72,26 @@ describe('screening', () => {
     for (const id of [b.id, c.id, d.id])
       expect((await t.db.select().from(accounts).where(eq(accounts.id, id)))[0]?.frozen).toBe(true);
   });
+
+  test('BACKLOG 49: an unreadable inflow screen refuses reload open (retryable, logged), recovery allows', async () => {
+    const a = await makeAccount(t.db, 5);
+    const { riskDeps } = await import('./index');
+    const saved = riskDeps.inflowSources;
+    riskDeps.inflowSources = async () => {
+      throw new Error('connection terminated');
+    };
+    try {
+      expect(await allowReload(a.id, 10_000_000n)).toEqual({ ok: false, reason: 'screening_unavailable' });
+      expect(await allowReload(a.id, 10_000_000n)).toEqual({ ok: false, reason: 'screening_unavailable' });
+    } finally {
+      riskDeps.inflowSources = saved;
+    }
+    const events = await t.db.select().from(riskEvents).where(eq(riskEvents.kind, 'screening_unavailable'));
+    expect(events).toHaveLength(2);
+    expect(events.every((e) => e.accountId === a.id && e.action === 'blocked')).toBe(true);
+    expect(events[0]?.detail).toMatchObject({ for: 'reload', check: 'inflow' });
+    // retryable: nothing is frozen, and once the read works again the same reload is allowed
+    expect((await t.db.select().from(accounts).where(eq(accounts.id, a.id)))[0]?.frozen).toBe(false);
+    expect(await allowReload(a.id, 10_000_000n)).toEqual({ ok: true });
+  });
 });
