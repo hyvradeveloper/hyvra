@@ -24,5 +24,19 @@
    ],
    "function": "unpause"
   }
+ ],
+ "src/RewardDistributor.sol": [
+  {
+   "access": [
+    "publisher"
+   ],
+   "function": "postEpoch"
+  },
+  {
+   "access": [
+    "guardian"
+   ],
+   "function": "veto"
+  }
  ]
 }

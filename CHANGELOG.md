@@ -11,5 +11,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Repository base: Bun and Hono API with a health route, Postgres and Redis plumbing, RPC pool and keeper helpers.
 - Chain definitions for Elysium (99901), Elysium testnet (99801), HyperEVM (999 and 998) and a local fork (31337).
 - Foundry project (Solidity 0.8.28, evm cancun) with vendored libraries and test mocks.
+- RewardDistributor: multi-asset (USDC, native HYPE, kHYPE) per-epoch Merkle rewards with a 1-hour guardian veto
+  window, fixed per-asset caps per epoch, per-asset solvency against everything still owed, claims anyone may submit
+  that pay only the leaf's account, and a sweep of unclaimed amounts to the RewardVault after 180 days.
 - Repository checks: hygiene gate, privileged-function table generator, invariants document checker, public guard,
   secret scan, static analysis and one local CI script that runs them all.
