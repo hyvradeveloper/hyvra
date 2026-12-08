@@ -1,0 +1,12 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="130" height="272" viewBox="0 0 130 272" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="Letter panel">
+<rect width="130" height="272" rx="12" fill="#E3E4DC"/>
+<g id="Letter &#194;&#183; sliced">
+<path d="M92.7852 195.909V111.054H111V216.817H84.9998L38.2148 131.669V216.817H20V111.054H47.0287L92.7852 195.909Z" fill="#20221F"/>
+<path d="M66.4195 106.296H46.6461L38.2148 90.9516V106.296H20V70.337H47.0287L66.4195 106.296Z" fill="#20221F"/>
+<path d="M111 106.296H92.7852V70.337H111V106.296Z" fill="#20221F"/>
+<path d="M52.7309 65.5758H20V55H47.0287L52.7309 65.5758Z" fill="#20221F"/>
+<path d="M111 65.5758H92.7852V55H111V65.5758Z" fill="#20221F"/>
+</g>
+</g>
+</svg>

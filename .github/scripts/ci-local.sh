@@ -2,7 +2,7 @@
 # Local CI: runs the same jobs, with the same commands, as .github/workflows/ci.yml.
 # The workflow skips itself on a private repository, so this script is the CI for the private repo.
 # Usage: .github/scripts/ci-local.sh [--only job[,job...]] [--list]
-#   jobs: hygiene contracts app guard semgrep gitleaks slither
+#   jobs: hygiene contracts app web guard semgrep gitleaks slither
 # Logs: .ci-local/logs/<timestamp>/<job>.log. Exit 0 only if every selected job passed.
 # A missing scanner binary FAILS its job with the install command (never a silent skip).
 # The app job needs Postgres (hyvra_test) and Redis on localhost; see README Requirements.
@@ -11,7 +11,7 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$root"
 export PATH="$HOME/.foundry/bin:$HOME/.bun/bin:$HOME/.local/bin:/opt/homebrew/bin:$PATH"
 export LC_ALL="${LC_ALL:-en_US.UTF-8}"
-JOBS="hygiene contracts app guard semgrep gitleaks slither"
+JOBS="hygiene contracts app web guard semgrep gitleaks slither"
 only=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -42,6 +42,10 @@ job_contracts() {
 job_app() {
   need bun "curl -fsSL https://bun.sh/install | bash -s bun-v1.4.5" || return 1
   (cd app && bun install --frozen-lockfile --ignore-scripts && bunx tsc --noEmit && bunx biome check . && bun test)
+}
+job_web() {
+  need bun "curl -fsSL https://bun.sh/install | bash -s bun-v1.4.5" || return 1
+  (cd web && bun install --frozen-lockfile --ignore-scripts && bun run lint && bun run typecheck && bun run test && bun run build)
 }
 job_guard() { .githooks/public-guard.sh && bash .github/scripts/guard.test.sh; }
 job_semgrep() { need semgrep "pipx install semgrep==1.181.0" || return 1; bash .github/scripts/semgrep.sh; }

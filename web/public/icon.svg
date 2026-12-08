@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+<title id="title">Hyvra Neobank silver mark</title>
+<desc id="desc">Eight original quadrilateral bars. Current silver palette, charcoal outline and shallow bevel. Transparent background. Full-mark vector asset; use the PNG for the centered avatar layout.</desc>
+<defs>
+<g id="mark"><polygon points="258.83,351.62 310,343.09 275.89,472.49 227.92,482.45"/>
+<polygon points="206.6,337.4 242.84,355.89 141.57,444.05 108.52,426.99"/>
+<polygon points="43.5,304.69 171.42,296.16 184.21,327.45 57.36,338.82"/>
+<polygon points="54.16,168.18 162.89,236.44 155.43,266.3 47.76,200.88"/>
+<polygon points="121.32,81.43 143.7,61.52 186.34,182.4 166.09,199.46"/>
+<polygon points="244.97,27.4 269.49,24.55 236.44,149.69 212.99,153.96"/>
+<polygon points="375.02,58.68 389.95,65.79 292.94,149.69 275.89,145.42"/>
+<polygon points="331.32,172.44 456.04,159.65 463.5,175.29 338.78,185.24"/></g>
+<linearGradient id="silver" gradientUnits="userSpaceOnUse" x1="80" y1="35" x2="430" y2="470">
+<stop offset="0" stop-color="#F3F4EE"/><stop offset=".46" stop-color="#DEDFD9"/><stop offset="1" stop-color="#BFC2BB"/>
+</linearGradient>
+</defs>
+<use href="#mark" transform="translate(4 5)" fill="#656963" stroke="#20221F" stroke-width="3" stroke-linejoin="round"/>
+<use href="#mark" fill="url(#silver)" stroke="#20221F" stroke-width="3" stroke-linejoin="round"/>
+<g fill="none" stroke="#FBFCF8" stroke-opacity=".81" stroke-width="2.1" stroke-linecap="round"><path d="M 228.76999999999998 483.09999999999997 L 259.68 352.27"/><path d="M 109.36999999999999 427.64 L 207.45 338.04999999999995"/><path d="M 44.35 305.34 L 172.26999999999998 296.81"/><path d="M 48.61 201.53 L 156.28 266.95"/><path d="M 122.16999999999999 82.08000000000001 L 166.94 200.11"/><path d="M 213.84 154.61 L 245.82 28.049999999999997"/><path d="M 276.74 146.07 L 375.87 59.33"/><path d="M 332.17 173.09 L 456.89000000000004 160.3"/></g>
+</svg>

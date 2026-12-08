@@ -1,0 +1,547 @@
+/* `source("../")` limits class detection to `src/`. */
+@import "tailwindcss" source("../");
+
+/* ---------------------------------------------------------------------------
+   TIER 1 — PRIMITIVES  (`--raw-*`)
+   Figma variables «Gutter · Tokens» and «Gutter · Responsive» (UI kit
+   9599:7682). Design px are unitless; Tier 2 turns them into lengths.
+   --------------------------------------------------------------------------- */
+:root {
+  --raw-color-paper: #efefe7;
+  --raw-color-ink: #20221f;
+  --raw-color-muted: #60615b;
+  --raw-color-surface: #e3e4dc;
+  --raw-color-line: #d1d2ca;
+  --raw-color-tomato: #bfc2bb;
+  --raw-color-pink: #dedfd9;
+  --raw-color-riso-blue: #656963;
+
+  --raw-duration-fast: 150ms;
+  --raw-duration-normal: 250ms;
+  --raw-duration-200: 200ms;
+  --raw-duration-300: 300ms;
+  --raw-duration-600: 600ms;
+  --raw-duration-400: 400ms;
+  --raw-delay-500: 500ms;
+
+  /* Type, size / line per frame 1440 · 1024 · 768 · 390 (handoff → Шрифты). */
+  --raw-type-display-size-1440: 144;
+  --raw-type-display-size-1024: 104;
+  --raw-type-display-size-768: 88;
+  --raw-type-display-size-390: 64;
+  --raw-type-display-line-1440: 128;
+  --raw-type-display-line-1024: 92;
+  --raw-type-display-line-768: 80;
+  --raw-type-display-line-390: 56;
+  --raw-type-h1-size-1440: 86;
+  --raw-type-h1-size-1024: 64;
+  --raw-type-h1-size-768: 56;
+  --raw-type-h1-size-390: 40;
+  --raw-type-h1-line-1440: 86;
+  --raw-type-h1-line-1024: 64;
+  --raw-type-h1-line-768: 56;
+  --raw-type-h1-line-390: 40;
+  --raw-type-h2-size-1440: 60;
+  --raw-type-h2-size-1024: 48;
+  --raw-type-h2-size-768: 40;
+  --raw-type-h2-size-390: 32;
+  --raw-type-h2-line-1440: 62;
+  --raw-type-h2-line-1024: 49;
+  --raw-type-h2-line-768: 41;
+  --raw-type-h2-line-390: 33;
+  --raw-type-h3-size-1440: 44;
+  --raw-type-h3-size-1024: 36;
+  --raw-type-h3-size-768: 32;
+  --raw-type-h3-size-390: 28;
+  --raw-type-h3-line-1440: 45;
+  --raw-type-h3-line-1024: 37;
+  --raw-type-h3-line-768: 33;
+  --raw-type-h3-line-390: 29;
+  --raw-type-title-l-size-1440: 28;
+  --raw-type-title-l-size-1024: 26;
+  --raw-type-title-l-size-768: 24;
+  --raw-type-title-l-size-390: 22;
+  --raw-type-title-l-line-1440: 31;
+  --raw-type-title-l-line-1024: 29;
+  --raw-type-title-l-line-768: 27;
+  --raw-type-title-l-line-390: 25;
+  --raw-type-title-m-size-1440: 22;
+  --raw-type-title-m-size-1024: 22;
+  --raw-type-title-m-size-768: 20;
+  --raw-type-title-m-size-390: 20;
+  --raw-type-title-m-line-1440: 26;
+  --raw-type-title-m-line-1024: 26;
+  --raw-type-title-m-line-768: 24;
+  --raw-type-title-m-line-390: 24;
+  --raw-type-body-l-size-1440: 20;
+  --raw-type-body-l-size-1024: 20;
+  --raw-type-body-l-size-768: 18;
+  --raw-type-body-l-size-390: 18;
+  --raw-type-body-l-line-1440: 29;
+  --raw-type-body-l-line-1024: 29;
+  --raw-type-body-l-line-768: 26;
+  --raw-type-body-l-line-390: 26;
+  --raw-type-body-m-size-1440: 17;
+  --raw-type-body-m-size-1024: 17;
+  --raw-type-body-m-size-768: 16;
+  --raw-type-body-m-size-390: 16;
+  --raw-type-body-m-line-1440: 26;
+  --raw-type-body-m-line-1024: 26;
+  --raw-type-body-m-line-768: 24;
+  --raw-type-body-m-line-390: 24;
+  --raw-font-size-body-s: 0.875rem; /* 14 */
+  --raw-line-height-body-s: 1.3125rem; /* 21 */
+  --raw-tracking-display: -0.06em;
+  --raw-tracking-h1: -0.05em;
+  --raw-tracking-h2: -0.03em;
+  --raw-tracking-h3: -0.02em;
+  --raw-tracking-title: -0.01em;
+  --raw-tracking-label: 0.04em;
+
+  /* Spacing per frame (handoff → Отступы), unitless px. */
+  --raw-space-margin-1440: 40;
+  --raw-space-margin-1024: 20;
+  --raw-space-margin-768: 20;
+  --raw-space-margin-390: 20;
+  --raw-space-header-1440: 84;
+  --raw-space-header-1024: 84;
+  --raw-space-header-768: 72;
+  --raw-space-header-390: 64;
+  --raw-space-intro-1440: 60;
+  --raw-space-intro-1024: 56;
+  --raw-space-intro-768: 48;
+  --raw-space-intro-390: 40;
+  --raw-space-label-1440: 24;
+  --raw-space-label-1024: 24;
+  --raw-space-label-768: 20;
+  --raw-space-label-390: 16;
+  --raw-space-text-1440: 20;
+  --raw-space-text-1024: 20;
+  --raw-space-text-768: 16;
+  --raw-space-text-390: 16;
+  --raw-space-stack-1440: 64;
+  --raw-space-stack-1024: 56;
+  --raw-space-stack-768: 48;
+  --raw-space-stack-390: 40;
+  --raw-space-section-1440: 128;
+  --raw-space-section-1024: 112;
+  --raw-space-section-768: 96;
+  --raw-space-section-390: 80;
+  --raw-space-footer-top-1440: 40;
+  --raw-space-footer-top-1024: 32;
+  --raw-space-footer-top-768: 32;
+  --raw-space-footer-top-390: 24;
+  --raw-space-footer-bottom-1440: 40;
+  --raw-space-footer-bottom-1024: 24;
+  --raw-space-footer-bottom-768: 32;
+  --raw-space-footer-bottom-390: 24;
+  --raw-space-gutter: 1.25rem; /* 20 */
+  /* Focus ring: 2 px drawn 2 px off the element, so its outer edge is 4 px
+     out — the «отступ 4» box in States 9637:7805 (224×55 around 216×47). */
+  --raw-space-focus: 2px;
+  --raw-space-ceiling: 1920px;
+  --raw-space-strip: 4rem; /* 64 */
+  --raw-border-hairline: 1px;
+  --raw-border-focus: 2px;
+  --raw-radius-none: 0px;
+  --raw-radius-full: 9999px;
+
+  --raw-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* ---------------------------------------------------------------------------
+   TIER 2 — SEMANTIC
+   --------------------------------------------------------------------------- */
+:root {
+  --background: var(--raw-color-paper);
+  --foreground: var(--raw-color-ink);
+  --muted: var(--raw-color-muted);
+  --surface: var(--raw-color-surface);
+  --line: var(--raw-color-line);
+  --tomato: var(--raw-color-tomato);
+  --pink: var(--raw-color-pink);
+  --blue: var(--raw-color-riso-blue);
+  --inverse: var(--raw-color-paper);
+  --focus-ring: var(--raw-color-riso-blue);
+  --menu-surface: var(--raw-color-paper);
+
+  --duration-fast: var(--raw-duration-fast);
+  --duration-normal: var(--raw-duration-normal);
+  --duration-swap: var(--raw-duration-300);
+  --duration-fade: var(--raw-duration-200);
+  --duration-exit: var(--raw-duration-600);
+  /* Link hover: each line 0.4 s; the new one starts 0.1 s after the old one ends. */
+  --duration-line: var(--raw-duration-400);
+  --delay-line: var(--raw-delay-500);
+
+  /* Type: the current frame's Figma value (weights below), scaling with the root. */
+  --text-display-size: calc(var(--raw-type-display-size-390) * var(--raw-w390) + var(--raw-type-display-size-768) * var(--raw-w768) + var(--raw-type-display-size-1024) * var(--raw-w1024) + var(--raw-type-display-size-1440) * var(--raw-w1440));
+  --text-display-leading: calc(var(--raw-type-display-line-390) * var(--raw-w390) + var(--raw-type-display-line-768) * var(--raw-w768) + var(--raw-type-display-line-1024) * var(--raw-w1024) + var(--raw-type-display-line-1440) * var(--raw-w1440));
+  --text-h1-size: calc(var(--raw-type-h1-size-390) * var(--raw-w390) + var(--raw-type-h1-size-768) * var(--raw-w768) + var(--raw-type-h1-size-1024) * var(--raw-w1024) + var(--raw-type-h1-size-1440) * var(--raw-w1440));
+  --text-h1-leading: calc(var(--raw-type-h1-line-390) * var(--raw-w390) + var(--raw-type-h1-line-768) * var(--raw-w768) + var(--raw-type-h1-line-1024) * var(--raw-w1024) + var(--raw-type-h1-line-1440) * var(--raw-w1440));
+  --text-h2-size: calc(var(--raw-type-h2-size-390) * var(--raw-w390) + var(--raw-type-h2-size-768) * var(--raw-w768) + var(--raw-type-h2-size-1024) * var(--raw-w1024) + var(--raw-type-h2-size-1440) * var(--raw-w1440));
+  --text-h2-leading: calc(var(--raw-type-h2-line-390) * var(--raw-w390) + var(--raw-type-h2-line-768) * var(--raw-w768) + var(--raw-type-h2-line-1024) * var(--raw-w1024) + var(--raw-type-h2-line-1440) * var(--raw-w1440));
+  --text-h3-size: calc(var(--raw-type-h3-size-390) * var(--raw-w390) + var(--raw-type-h3-size-768) * var(--raw-w768) + var(--raw-type-h3-size-1024) * var(--raw-w1024) + var(--raw-type-h3-size-1440) * var(--raw-w1440));
+  --text-h3-leading: calc(var(--raw-type-h3-line-390) * var(--raw-w390) + var(--raw-type-h3-line-768) * var(--raw-w768) + var(--raw-type-h3-line-1024) * var(--raw-w1024) + var(--raw-type-h3-line-1440) * var(--raw-w1440));
+  --text-title-l-size: calc(var(--raw-type-title-l-size-390) * var(--raw-w390) + var(--raw-type-title-l-size-768) * var(--raw-w768) + var(--raw-type-title-l-size-1024) * var(--raw-w1024) + var(--raw-type-title-l-size-1440) * var(--raw-w1440));
+  --text-title-l-leading: calc(var(--raw-type-title-l-line-390) * var(--raw-w390) + var(--raw-type-title-l-line-768) * var(--raw-w768) + var(--raw-type-title-l-line-1024) * var(--raw-w1024) + var(--raw-type-title-l-line-1440) * var(--raw-w1440));
+  --text-title-m-size: calc(var(--raw-type-title-m-size-390) * var(--raw-w390) + var(--raw-type-title-m-size-768) * var(--raw-w768) + var(--raw-type-title-m-size-1024) * var(--raw-w1024) + var(--raw-type-title-m-size-1440) * var(--raw-w1440));
+  --text-title-m-leading: calc(var(--raw-type-title-m-line-390) * var(--raw-w390) + var(--raw-type-title-m-line-768) * var(--raw-w768) + var(--raw-type-title-m-line-1024) * var(--raw-w1024) + var(--raw-type-title-m-line-1440) * var(--raw-w1440));
+  --text-body-l-size: calc(var(--raw-type-body-l-size-390) * var(--raw-w390) + var(--raw-type-body-l-size-768) * var(--raw-w768) + var(--raw-type-body-l-size-1024) * var(--raw-w1024) + var(--raw-type-body-l-size-1440) * var(--raw-w1440));
+  --text-body-l-leading: calc(var(--raw-type-body-l-line-390) * var(--raw-w390) + var(--raw-type-body-l-line-768) * var(--raw-w768) + var(--raw-type-body-l-line-1024) * var(--raw-w1024) + var(--raw-type-body-l-line-1440) * var(--raw-w1440));
+  --text-body-m-size: calc(var(--raw-type-body-m-size-390) * var(--raw-w390) + var(--raw-type-body-m-size-768) * var(--raw-w768) + var(--raw-type-body-m-size-1024) * var(--raw-w1024) + var(--raw-type-body-m-size-1440) * var(--raw-w1440));
+  --text-body-m-leading: calc(var(--raw-type-body-m-line-390) * var(--raw-w390) + var(--raw-type-body-m-line-768) * var(--raw-w768) + var(--raw-type-body-m-line-1024) * var(--raw-w1024) + var(--raw-type-body-m-line-1440) * var(--raw-w1440));
+  --text-body-s-size: var(--raw-font-size-body-s);
+  --text-body-s-leading: var(--raw-line-height-body-s);
+  --text-display-tracking: var(--raw-tracking-display);
+  --text-h1-tracking: var(--raw-tracking-h1);
+  --text-h2-tracking: var(--raw-tracking-h2);
+  --text-h3-tracking: var(--raw-tracking-h3);
+  --text-title-tracking: var(--raw-tracking-title);
+  --text-label-tracking: var(--raw-tracking-label);
+
+  /* Stepped spacing: the current layout range's frame value. */
+  --page-margin: calc(var(--raw-space-margin-390) * var(--raw-w390) + var(--raw-space-margin-768) * var(--raw-w768) + var(--raw-space-margin-1024) * var(--raw-w1024) + var(--raw-space-margin-1440) * var(--raw-w1440));
+  --header-height: calc(var(--raw-space-header-390) * var(--raw-w390) + var(--raw-space-header-768) * var(--raw-w768) + var(--raw-space-header-1024) * var(--raw-w1024) + var(--raw-space-header-1440) * var(--raw-w1440));
+  --intro-gap: calc(var(--raw-space-intro-390) * var(--raw-w390) + var(--raw-space-intro-768) * var(--raw-w768) + var(--raw-space-intro-1024) * var(--raw-w1024) + var(--raw-space-intro-1440) * var(--raw-w1440));
+  --label-gap: calc(var(--raw-space-label-390) * var(--raw-w390) + var(--raw-space-label-768) * var(--raw-w768) + var(--raw-space-label-1024) * var(--raw-w1024) + var(--raw-space-label-1440) * var(--raw-w1440));
+  --text-gap: calc(var(--raw-space-text-390) * var(--raw-w390) + var(--raw-space-text-768) * var(--raw-w768) + var(--raw-space-text-1024) * var(--raw-w1024) + var(--raw-space-text-1440) * var(--raw-w1440));
+  --block-stack: calc(var(--raw-space-stack-390) * var(--raw-w390) + var(--raw-space-stack-768) * var(--raw-w768) + var(--raw-space-stack-1024) * var(--raw-w1024) + var(--raw-space-stack-1440) * var(--raw-w1440));
+  --block-padding: calc(var(--raw-space-section-390) * var(--raw-w390) + var(--raw-space-section-768) * var(--raw-w768) + var(--raw-space-section-1024) * var(--raw-w1024) + var(--raw-space-section-1440) * var(--raw-w1440));
+  --footer-top: calc(var(--raw-space-footer-top-390) * var(--raw-w390) + var(--raw-space-footer-top-768) * var(--raw-w768) + var(--raw-space-footer-top-1024) * var(--raw-w1024) + var(--raw-space-footer-top-1440) * var(--raw-w1440));
+  --footer-bottom: calc(var(--raw-space-footer-bottom-390) * var(--raw-w390) + var(--raw-space-footer-bottom-768) * var(--raw-w768) + var(--raw-space-footer-bottom-1024) * var(--raw-w1024) + var(--raw-space-footer-bottom-1440) * var(--raw-w1440));
+  --gutter: var(--raw-space-gutter);
+  --focus-offset: var(--raw-space-focus);
+  --focus-width: var(--raw-border-focus);
+  --ceiling: var(--raw-space-ceiling);
+  --strip: var(--raw-space-strip);
+  --hairline: var(--raw-border-hairline);
+  --pill: var(--raw-radius-full);
+
+  /* The grid: 12 / 12 / 8 / 4 columns. */
+  --col: calc((var(--vw) - 2 * var(--page-margin) - (var(--cols) - 1) * var(--gutter)) / var(--cols));
+  --module: calc(var(--col) + var(--gutter));
+  --screen: 100vh;
+  --screen: 100svh;
+  --motion-appear: var(--raw-ease-out);
+
+  --consent-surface: var(--raw-color-paper);
+  --consent-text: var(--raw-color-ink);
+  --consent-action: var(--raw-color-ink);
+  --consent-action-text: var(--raw-color-paper);
+  --consent-radius: var(--raw-radius-none);
+  --consent-radius-control: var(--pill);
+}
+
+/* ---------------------------------------------------------------------------
+   RANGES — proportional scaling, as on Kelder and Fieldmark (skill
+   `kelder-scaling`, ADR-0036). Each Figma frame is the layout from its width
+   DOWN to the next one, and the whole frame scales with the width:
+     ≤560 → 390 · 561–768 → 768 · 769–1024 → 1024 · 1025–1920 → 1440
+   The root font-size is width × 16 / frame, so at 390 / 768 / 1024 / 1440 a
+   rem is exactly the Figma px / 16; past 1920 it holds (--vw caps at 1920).
+   Tokens are v390·w390 + v768·w768 + v1024·w1024 + v1440·w1440 with design px
+   unitless; the active range's weight is 1/16 rem.
+   --------------------------------------------------------------------------- */
+:root {
+  --vw: 100vw;
+  --vw-full: 100vw;
+  /* Past 1920: the space on each side of the centred 1920 content. */
+  --edge: calc((var(--vw-full) - var(--vw)) / 2);
+  --cols: 4;
+  --frame: 390;
+  --raw-w390: 0.0625rem;
+  --raw-w768: 0rem;
+  --raw-w1024: 0rem;
+  --raw-w1440: 0rem;
+}
+
+@media (width >= 35.0625rem) {
+  :root {
+    --cols: 8;
+    --frame: 768;
+    --raw-w390: 0rem;
+    --raw-w768: 0.0625rem;
+  }
+}
+
+@media (width >= 48.0625rem) {
+  :root {
+    --cols: 12;
+    --frame: 1024;
+    --raw-w768: 0rem;
+    --raw-w1024: 0.0625rem;
+  }
+}
+
+@media (width >= 64.0625rem) {
+  :root {
+    --frame: 1440;
+    --raw-w1024: 0rem;
+    --raw-w1440: 0.0625rem;
+  }
+}
+
+/* Past 1920 every block stays as at 1920, centred; backgrounds, strips and
+   the header run the full width (data-bleed keeps its own content inside). */
+main > section:not([data-bleed]),
+main > div:not([data-bleed]) {
+  max-width: var(--ceiling);
+  margin-inline: auto;
+}
+
+/* The one-screen blocks' 1024 arrangement (hero split, Archive pinned, footer a
+   screen tall) — on 1440, and on 1024 unless the screen is portrait (iPad
+   820 × 1180 takes the 768 arrangement at the 1024 sizes). JS twin: SPLIT in
+   lib/breakpoints.ts. */
+@custom-variant split {
+  @media (width >= 64.0625rem), (width >= 48.0625rem) and (orientation: landscape) {
+    @slot;
+  }
+}
+
+/* Hovers belong to the device: a mouse has them, touch never does. */
+@custom-variant hover {
+  @media (hover: hover) and (pointer: fine) {
+    &:hover {
+      @slot;
+    }
+  }
+}
+
+@custom-variant group-hover {
+  @media (hover: hover) and (pointer: fine) {
+    &:is(:where(.group):hover *) {
+      @slot;
+    }
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   THEME BINDINGS — semantic tokens into Tailwind namespaces.
+   --------------------------------------------------------------------------- */
+@theme inline {
+  --color-*: initial;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-surface: var(--surface);
+  --color-line: var(--line);
+  --color-tomato: var(--tomato);
+  --color-pink: var(--pink);
+  --color-blue: var(--blue);
+  --color-inverse: var(--inverse);
+  --color-focus-ring: var(--focus-ring);
+  --color-menu-surface: var(--menu-surface);
+  --color-transparent: transparent;
+  --color-current: currentColor;
+  --color-consent-surface: var(--consent-surface);
+  --color-consent-text: var(--consent-text);
+  --color-consent-action: var(--consent-action);
+  --color-consent-action-text: var(--consent-action-text);
+  --radius-consent: var(--consent-radius);
+  --radius-consent-control: var(--consent-radius-control);
+  --radius-pill: var(--pill);
+
+  --font-sans: var(--font-schibsted);
+  --font-mono: var(--font-red-hat-mono);
+
+  --text-display: var(--text-display-size);
+  --text-display--line-height: var(--text-display-leading);
+  --text-display--letter-spacing: var(--text-display-tracking);
+  --text-h1: var(--text-h1-size);
+  --text-h1--line-height: var(--text-h1-leading);
+  --text-h1--letter-spacing: var(--text-h1-tracking);
+  --text-h2: var(--text-h2-size);
+  --text-h2--line-height: var(--text-h2-leading);
+  --text-h2--letter-spacing: var(--text-h2-tracking);
+  --text-h3: var(--text-h3-size);
+  --text-h3--line-height: var(--text-h3-leading);
+  --text-h3--letter-spacing: var(--text-h3-tracking);
+  --text-title-l: var(--text-title-l-size);
+  --text-title-l--line-height: var(--text-title-l-leading);
+  --text-title-l--letter-spacing: var(--text-title-tracking);
+  --text-title-m: var(--text-title-m-size);
+  --text-title-m--line-height: var(--text-title-m-leading);
+  --text-title-m--letter-spacing: var(--text-title-tracking);
+  --text-body-l: var(--text-body-l-size);
+  --text-body-l--line-height: var(--text-body-l-leading);
+  --text-body-m: var(--text-body-m-size);
+  --text-body-m--line-height: var(--text-body-m-leading);
+  --text-body-s: var(--text-body-s-size);
+  --text-body-s--line-height: var(--text-body-s-leading);
+  --text-label: var(--text-body-s-size);
+  --text-label--line-height: var(--text-body-s-leading);
+  --text-label--letter-spacing: var(--text-label-tracking);
+
+  --spacing-page: var(--page-margin);
+  --spacing-gutter: var(--gutter);
+  --spacing-header: var(--header-height);
+  --spacing-intro: var(--intro-gap);
+  --spacing-section: var(--block-padding);
+  --spacing-label: var(--label-gap);
+  --spacing-text: var(--text-gap);
+  --spacing-stack: var(--block-stack);
+  --spacing-footer-top: var(--footer-top);
+  --spacing-footer-bottom: var(--footer-bottom);
+  --spacing-focus: var(--focus-offset);
+  --spacing-col: var(--col);
+  --spacing-module: var(--module);
+  --spacing-ceiling: var(--ceiling);
+  --spacing-frame: var(--screen);
+  --spacing-strip: var(--strip);
+  --spacing-hairline: var(--hairline);
+
+  /* Layout ranges: base = 390 (≤560), md = 768 (561–768),
+     lg = 1024 (769–1024), xl = 1440 (1025 up, held past 1920). */
+  --breakpoint-sm: initial;
+  --breakpoint-md: 35.0625rem; /* 561 */
+  --breakpoint-lg: 48.0625rem; /* 769 */
+  --breakpoint-xl: 64.0625rem; /* 1025 */
+  --breakpoint-2xl: initial;
+
+  --leading-display: 1.1;
+  --ease-entrance: cubic-bezier(0.2, 0, 0, 1);
+  --ease-appear: var(--motion-appear);
+}
+
+body {
+  color: var(--foreground);
+  background: var(--background);
+  width: 100%;
+  min-height: 100vh;
+}
+
+@layer base {
+  /* Proportional root (ADR-0036): width × 16 / frame; round() snaps it to
+     exactly 16px at a frame. --vw caps at 1920, so the page holds past it. */
+  html {
+    font-size: calc(var(--vw) * 16 / var(--frame));
+    font-size: round(nearest, calc(var(--vw) * 16 / var(--frame)), 0.001px);
+    overflow-x: clip;
+    background: var(--background);
+    /* The preloader locks scroll with html overflow:hidden. With classic
+       scrollbars (Windows, Linux, PageSpeed) the bar then appeared at the
+       unlock and the page reflowed 15 px narrower: CLS 0.035 on PSI desktop,
+       and a visible jump. The gutter stays reserved (no-op on overlay bars). */
+    scrollbar-gutter: stable;
+  }
+
+  ::selection {
+    background: var(--pink);
+    color: var(--foreground);
+  }
+}
+
+/* While the preloader counts, the page waits invisible under it — from its
+   first reported paint on (`hold`, set by the preloader): the first frame
+   paints the page at rest under the opaque preloader, so the hero photo is
+   the LCP at first paint (obsidian/meta/optimization-history.md). */
+html[data-intro="hold"] :is(main, footer, [data-site-header]) {
+  visibility: hidden;
+}
+/* Only the photo needs to paint at rest: the text column is fitted to the
+   frame after mount (height + zoom), which counted as CLS 0.015 under the
+   preloader on desktop once it painted there. Hidden, a shift is not counted. */
+html[data-intro="loading"] [data-hero-column] {
+  visibility: hidden;
+}
+/* The consent banner shared the preloader's z-50 and, later in the DOM, sat
+   on top of it (owner, 2026-11-24). It waits for the intro to end; the
+   preloader also sits a step higher (z-55) so its fade-out reveals the banner
+   with the page instead of under it. */
+html[data-intro] [data-cookie-banner] {
+  visibility: hidden;
+}
+
+@layer utilities {
+  /* Keyboard focus (States 9637:7805): Riso Blue 2 px, 4 off the element,
+     following its shape (outline follows border-radius). */
+  .focus-ring:focus-visible {
+    outline: var(--focus-width) solid var(--focus-ring);
+    outline-offset: var(--focus-offset);
+  }
+  /* On the Tomato header the ring is Paper (States → header items). */
+  .focus-ring-inverse:focus-visible {
+    outline: var(--focus-width) solid var(--inverse);
+    outline-offset: var(--focus-offset);
+  }
+}
+
+html[data-consent] [data-cookie-banner],
+html:has(meta[name="x-robot-view"]) [data-cookie-banner] {
+  display: none;
+}
+
+@theme inline {
+  --color-muted-foreground: var(--muted);
+  --color-primary: var(--foreground);
+}
+.hyvra-display { font-family: "Times New Roman", Georgia, serif; font-size: min(19vw, 13.2vw, 10.5rem); letter-spacing: -.055em; }
+@media (max-width: 767px) { .hyvra-display { font-size: min(16vw, 6rem); } }
+
+:root { --font-schibsted: "Helvetica Neue", Arial, sans-serif; --font-red-hat-mono: ui-monospace, "SFMono-Regular", monospace; }
+.social-icon { display:grid; place-items:center; inline-size:2.4rem; block-size:2.4rem; border:1px solid var(--line); border-radius:50%; background:var(--background); color:var(--foreground); transition:background .2s,color .2s; }
+.social-icon:hover { background:var(--foreground); color:var(--background); }
+.social-icon svg { width:1rem; height:1rem; }
+.hyvra-dialog { color:var(--foreground); background:var(--background); border:1px solid var(--line); border-radius:1.25rem; box-shadow:0 2rem 6rem #0004; width:min(92vw,27rem); padding:0; margin:auto; }
+.hyvra-dialog::backdrop { background:#20221f99; backdrop-filter:blur(5px); }
+.hyvra-dialog-inner { padding:1.65rem; }
+.hyvra-dialog h2 { font:700 2.1rem/1.08 "Times New Roman",Georgia,serif; margin:.5rem 0 .85rem; }
+.hyvra-dialog p { margin:.25rem 0 .85rem; font-size:1rem; line-height:1.45; }
+.hyvra-dialog-close { display:inline-flex; min-height:2.4rem; align-items:center; padding:0 1rem; border-radius:99px; color:var(--background); background:var(--foreground); font-size:.9rem; }
+.hyvra-dialog form { margin-top:1rem; }
+.hyvra-dialog.video-dialog { width:min(93vw,62rem); max-height:92dvh; overflow:auto; }
+.video-dialog video { display:block; width:100%; aspect-ratio:16/9; background:#20221f; border-radius:.75rem; }
+.video-dialog .video-heading { display:flex; align-items:center; justify-content:space-between; gap:1rem; margin-bottom:1rem; }
+.video-dialog .video-heading h2 { margin:0; font-size:clamp(1.2rem,3vw,2rem); }
+.video-dialog .video-heading form { margin:0; }
+.video-dialog details { margin-top:1rem; font-size:.93rem; }
+.video-dialog summary { cursor:pointer; }
+
+
+.hyvra-route-cover{position:fixed;inset:0;z-index:1000;display:grid;place-items:center;background:var(--background)}
+
+/* Keep editorial copy on a shared reading grid as the art scales to a phone. */
+@media (max-width: 768px) {
+  html:has(.hyvra-landing) {
+    --page-margin: clamp(20px, 6vw, 36px);
+    --reading-inset-start: max(var(--page-margin), env(safe-area-inset-left));
+    --reading-inset-end: max(var(--page-margin), env(safe-area-inset-right));
+  }
+  :is(.hyvra-landing, .hyvra-landing-footer) .px-page {
+    padding-inline: var(--reading-inset-start) var(--reading-inset-end);
+  }
+  .hyvra-landing :is(h2,h3) { text-wrap: balance; }
+  .hyvra-landing p { text-wrap: pretty; }
+  .hyvra-landing #top { min-height: max(570px, 95svh); }
+  .hyvra-landing #stories .text-body-m,
+  .hyvra-landing #topics .text-body-m {
+    font-size: clamp(16px, 3.9vw, 18px); line-height: 1.5; max-inline-size: 52ch;
+  }
+  .hyvra-landing #stories .text-title-l { font-size: clamp(19px, 4.8vw, 24px); line-height: 1.28; }
+  .hyvra-landing #story-01 .flex.items-center.gap-3 {
+    height: auto; flex-wrap: wrap; row-gap: 6px;
+  }
+  .hyvra-landing #topics { --topic-r: clamp(32px, 11vw, 64px); }
+  .hyvra-landing #topics li a {
+    text-align: center; padding: 12px clamp(12px, 3.4vw, 24px); gap: 7px;
+    height: 100%; min-height: clamp(115px, 30vw, 156px);
+  }
+  .hyvra-landing #topics li .text-h3 { font-size: clamp(19px, 5.2vw, 30px); line-height: 1.1; text-wrap: balance; }
+  .hyvra-landing #topics li .text-label { font-size: clamp(10px, 2.65vw, 13px); line-height: 1.35; }
+  .hyvra-landing #topics li .text-label > span { flex-shrink: 0; inline-size: .55em; block-size: .55em; }
+  .hyvra-landing #topics li .text-label { gap: .45em; }
+  .hyvra-landing [data-archive-track] { padding-inline: var(--reading-inset-start) var(--reading-inset-end); }
+  .hyvra-landing-footer .social-icon { width: 44px; height: 44px; }
+}
+@media (max-width: 560px) {
+  .hyvra-landing [data-archive-card] { padding: clamp(14px, 4vw, 20px); }
+  .hyvra-landing [data-archive-card] > div:first-child {
+    display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; height:auto; gap: 4px 10px;
+  }
+  .hyvra-landing [data-archive-card] .archive-mobile-route {
+    display: block; margin: 6px 0 14px; font-size: clamp(10px, 2.9vw, 13px); line-height: 1.45;
+  }
+  .hyvra-landing-footer div:has(> .social-icon) { flex-wrap: wrap; gap: 4px; }
+}

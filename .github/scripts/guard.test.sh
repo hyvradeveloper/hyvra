@@ -15,7 +15,7 @@ ko() { echo "FAIL $1"; fail=1; }
 # (the denylist is the one file that must hold the words).
 sp="spin""dle"; w2="sp""dl"; w3="us""dg"; w4="46""63"; w5="r""hc"; w6="robin""hood"
 hits=$(cd "$root" && git grep -nIiE --untracked -e "$sp" -e "$w2" -e "$w3" -e "$w4" -e "$w5" -e "$w6" -- . \
-  ':!contracts/lib' ':!.githooks/public-guard.denylist' ':!app/bun.lock' | head -5)
+  ':!contracts/lib' ':!.githooks/public-guard.denylist' ':!app/bun.lock' ':!web/bun.lock' | head -5)
 case_name="no_""spin""dle_words"
 if [ -z "$hits" ]; then ok "$case_name"; else ko "$case_name: $hits"; fi
 

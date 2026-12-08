@@ -1,0 +1,13 @@
+# Exact-path exceptions to public-guard.sh, one per line: "<repo path> <check>".
+# <check> is "filetype" or one denylist pattern copied exactly. Each line needs the owner's OK and a reason comment above it.
+# Owner OK 2026-12-07 (site intake, option 1): the team's site ships these two videos verbatim.
+web/public/assets/hero/hyvra-hero.mp4 filetype
+web/public/media/hyvra-walkthrough.mp4 filetype
+# Owner OK 2026-12-07 (site intake, option 1): the site's crawler lists name AI crawlers by their user-agent; code kept verbatim.
+web/src/utils/bot-ua.ts \banthropic\b
+web/src/app/robots.ts \bclaude\b
+web/src/utils/bot-ua.ts \bclaude\b
+web/src/lib/site.ts \bclaude\b
+web/src/app/robots.ts \bchatgpt\b
+web/src/utils/bot-ua.ts \bchatgpt\b
+web/src/lib/site.ts \bchatgpt\b

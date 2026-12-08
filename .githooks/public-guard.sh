@@ -32,8 +32,16 @@ fi
 allow="$(dirname "$deny")/public-guard.allowlist"
 [ -f "$allow" ] || allow=""
 # Repo-relative path of the denylist (empty if it sits outside the repo), so it is not scanned for its own words.
+# Exact-path exceptions (public-guard.exempt next to the denylist), approved by the owner one by one. Each line:
+# "<repo path> <check>" where <check> is "filetype" or one denylist pattern exactly as written there. Exact paths only,
+# no globs: an exception excuses that one file from that one check, every other check still runs on it.
+exempt="$(dirname "$deny")/public-guard.exempt"
+[ -f "$exempt" ] || exempt=""
+is_exempt(){ [ -n "$exempt" ] && grep -vE '^[[:space:]]*(#|$)' "$exempt" | grep -qxF -- "$1 $2"; }
 deny_rel=""
 case "$deny" in "$root_real"/*) deny_rel="${deny#"$root_real"/}";; esac
+exempt_rel=""   # the exception file names denylist words, so it is not scanned for them either
+case "$exempt" in "$root_real"/*) exempt_rel="${exempt#"$root_real"/}";; esac
 
 hits=0
 flag(){ echo "public-guard: $1"; hits=$((hits+1)); }
@@ -42,14 +50,14 @@ files=$(git ls-files -co --exclude-standard | grep -v '^contracts/lib/' || true)
 while IFS= read -r f; do
   [ -z "$f" ] && continue
   case "$f" in
-    *.pdf|*.mp4|*.mov|*.docx|*.key|*.pem) flag "$f: private file type";;
+    *.pdf|*.mp4|*.mov|*.docx|*.key|*.pem) is_exempt "$f" filetype || flag "$f: private file type";;
     docs/*|*/docs/*|plans/*|*/plans/*|todos/*|*/todos/*|*RESUME*|*STATUS.md) flag "$f: private path";;
     .env.example|*/.env.example) ;;
     .env|.env.*|*/.env|*/.env.*) flag "$f: env file must not be committed";;
   esac
 done <<< "$files"
 
-text_files=$(echo "$files" | grep -vE '\.(png|jpg|jpeg|webp|gif|ico|lock|lockb)$' | grep -vxF "${deny_rel:-//none//}" | grep -vxF ".githooks/commit-msg" || true)   # commit-msg lists the AI-tool names the denylist also bans
+text_files=$(echo "$files" | grep -vE '\.(png|jpg|jpeg|webp|gif|ico|lock|lockb)$' | grep -vxF "${deny_rel:-//none//}" | grep -vxF ".githooks/commit-msg" | grep -vxF "${exempt_rel:-//none//}" || true)   # commit-msg lists the AI-tool names the denylist also bans
 if [ -n "$text_files" ]; then
   tmp=$(mktemp "${TMPDIR:-/tmp}/public-guard.XXXXXX")
   # 32-byte hex = possible private key. Allowed only with a marker on the same line, or when every 32-byte hex
@@ -66,7 +74,8 @@ if [ -n "$text_files" ]; then
   if [ -s "$tmp" ]; then cat "$tmp"; hits=$((hits+$(wc -l < "$tmp"))); fi; rm -f "$tmp"
   while IFS= read -r pat; do
     [ -z "$pat" ] && continue
-    m=$(echo "$text_files" | tr '\n' '\0' | xargs -0 grep -nIiE -- "$pat" 2>/dev/null | head -5)
+    m=$(echo "$text_files" | tr '\n' '\0' | xargs -0 grep -nIiE -- "$pat" 2>/dev/null \
+      | while IFS= read -r l; do is_exempt "${l%%:*}" "$pat" || echo "$l"; done | head -5)
     [ -n "$m" ] && { echo "$m" | while IFS= read -r l; do printf "public-guard: denylisted '%s': %s\n" "$pat" "$l"; done; hits=$((hits+1)); }
   done <<< "$patterns"
 fi
