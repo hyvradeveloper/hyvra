@@ -4,6 +4,7 @@ import { RevealGroup, RevealItem } from "@/components/common/reveal";
 import { UnderLine } from "@/components/ui/arrow-link";
 import { Photo, type Frame } from "@/components/ui/photo";
 import { footerData } from "@/data/mocks/footer";
+import { tokenFacts } from "@/lib/token";
 
 import { BackToTop } from "./back-to-top";
 import { SocialButtons } from "@/components/ui/social-buttons";
@@ -44,6 +45,7 @@ const LinkList = ({ links }: { links: { label: string; href: string }[] }) => (
  */
 export const Footer = () => {
   const { menu, newsletter, contact, copyright, privacy, backToTop, issueTile, tiles } = footerData;
+  const token = tokenFacts();
 
   return (
     <footer className="hyvra-landing-footer bg-background">
@@ -94,6 +96,12 @@ export const Footer = () => {
           <p className="md:col-span-2 lg:col-span-1 xl:col-span-2">
             <TextLink href={privacy.href}>{privacy.label}</TextLink>
           </p>
+          {/* The token address, only once the team has set it (src/data/token.ts); nothing before. */}
+          {token && (
+            <p className="col-span-2 break-all normal-case md:col-span-4 lg:col-span-3 xl:col-span-6">
+              <TextLink href={token.href}>{token.address}</TextLink>
+            </p>
+          )}
           <div className="col-span-2 grid grid-cols-2 items-start gap-x-gutter md:col-span-4 md:flex md:justify-between lg:col-span-1 xl:col-span-2">
             <BackToTop label={backToTop} className="justify-self-start whitespace-nowrap" />
           </div>
