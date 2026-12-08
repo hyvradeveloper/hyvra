@@ -10,6 +10,7 @@ import { rewardDistributorAbi } from '../../shared/abi';
 import { computeEpoch, readPool } from '../rewards/engine';
 import { NATIVE } from '../rewards/leaves';
 import { priceGuard } from './guard';
+import { indexerGate } from './indexer-gate';
 import { KYBER_ROUTER, kyberBuild, kyberRoute } from './kyber';
 
 export type Who = 'runner' | 'swap' | 'publisher';
@@ -163,6 +164,13 @@ export const runnerDeps = {
   kyberBuild,
   readPool,
   compute: computeEpoch,
+  /** BACKLOG 37: block time of block n (one RPC read, for the indexer gate). */
+  async blockTime(n: number): Promise<Date> {
+    const b = await publicClient.getBlock({ blockNumber: BigInt(n) });
+    return new Date(Number(b.timestamp) * 1000);
+  },
+  /** BACKLOG 37: has the indexer finalised every block of a window ending at `end`? */
+  indexerSynced: (end: Date) => indexerGate(end, (n) => runnerDeps.blockTime(n)),
   enqueue: async (jobName: string, data: unknown) => {
     await enqueue('money', jobName, data, { jobId: `${jobName}:${JSON.stringify(data)}` });
   },

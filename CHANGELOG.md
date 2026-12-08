@@ -9,6 +9,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Reward engine: the tier is the minimum over the epoch from staking events, not the latest one, so staking just
   before a run and unstaking after it no longer earns the higher tier (audit ind2-L1).
+- Reward runner: a run computes only after the indexer has finalised a block at or after the epoch window end
+  (cursor plus `INDEXER_CONFIRMATIONS`); until then it waits with `indexer_behind` and the next tick retries, and the
+  admin `finalRun` reports the same check. An unstake the indexer had not seen yet can no longer keep the higher tier
+  (BACKLOG 37, ind2-L1 follow-on).
 - Deploy: `DeployPhase1` and `verify-deploy.ts` refuse a GUARDIAN or ADMIN that is not a Safe with threshold of at
   least 2 and distinct owners, or whose owners include the deployer or a hot role (audit ind2-L2). `ALLOW_EOA_ROLES=1`
   (script) and `--allow-eoa-roles` (check) are for anvil and the testnet and are refused on mainnet chain ids.

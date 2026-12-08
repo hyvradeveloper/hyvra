@@ -180,6 +180,7 @@ export function fakeChain(opts: { hypeMicros?: bigint; khypeMicros?: bigint; vau
       };
     },
     readPool: async () => 10_000_000_000n,
+    indexerSynced: async () => ({ ok: true, last: 0, safe: 0, safeAt: null }),
     enqueue: async () => {},
     alert: async () => true,
   };

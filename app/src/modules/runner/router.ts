@@ -5,6 +5,7 @@ import { AppError } from '../../lib/errors';
 import type { Env } from '../../lib/http';
 import { opToJson } from '../accounts/userop';
 import { claimBuild } from './claims';
+import { INDEXER_BEHIND } from './indexer-gate';
 import { readLeavesFile } from './publish';
 import { loadState, startRun } from './run';
 import { runnerDeps } from './steps';
@@ -44,8 +45,11 @@ export const epochsRouter = t.router({
 export const runnerAdminRouter = t.router({
   finalRun: adminProcedure.mutation(async () => {
     const r = await startRun({ final: true });
+    // BACKLOG 37: same indexer check as the daily run; the run is recorded and computes on the first tick after it passes
+    const s = await loadState(r.epoch);
+    const g = s ? await runnerDeps.indexerSynced(new Date(s.window.end)) : null;
     await runnerDeps.enqueue('runner:tick', { epoch: r.epoch });
-    return r;
+    return { ...r, waiting: g && !g.ok ? INDEXER_BEHIND : null };
   }),
   status: adminProcedure.input(epochInput).query(async ({ input }) => {
     const s = await loadState(input.epoch);

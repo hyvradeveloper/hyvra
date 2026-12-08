@@ -260,6 +260,10 @@ Todo 13, `app/src/modules/rewards/`. All amounts are integer micros (USD and USD
   event before the window opens (0 if none), lowered by any staking event inside the window; events after the window
   closes do not count, so a stake made before the run and unstaked after it, or added mid-epoch, earns the higher tier
   only from the next epoch. The indexer records the tier and block time of every staking event in `audit_log`.
+- The runner computes an epoch only after the indexer has applied, at least `INDEXER_CONFIRMATIONS` deep, a block
+  stamped at or after the window end (`runner/indexer-gate.ts`, reading the indexer cursor). Until then the compute
+  step waits with reason `indexer_behind` and the 15-min tick retries; the admin `finalRun` gets the same check and
+  reports `waiting: indexer_behind`. So an unstake in the window's last block is always counted.
 - Pool = `RewardVault` USDC `balanceOf` minus reserved (unpaid HyperCore fallback credits + route totals drawn for an
   epoch not yet posted). The vault balance is the only source; a failed read stops the run (fail closed). Rewards
   never come from user balances (test `engine.test.ts: pool source is the vault only`).

@@ -218,6 +218,8 @@ describe.skipIf(!url)('runner on an Elysium fork', () => {
     const key = (who: Who) => keys[who];
     Object.assign(runnerDeps, savedRunner, {
       now: () => NOW,
+      // the fork run seeds the engine directly; no indexer runs here (the gate has its own tests)
+      indexerSynced: async () => ({ ok: true, last: 0, safe: 0, safeAt: null }),
       addrs: () => ({ vault, distributor: dist, usdc: USDC, khype: KHYPE, router: KYBER_ROUTER }),
       address: (who: Who) => key(who).address,
       async sign(who: Who, tx: { to: Address; data: Hex; value?: bigint }) {

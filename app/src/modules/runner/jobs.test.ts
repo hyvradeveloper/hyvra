@@ -24,6 +24,8 @@ beforeEach(async () => {
   Object.assign(runnerSettings, savedSettings);
   // no step may run in these tests: the first chain read fails loudly
   Object.assign(runnerDeps, saved, {
+    // indexer caught up (the gate has its own tests in indexer-gate.test.ts)
+    indexerSynced: async () => ({ ok: true, last: 0, safe: 0, safeAt: null }),
     readPool: async () => {
       throw new Error('no chain in this test');
     },

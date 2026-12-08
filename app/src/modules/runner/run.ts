@@ -14,6 +14,7 @@ import { leavesFile, type RouteExecution, routeAsset, treeRows } from '../reward
 import { buildRewardTree } from '../rewards/merkle';
 import type { EngineResult, Route } from '../rewards/types';
 import { minOutFor } from './guard';
+import { INDEXER_BEHIND } from './indexer-gate';
 import { assertBuildSafe, isQuoteUnavailable } from './kyber';
 import { KYBER_NATIVE } from './pools';
 import { assertTransition, publishEpoch, setStatus } from './publish';
@@ -246,6 +247,15 @@ export async function advanceRun(epoch: number): Promise<RunStep> {
 
 async function stepCompute(s: RunState): Promise<RunStep> {
   const w = { epoch: s.epoch, start: new Date(s.window.start), end: new Date(s.window.end), final: s.final };
+  // BACKLOG 37: never compute on a partial window (an unseen unstake would keep the higher tier); retried next tick
+  const g = await runnerDeps.indexerSynced(w.end);
+  if (!g.ok) {
+    logger.warn(
+      { epoch: s.epoch, end: s.window.end, ...g },
+      'runner: indexer behind the window end, waiting',
+    );
+    throw new RunDelayed(INDEXER_BEHIND);
+  }
   const pool = await runnerDeps.readPool(s.epoch);
   const r = await runnerDeps.compute(w, pool);
   // R10: the run never pays more than the run cap in USD, credits included
