@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import { S } from "@/content/new-strings";
 import { fromInput, renderNumber, toDisplay } from "@/lib/api/amounts";
-import { api } from "@/lib/api/client";
+import { api, ApiError } from "@/lib/api/client";
 import type { QuoteView } from "@/lib/api/types";
 import { signUserOp } from "@/lib/passkey";
 import { money } from "./account";
@@ -80,18 +80,18 @@ export function ReloadView({ account, refresh, online }: PanelProps) {
   }, [phase, orderId, since, refresh]);
   const refund = () => run(async key => {
     if (!orderId) return;
-    try { const b = await api["reload.refund"]({ orderId }, { key }); await signUserOp(b); setStale(false); } catch (e) { setError(errText(e)); }
+    try { const b = await api["reload.refund"]({ orderId }, { key }); await signUserOp(b); setStale(false); } catch (e) { setError(e instanceof ApiError && e.code === "CONFLICT" ? S.refundNotReady : errText(e)); }
   });
   const status = useQuery(() => api["status.public"]());
-  const paused = status.state === "ready" && status.data.reloadsPaused;
+  const paused = status.state === "ready" && status.data.program.active === "paused";
   const noGas = quote ? !quote.sponsored : false;
-  const available = account.balance ? money(renderNumber(account.balance.balance.raw, account.balance.balance.decimals)) : null;
+  const available = money(renderNumber(account.balance.balances.USDC.raw, account.balance.balances.USDC.decimals));
   return <section className="panel"><h2>Reload your card</h2><p>Keep the same card. Move funds from your account when you need them.</p>
-    {paused && <p className="field-note" role="status">{S.reloadsPaused} {status.state === "ready" ? status.data.pauseReason ?? "" : ""}</p>}
+    {paused && <p className="field-note" role="status">{S.reloadsPaused} {status.state === "ready" ? status.data.program.note : ""}</p>}
     {frozen && <p className="field-note">{S.frozenCard}</p>}
     <form onSubmit={e => { e.preventDefault(); void getQuote(); }}>
       <label>Amount · USDC<input inputMode="decimal" required value={amount} onChange={e => { setAmount(e.target.value); setQuote(null); }} placeholder="0.00" /></label>
-      {available && <p className="field-note">Available: {available} USDC</p>}
+      <p className="field-note">Available: {available} USDC</p>
       <button className="action-secondary" disabled={!online || running || paused || !card}>{S.quoteButton}</button>
     </form>
     {quote && <div data-quote>
@@ -120,7 +120,7 @@ function AutoReload({ account, refresh, notify, online }: PanelProps) {
     if (f === null || t === null || c === null || m === null) return setError(S.badAmount);
     const [F, T, C, M] = [BigInt(f), BigInt(t), BigInt(c), BigInt(m)];
     if (F >= T || C < T - F || M < T - F || M > C) return setError("The target must exceed the floor, and both limits must cover a reload from floor to target. The per-reload limit cannot exceed the daily cap.");
-    if (caps && (M > BigInt(caps.perReload.raw) || C > BigInt(caps.perDay.raw))) return setError(S.autoOverCap);
+    if (caps && (M > BigInt(caps.perReload) || C > BigInt(caps.perAccountDay))) return setError(S.autoOverCap);
     if (!account.card) return;
     try {
       const built = await withFresh(() => api["autoreload.set"]({ cardId: account.card!.id, floor: f, target: t, dailyCap: c, maxPerReload: m }, { key }));

@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, ApiError, idempotencyKey, isMissing } from "@/lib/api/client";
+import { api, ApiError, idempotencyKey } from "@/lib/api/client";
 import type { AccountGet, AutoReloadView, CardView, Me } from "@/lib/api/types";
 
 export type Loadable<T> = { state: "loading" } | { state: "ready"; data: T } | { state: "empty" }
@@ -40,8 +40,8 @@ export function useQuery<T>(load: () => Promise<T>, opts: { isEmpty?: (d: T) => 
 
 export type AccountView = {
   me: Me; card: CardView | null; autoreload: AutoReloadView | null;
-  /** null = account.get is not in the API yet (integrator: API missing) */
-  balance: AccountGet | null;
+  /** account.get: address, USDC and HYPE balances (raw strings), tier, number, frozen. */
+  balance: AccountGet;
 };
 
 export async function loadAccount(): Promise<AccountView> {
@@ -49,7 +49,7 @@ export async function loadAccount(): Promise<AccountView> {
   const [card, autoreload, balance] = await Promise.all([
     api["card.get"](),
     api["autoreload.get"]().catch((e) => { if (e instanceof ApiError && !e.signedOut) return null; throw e; }),
-    api["account.get"]().catch((e) => { if (isMissing(e)) return null; throw e; }),
+    api["account.get"](),
   ]);
   return { me, card, autoreload, balance };
 }

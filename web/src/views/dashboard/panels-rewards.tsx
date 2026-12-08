@@ -7,6 +7,7 @@ import { renderNumber } from "@/lib/api/amounts";
 import { api } from "@/lib/api/client";
 import type { Hex, MenuItem } from "@/lib/api/types";
 import { LinkError, signLink } from "@/lib/hyperlink";
+import { signUserOp } from "@/lib/passkey";
 import { money } from "./account";
 import { Async } from "./async";
 import { errText, type PanelProps } from "./common";
@@ -53,14 +54,15 @@ function HyperLinkPanel({ notify, online, onChange }: { notify: (m: string) => v
     try {
       const ch = await api["hyper.linkChallenge"]({ hyperAddress: address as Hex }, { key });
       const signature = await signLink(ch);
-      await api["hyper.link"]({ hyperAddress: address as Hex, signature, nonce: ch.message.nonce }, { key });
+      const built = await api["hyper.link"]({ hyperAddress: address as Hex, signature, nonce: ch.message.nonce }, { key });
+      await signUserOp(built);
       link.reload(); onChange(); notify("Your destination has been saved.");
     } catch (e) {
       if (e instanceof LinkError) setError({ NO_WALLET: S.linkNoWallet, CHAIN_MISMATCH: S.linkWrongChain, WALLET_NETWORK: S.linkSwitchNetwork, WRONG_SIGNER: S.linkWrongSigner }[e.code]);
       else setError(errText(e));
     }
   });
-  const unlink = () => run(async key => { try { await api["hyper.unlink"](undefined, { key }); link.reload(); onChange(); notify("Destination removed."); } catch (e) { setError(errText(e)); } });
+  const unlink = () => run(async key => { try { await signUserOp(await api["hyper.unlink"](undefined, { key })); link.reload(); onChange(); notify("Destination removed."); } catch (e) { setError(errText(e)); } });
   return <section className="panel"><h2>HyperCore destination</h2><p>Set the address you control for USDC deliveries.</p>
     <Async state={link}>{l => <div>
       {l.linked && <div className="detail-line"><span>{l.verified ? S.linkVerified : S.pending}</span><strong>{l.linked}</strong></div>}

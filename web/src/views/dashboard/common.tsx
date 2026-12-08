@@ -1,4 +1,5 @@
 "use client";
+import { S } from "@/content/new-strings";
 import { api, ApiError } from "@/lib/api/client";
 import { signIn } from "@/lib/passkey";
 import type { StatusPublic } from "@/lib/api/types";
@@ -17,7 +18,8 @@ export async function withFresh<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-export const accountNumber = (n: string | number) => `HYVRA-${String(n).padStart(8, "0")}`;
+/** An account that has not claimed a number yet (account.claimNumber) has none to show. */
+export const accountNumber = (n: string | number | null) => n === null ? S.unavailable : `HYVRA-${String(n).padStart(8, "0")}`;
 
 /** Program caps from status.public (null until known; the server still enforces them). */
 export function useCaps(): StatusPublic["caps"] | null {

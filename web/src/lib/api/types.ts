@@ -1,15 +1,16 @@
 /**
- * Response shapes, written from app/src/api/root.ts (todos 10 to 14). Procedures marked STUB do not exist in
- * the API yet: integrator: API missing. The UI degrades to a stated "not available" state when they 404.
+ * Response shapes, written from the real procedures in app/src/api/root.ts and the routers it mounts (BACKLOG 38):
+ * the API wins. The one procedure with no spec, account.settings, does not exist; the UI keeps its stated
+ * "not available" state when it 404s.
  */
 import type { Amount } from "./amounts";
 
 export type Hex = `0x${string}`;
 export type CardView = { id: string; last4: string; status: "issued" | "frozen" | string; cardRef: string; notice: string | null; soft?: boolean };
-export type Me = { accountId: string; address: Hex; number: string | number; tier: number; frozen: boolean };
+export type Me = { accountId: string; address: Hex; number: string | number | null; tier: number; frozen: boolean };
 export type QuoteView = { amount: string; fee: string; total: string; capLeftAccountDay: string; capLeftGlobalDay: string; deadlineSec: number; sponsored: boolean };
 /** What every money call returns before the passkey signs it (account.prepare, reload.build, autoreload.set, pay.build). */
-export type BuiltUserOp = { prepId?: string; id?: string; challenge: string; hash: Hex; sponsored: boolean; notice?: string | null; orderRef?: string; quote?: QuoteView };
+export type BuiltUserOp = { prepId?: string; id?: string; challenge?: string; hash: Hex; userOp?: Record<string, unknown>; sponsored?: boolean; notice?: string | null; orderRef?: string; quote?: QuoteView };
 export type ReloadStatus = { id: string; status: "none" | "open" | "filled" | "refunded" | string; source: "index" | "chain" };
 export type MenuItem = { asset: string; route: string; offered: boolean; reason?: "needs_link" | "not_offered" };
 export type HistoryRow = { epoch: number; route: string; usdMicros: string; units: string; status: string; scaleE18: string | null; epochStatus: string | null; scaled: boolean; executedPrice?: string; tx?: string };
@@ -17,26 +18,42 @@ export type AutoReloadView = {
   rule: null | { cardId: string; floor: string; target: string; dailyCap: string; maxPerReload: string; status: string; expiresAt: string; sessionKeyAddress: Hex; lastSkip: string | null };
   onChain: null | { installed: boolean | null }; todaySpent: string;
 };
-/** STUB: account.get */
-export type AccountGet = { balance: Amount; number: string };
-/** STUB: fund.routes */
-export type FundRoutes = { ownAddress: Hex; relayFromHyperEvm: { url: string }; swap: { assets: string[]; url: string } };
-/** STUB: pay.lookup / pay.build */
-export type PayLookup = { number: string; display: string };
-export type StatementRow = { id: string; date: string; title: string; category: string; amount: Amount; status: string };
+/** account.get (app/src/modules/accountview): the signed-in account, balances as raw base-unit strings. */
+export type AccountGet = {
+  address: Hex; number: string | null; tier: number; frozen: boolean;
+  balances: { USDC: Amount; HYPE: Amount };
+};
+/** fund.routes: one entry per route; an unavailable one says why. Extra fields depend on the route. */
+export type FundRoute = {
+  id: "usdc_address" | "hyperevm_usdc_relay" | "swap_hype" | "swap_khype";
+  available: boolean; reason?: string; feeEstimate?: string; etaSec?: number;
+  address?: Hex; url?: string; asset?: "HYPE" | "kHYPE";
+};
+/** pay.lookup echoes the number asked for; `found` says whether it exists, `display` is the masked address. */
+export type PayLookup = { number: string; found: boolean; display?: string };
+/** Rows carry their real asset (USDC, HYPE, ...) and the account's chain. */
+export type StatementRow = { id: string; date: string; title: string; category: string; amount: Amount; status: string; kind?: string; ref?: string };
+/** hyper.link and hyper.unlink build a UserOp: send it with account.submit (the challenge is derived from `hash`). */
+export type HyperBuilt = { prepId: string; userOp: Record<string, unknown>; hash: Hex };
 export type LinkTypedData = {
-  domain: { name: string; version: string; chainId: number };
+  domain: { name: string; version: string; chainId: number; verifyingContract: Hex };
   types: Record<string, { name: string; type: string }[]>;
   primaryType: "LinkHyperAddress";
   message: { account: Hex; hyperAddress: Hex; nonce: string };
 };
 export type HyperLink = { linked: Hex | null; verified: boolean; pending: null | { address: Hex; availableAt: string } };
+/** status.public: public, aggregate numbers only. Money is raw USDC micros strings; `stale` marks a held chain read. */
 export type StatusPublic = {
-  binState: string; reloadsPaused: boolean; pauseReason?: string | null;
-  float: { asset: string; raw: string; decimals: number }[];
-  lastRun: null | { epoch: number; at: string; routeTotals: { route: string; raw: string; decimals: number }[]; txHashes: Hex[]; leavesUrl: string };
-  poolSize: Amount; caps: { perReload: Amount; perDay: Amount };
-  paymasterLeftToday: Amount; programStopText: string;
+  program: { active: "primary" | "backup" | "paused"; bin: string | null; note: string };
+  floats: { chain: string; asset: string; balance: string; at: string }[];
+  pool: { vaultUsdc: string; at: string; stale?: true };
+  lastRun: null | { epoch: number; status: string; postedTx: string | null; leavesUrl: string };
+  escrow: { openOrders: number; openUsdc: string; at: string; stale?: true };
+  caps: { perReload: string; perAccountDay: string; globalDay: string; globalDayLeft: string; stale?: true };
+  sponsor: { leftToday: string };
+  /** Seconds since the indexer's last pass; -1 when it has never run. */
+  indexerLagSec: number;
+  generatedAt: string;
 };
 
 type Q<I, O> = { in: I; out: O };
@@ -51,6 +68,7 @@ export type ApiShapes = {
   "account.submit": Q<{ id: string; assertion: unknown }, { userOpHash: Hex } & Record<string, unknown>>;
   "account.opStatus": Q<{ userOpHash: Hex }, { status: string }>;
   "account.get": Q<undefined, AccountGet>;
+  /** No spec and no procedure: always answers "not found". The site keeps its stated unavailable state. */
   "account.settings": Q<{ name: string; notifications: boolean }, { ok: true }>;
   "card.create": Q<undefined, CardView>;
   "card.get": Q<undefined, CardView | null>;
@@ -60,7 +78,7 @@ export type ApiShapes = {
   "reload.quote": Q<{ amount: string }, QuoteView>;
   "reload.build": Q<{ cardId: string; amount: string }, BuiltUserOp & { quote: QuoteView }>;
   "reload.status": Q<{ orderId: string }, ReloadStatus>;
-  /** STUB: reload.refund builds refund(id) for the escrow. integrator: API missing */
+  /** Builds ReloadEscrow.refund(id) for the caller's own order, once its deadline has passed. */
   "reload.refund": Q<{ orderId: string }, BuiltUserOp>;
   "autoreload.get": Q<undefined, AutoReloadView>;
   "autoreload.set": Q<{ cardId: string; floor: string; target: string; dailyCap: string; maxPerReload: string }, BuiltUserOp>;
@@ -68,14 +86,14 @@ export type ApiShapes = {
   "rewards.menu": Q<undefined, MenuItem[]>;
   "rewards.setMix": Q<{ mix: Record<string, number> }, { mix: Record<string, number>; appliesFromEpoch: number }>;
   "rewards.history": Q<undefined, HistoryRow[]>;
-  "fund.routes": Q<undefined, FundRoutes>;
+  "fund.routes": Q<undefined, FundRoute[]>;
   "pay.lookup": Q<{ number: string }, PayLookup>;
   "pay.build": Q<{ number: string; amount: string }, BuiltUserOp>;
   "statements.list": Q<undefined, StatementRow[]>;
-  "statements.csv": Q<undefined, { csv: string }>;
+  "statements.csv": Q<{ from: string; to: string } | undefined, { csv: string; filename: string }>;
   "hyper.get": Q<undefined, HyperLink>;
   "hyper.linkChallenge": Q<{ hyperAddress: Hex }, LinkTypedData>;
-  "hyper.link": Q<{ hyperAddress: Hex; signature: Hex; nonce: string }, HyperLink>;
-  "hyper.unlink": Q<undefined, HyperLink>;
+  "hyper.link": Q<{ hyperAddress: Hex; signature: Hex; nonce: string }, HyperBuilt>;
+  "hyper.unlink": Q<undefined, HyperBuilt>;
   "status.public": Q<undefined, StatusPublic>;
 };

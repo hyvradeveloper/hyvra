@@ -34,7 +34,6 @@ export const S = {
   quoteTotal: "Total", // pending team OK
   confirmReload: "Confirm reload", // pending team OK
   // account
-  balanceUnavailable: "Balance unavailable", // pending team OK
   accountAddress: "Address", // pending team OK
   copy: "Copy", // pending team OK
   copied: "Copied", // pending team OK
@@ -44,6 +43,7 @@ export const S = {
   lookup: "Look up", // pending team OK
   resolved: "Recipient found:", // pending team OK
   selfPay: "You cannot pay your own account number.", // pending team OK
+  recipientNotFound: "No Hyvra account has that number.", // pending team OK
   lookupFirst: "Look up the recipient first.", // pending team OK
   badAmount: "Enter an amount of at least 0.01 with at most two decimal places.", // pending team OK
   settingsUnavailable: "Saving preferences is not available yet.", // pending team OK
@@ -84,7 +84,14 @@ export const S = {
   statusPaymaster: "Gas budget left today", // pending team OK
   statusLeaves: "Leaves file", // pending team OK
   statusPerReload: "Per reload", // pending team OK
-  statusPerDay: "Per day", // pending team OK
   refundNotReady: "Refund is not available yet.", // pending team OK
   statusEpoch: "Epoch", // pending team OK
+  statusRunState: "Run status", // pending team OK
+  statusEscrow: "Reloads in progress", // pending team OK
+  statusPerAccountDay: "Per account per day", // pending team OK
+  statusGlobalDay: "All accounts per day", // pending team OK
+  statusGlobalLeft: "All accounts left today", // pending team OK
+  statusLag: "Indexer delay (seconds)", // pending team OK
+  statusNeverRan: "Not started yet", // pending team OK
+  statusStale: "Last known value", // pending team OK
 } as const;

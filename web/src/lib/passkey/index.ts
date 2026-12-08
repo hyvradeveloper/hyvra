@@ -83,7 +83,7 @@ export async function signIn(): Promise<{ address: Hex }> {
 export async function signUserOp(build: BuiltUserOp): Promise<{ opHash: Hex }> {
   const id = build.prepId ?? build.id;
   if (!id) throw new Error("NO_PREPARED_OP");
-  const cred = await get(build.challenge, undefined, []);
+  const cred = await get(build.challenge ?? build.hash /* hyper.link/unlink send only the hash: it is the challenge */, undefined, []);
   const r = await api["account.submit"]({ id, assertion: assertionJson(cred) });
   return { opHash: r.userOpHash };
 }

@@ -9,3 +9,5 @@ export const API_ORIGIN: string = publicEnv.NEXT_PUBLIC_API_ORIGIN ?? "";
 export const CHAIN_ID: number = publicEnv.NEXT_PUBLIC_CHAIN_ID;
 /** The API serves tRPC at /trpc; the Vercel rewrite maps /api/:path* to it. */
 export const TRPC_BASE: string = API_ORIGIN ? `${API_ORIGIN}/trpc` : "/api/trpc";
+/** A plain (non-tRPC) API path such as the epoch leaves file: same origin goes through the /api rewrite. */
+export const apiUrl = (path: string): string => `${API_ORIGIN || "/api"}${path}`;

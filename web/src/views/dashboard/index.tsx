@@ -12,7 +12,6 @@ import { features as sections, money, tabs, type WorkspaceTab } from "./account"
 import { WorkspacePanel } from "./panels";
 import { AuthGate } from "./auth-gate";
 import { Async } from "./async";
-import { S } from "@/content/new-strings";
 import { renderNumber } from "@/lib/api/amounts";
 import { api } from "@/lib/api/client";
 import { purgeLegacyStorage, useAccount, useOnline, useQuery, type AccountView } from "./state";
@@ -150,7 +149,7 @@ function Workspace({ account, refresh }: { account: AccountView; refresh: () => 
                   </motion.span>
                 ))}
               </div>
-              <div className="big" aria-live="polite"><b>{account.balance ? money(renderNumber(account.balance.balance.raw, account.balance.balance.decimals)) : S.balanceUnavailable}</b><span>USDC</span></div>
+              <div className="big" aria-live="polite"><b>{money(renderNumber(account.balance.balances.USDC.raw, account.balance.balances.USDC.decimals))}</b><span>USDC</span></div>
               <div className="rng" role="group" aria-label="Balance period">
                 {(["D", "W", "M"] as const).map((value) => <button key={value} aria-label={balances[value].period} aria-pressed={range === value} onClick={() => setRange(value)}>{value}</button>)}
               </div>

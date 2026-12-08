@@ -5,7 +5,7 @@ import Link from "next/link";
 import { S } from "@/content/new-strings";
 import { fromInput, renderNumber } from "@/lib/api/amounts";
 import { api, isMissing } from "@/lib/api/client";
-import type { BuiltUserOp, StatementRow } from "@/lib/api/types";
+import type { BuiltUserOp, FundRoute, StatementRow } from "@/lib/api/types";
 import { signUserOp } from "@/lib/passkey";
 import { features, money, type WorkspaceTab } from "./account";
 import { Async } from "./async";
@@ -20,7 +20,7 @@ export function ActivityTable({ rows, filter = "All" }: { rows: StatementRow[]; 
   const shown = rows.filter(t => filter === "All" || t.category === filter);
   return <div className="activity-table"><table><caption className="sr-only">Account transactions</caption><thead><tr><th>Transaction</th><th>Date</th><th>Status</th><th>Amount</th></tr></thead><tbody>
     {shown.map(t => { const neg = t.amount.raw.startsWith("-"); const abs = neg ? t.amount.raw.slice(1) : t.amount.raw;
-      return <tr key={t.id}><td><strong>{t.title}</strong><small>{t.id}</small></td><td>{new Date(t.date).toLocaleDateString("en-GB", { day: "2-digit", month: "short", timeZone: "UTC" })}</td><td><span className="status-pill">{t.status}</span></td><td className="amount">{neg ? "−" : "+"}{money(renderNumber(abs, t.amount.decimals))}<small>USDC</small></td></tr>; })}
+      return <tr key={t.id}><td><strong>{t.title}</strong><small>{t.id}</small></td><td>{new Date(t.date).toLocaleDateString("en-GB", { day: "2-digit", month: "short", timeZone: "UTC" })}</td><td><span className="status-pill">{t.status}</span></td><td className="amount">{neg ? "−" : "+"}{money(renderNumber(abs, t.amount.decimals))}<small>{t.amount.asset}</small></td></tr>; })}
     {!shown.length && <tr><td colSpan={4}>No transactions in this category.</td></tr>}
   </tbody></table></div>;
 }
@@ -33,12 +33,12 @@ function FundPanel({ notify }: PanelProps) {
   const routes = useQuery(() => api["fund.routes"]());
   const [copied, setCopied] = useState(false);
   return <section className="panel"><h2>Add funds</h2><p>Choose the amount to add to your Elysium balance.</p>
-    <Async state={routes}>{r => <div>
-      <div className="detail-line"><span>{S.fundOwn}</span><strong>{r.ownAddress}</strong></div>
-      <button type="button" className="action-secondary" onClick={() => { void navigator.clipboard?.writeText(r.ownAddress); setCopied(true); notify(S.copied); }}>{copied ? S.copied : S.copy}</button>
-      <a className="text-link" href={r.relayFromHyperEvm.url} target="_blank" rel="noreferrer">{S.fundRelay}</a>
-      <a className="text-link" href={r.swap.url} target="_blank" rel="noreferrer">{S.fundSwap}</a>
-    </div>}</Async></section>;
+    <Async state={routes}>{list => { const own = list.find(r => r.id === "usdc_address"); const relay = list.find(r => r.id === "hyperevm_usdc_relay"); const swaps = list.filter(r => r.id.startsWith("swap_")); return <div>
+      {own?.address && <><div className="detail-line"><span>{S.fundOwn}</span><strong>{own.address}</strong></div>
+      <button type="button" className="action-secondary" onClick={() => { void navigator.clipboard?.writeText(own.address!); setCopied(true); notify(S.copied); }}>{copied ? S.copied : S.copy}</button></>}
+      {relay && (relay.available && relay.url ? <a className="text-link" href={relay.url} target="_blank" rel="noreferrer">{S.fundRelay}</a> : <p className="field-note">{S.fundRelay} · {S.unavailable}</p>)}
+      {swaps.map((r: FundRoute) => <p className="field-note" key={r.id}>{S.fundSwap} · {r.asset}{r.available ? "" : ` · ${S.unavailable}`}</p>)}
+    </div>; }}</Async></section>;
 }
 
 function PayPanel({ account, refresh, notify, online }: PanelProps) {
@@ -52,7 +52,7 @@ function PayPanel({ account, refresh, notify, online }: PanelProps) {
   const lookup = () => run(async () => {
     setError(""); setFound(null);
     if (norm === own) return setError(S.selfPay);
-    try { const r = await api["pay.lookup"]({ number: norm }); setFound(r.number); } catch (e) { setError(errText(e)); }
+    try { const r = await api["pay.lookup"]({ number: norm }); if (r.found) setFound(r.number); else setError(S.recipientNotFound); } catch (e) { setError(errText(e)); }
   });
   const send = () => run(async key => {
     setError("");
@@ -88,11 +88,11 @@ function ActivityPanel({ notify, online }: PanelProps) {
   const { run, running } = useAction();
   const exportCsv = () => run(async () => {
     try {
-      const { csv } = await api["statements.csv"]();
+      const { csv, filename } = await api["statements.csv"]();
       const href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
-      const a = document.createElement("a"); a.href = href; a.download = "Hyvra-Statement.csv"; a.click(); setTimeout(() => URL.revokeObjectURL(href), 1000);
+      const a = document.createElement("a"); a.href = href; a.download = filename; a.click(); setTimeout(() => URL.revokeObjectURL(href), 1000);
       notify("Your statement is ready.");
-    } catch (e) { notify(isMissing(e) ? S.unavailable : errText(e)); }
+    } catch (e) { notify(errText(e)); }
   });
   return <section className="panel full-width"><div className="panel-heading"><div><span className="eyebrow">Your account</span><h2>Activity & statements</h2></div><button className="action-secondary" disabled={!online || running} onClick={() => void exportCsv()}>Export statement</button></div>
     <label className="filter-label">Transaction type<select aria-label="Transaction type" value={filter} onChange={e => setFilter(e.target.value)}>{TYPES.map(v => <option key={v}>{v}</option>)}</select></label>
@@ -119,7 +119,7 @@ export function WorkspacePanel({ tab, ...p }: PanelProps & { tab: WorkspaceTab }
   const { account } = p;
   if (tab === "balance") return <div className="workspace-grid">
     <section className="panel balance-panel"><span className="eyebrow">Elysium account</span><h2>Available balance</h2>
-      <p className="account-amount">{account.balance ? <>{money(renderNumber(account.balance.balance.raw, account.balance.balance.decimals))} <small>USDC</small></> : S.balanceUnavailable}</p>
+      <p className="account-amount"><>{money(renderNumber(account.balance.balances.USDC.raw, account.balance.balances.USDC.decimals))} <small>USDC</small></></p>
       <p>Your spending account, separate from your card.</p><div className="detail-line"><span>Account number</span><strong>{accountNumber(account.me.number)}</strong></div></section>
     <FundPanel {...p} /><PayPanel {...p} /><RecentActivity /></div>;
   if (tab === "cards") return <CardPanels {...p} />;

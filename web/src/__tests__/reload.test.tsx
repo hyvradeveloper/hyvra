@@ -4,6 +4,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); vi.clear
 import { describe, expect, it } from "vitest";
 import { S } from "@/content/new-strings";
 import { signUserOp } from "@/lib/passkey";
+import { recordedHyperBuilt } from "./recorded";
 import { FakeError, click, fakeApi, fixtureAccount, renderTab, screen, type, waitFor } from "./helpers";
 
 const quoteOf = (amount: string) => ({ amount, fee: String(Math.floor(Number(amount) * 0.015)), total: String(Math.floor(Number(amount) * 1.015)), capLeftAccountDay: "0", capLeftGlobalDay: "0", deadlineSec: 900, sponsored: true });
@@ -43,6 +44,31 @@ describe("reload", () => {
     expect(screen.queryByText(S.refundButton)).toBeNull();
     await act(async () => { await vi.advanceTimersByTimeAsync(21 * 60_000); });
     await waitFor(() => screen.getByText(S.refundButton));
+  });
+  it("refund sends the order to reload.refund and signs the built op", async () => {
+    const calls = fakeApi({ ...reloadHandlers(() => "open"), "reload.refund": () => recordedHyperBuilt });
+    await quote("10.00");
+    await waitFor(() => screen.getByText(S.confirmReload));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    click(S.confirmReload);
+    await waitFor(() => screen.getByText(S.pending));
+    await act(async () => { await vi.advanceTimersByTimeAsync(21 * 60_000); });
+    await waitFor(() => screen.getByText(S.refundButton));
+    click(S.refundButton);
+    await waitFor(() => expect(calls.find(c => c.proc === "reload.refund")?.input).toEqual({ orderId: "77" }));
+    await waitFor(() => expect(signUserOp).toHaveBeenCalledWith(recordedHyperBuilt));
+  });
+  it("a refund the server refuses before the deadline shows the not-ready string", async () => {
+    fakeApi({ ...reloadHandlers(() => "open"), "reload.refund": () => { throw new FakeError(409, "CONFLICT", "This reload cannot be refunded yet."); } });
+    await quote("10.00");
+    await waitFor(() => screen.getByText(S.confirmReload));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    click(S.confirmReload);
+    await waitFor(() => screen.getByText(S.pending));
+    await act(async () => { await vi.advanceTimersByTimeAsync(21 * 60_000); });
+    await waitFor(() => screen.getByText(S.refundButton));
+    click(S.refundButton);
+    await waitFor(() => screen.getByText(S.refundNotReady));
   });
   it("at cap: exactly 250.00 is accepted", async () => {
     fakeApi(reloadHandlers(() => "open"));

@@ -22,7 +22,7 @@ export async function signLink(challenge: LinkTypedData): Promise<Hex> {
   const accounts = (await w.request({ method: "eth_requestAccounts" })) as string[];
   const want = challenge.message.hyperAddress.toLowerCase();
   if (!accounts.some((a) => a.toLowerCase() === want)) throw new LinkError("WRONG_SIGNER");
-  const typed = { ...challenge, types: { EIP712Domain: [{ name: "name", type: "string" }, { name: "version", type: "string" }, { name: "chainId", type: "uint256" }], ...challenge.types } };
+  const typed = { ...challenge, types: { EIP712Domain: [{ name: "name", type: "string" }, { name: "version", type: "string" }, { name: "chainId", type: "uint256" }, { name: "verifyingContract", type: "address" }], ...challenge.types } };
   const sig = (await w.request({ method: "eth_signTypedData_v4", params: [challenge.message.hyperAddress, JSON.stringify(typed)] })) as Hex;
   return sig;
 }

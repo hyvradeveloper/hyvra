@@ -1,5 +1,5 @@
 /** Amounts are base-unit strings plus decimals. No float maths anywhere (R3). */
-export type Amount = { asset: "USDC"; chainId: number; raw: string; decimals: number };
+export type Amount = { asset: string; chainId: number; raw: string; decimals: number };
 
 const B0 = BigInt(0), B100 = BigInt(100), B10 = BigInt(10);
 const INPUT = /^(\d{1,9})(?:\.(\d{1,2}))?$/;
@@ -23,3 +23,6 @@ export function toDisplay(raw: string, decimals = 6): string {
 
 /** Plain 2-decimal string for `money()` consumers: the only place a number is built, at render. */
 export const renderNumber = (raw: string, decimals = 6): number => Number(toDisplay(raw, decimals));
+
+/** Decimals of the assets the API names without saying (status float rows). USDC is 6, HYPE and kHYPE are 18. */
+export const decimalsOf = (asset: string): number => (asset === "HYPE" || asset === "kHYPE" ? 18 : 6);

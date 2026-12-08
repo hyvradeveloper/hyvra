@@ -1,10 +1,13 @@
 "use client";
 import { S } from "@/content/new-strings";
-import { toDisplay } from "@/lib/api/amounts";
+import { decimalsOf, toDisplay } from "@/lib/api/amounts";
 import { api } from "@/lib/api/client";
+import { apiUrl } from "@/lib/api/origin";
 import { Async } from "@/views/dashboard/async";
 import { useQuery } from "@/views/dashboard/state";
 import "@/views/dashboard/dashboard.css";
+
+const usdc = (raw: string) => toDisplay(raw, 6);
 
 /** Public page: no sign-in. Every status.public field is shown; empty state before the first reward run. */
 export function StatusView() {
@@ -12,23 +15,27 @@ export function StatusView() {
   return <div className="hyvra-dashboard"><div className="app"><main className="main">
     <header className="top"><h1>{S.statusTitle}</h1></header>
     <Async state={st}>{s => <div className="workspace-grid">
-      <section className="panel"><h2>{S.statusBin}</h2><p data-field="bin">{s.binState}</p>
-        {s.reloadsPaused && <p className="field-note" role="status">{S.reloadsPaused} {s.pauseReason ?? ""}</p>}</section>
-      <section className="panel"><h2>{S.statusFloat}</h2>{s.float.map(f => <div className="detail-line" key={f.asset}><span>{f.asset}</span><strong>{toDisplay(f.raw, f.decimals)}</strong></div>)}</section>
+      <section className="panel"><h2>{S.statusBin}</h2><p data-field="bin">{s.program.bin ?? s.program.active}</p>
+        {s.program.active === "paused" && <p className="field-note" role="status">{S.reloadsPaused} {s.program.note}</p>}
+        {s.program.active !== "paused" && s.program.note && <p className="field-note" data-field="stop">{s.program.note}</p>}</section>
+      <section className="panel"><h2>{S.statusFloat}</h2>{s.floats.map(f => <div className="detail-line" key={`${f.chain}:${f.asset}`}><span>{f.chain} · {f.asset}</span><strong>{toDisplay(f.balance, decimalsOf(f.asset))}</strong></div>)}</section>
       <section className="panel"><h2>{S.statusRun}</h2>
         {s.lastRun ? <div data-field="run">
           <div className="detail-line"><span>{S.statusEpoch}</span><strong>{s.lastRun.epoch}</strong></div>
-          <div className="detail-line"><span>{s.lastRun.at}</span><strong /></div>
-          {s.lastRun.routeTotals.map(r => <div className="detail-line" key={r.route}><span>{r.route}</span><strong>{toDisplay(r.raw, r.decimals)}</strong></div>)}
-          {s.lastRun.txHashes.map(h => <p className="field-note" key={h}>{h}</p>)}
-          <a className="text-link" href={s.lastRun.leavesUrl}>{S.statusLeaves}</a>
+          <div className="detail-line"><span>{S.statusRunState}</span><strong>{s.lastRun.status}</strong></div>
+          {s.lastRun.postedTx && <p className="field-note">{s.lastRun.postedTx}</p>}
+          <a className="text-link" href={apiUrl(s.lastRun.leavesUrl)}>{S.statusLeaves}</a>
         </div> : <p data-loadable="empty">{S.statusNoRun}</p>}</section>
-      <section className="panel"><h2>{S.statusPool}</h2><p data-field="pool">{toDisplay(s.poolSize.raw, s.poolSize.decimals)} {s.poolSize.asset}</p></section>
+      <section className="panel"><h2>{S.statusPool}</h2><p data-field="pool">{usdc(s.pool.vaultUsdc)} USDC{s.pool.stale ? ` · ${S.statusStale}` : ""}</p></section>
+      <section className="panel"><h2>{S.statusEscrow}</h2><p data-field="escrow">{s.escrow.openOrders} · {usdc(s.escrow.openUsdc)} USDC{s.escrow.stale ? ` · ${S.statusStale}` : ""}</p></section>
       <section className="panel"><h2>{S.statusCaps}</h2>
-        <div className="detail-line"><span>{S.statusPerReload}</span><strong>{toDisplay(s.caps.perReload.raw, s.caps.perReload.decimals)}</strong></div>
-        <div className="detail-line"><span>{S.statusPerDay}</span><strong>{toDisplay(s.caps.perDay.raw, s.caps.perDay.decimals)}</strong></div></section>
-      <section className="panel"><h2>{S.statusPaymaster}</h2><p data-field="paymaster">{toDisplay(s.paymasterLeftToday.raw, s.paymasterLeftToday.decimals)} {s.paymasterLeftToday.asset}</p></section>
-      <section className="panel full-width"><p data-field="stop">{s.programStopText}</p></section>
+        <div className="detail-line"><span>{S.statusPerReload}</span><strong>{usdc(s.caps.perReload)}</strong></div>
+        <div className="detail-line"><span>{S.statusPerAccountDay}</span><strong>{usdc(s.caps.perAccountDay)}</strong></div>
+        <div className="detail-line"><span>{S.statusGlobalDay}</span><strong>{usdc(s.caps.globalDay)}</strong></div>
+        <div className="detail-line"><span>{S.statusGlobalLeft}</span><strong>{usdc(s.caps.globalDayLeft)}</strong></div>
+        {s.caps.stale && <p className="field-note">{S.statusStale}</p>}</section>
+      <section className="panel"><h2>{S.statusPaymaster}</h2><p data-field="paymaster">{usdc(s.sponsor.leftToday)} USDC</p></section>
+      <section className="panel"><h2>{S.statusLag}</h2><p data-field="lag">{s.indexerLagSec < 0 ? S.statusNeverRan : s.indexerLagSec}</p></section>
     </div>}</Async>
   </main></div></div>;
 }
