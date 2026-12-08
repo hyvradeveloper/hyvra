@@ -1,0 +1,195 @@
+/**
+ * Todo 20c: the shared service harness. Users are real passkey Kernel accounts (09) signed in with a server session;
+ * every write goes through the shipped tRPC app (buildApp, the same Hono + tRPC stack the API runs) in this process,
+ * and every read that the todo calls "the API view" goes to the RUNNING API on the fork (FORK API port) over HTTP, after
+ * the shipped indexer (runOnce) has applied the blocks. Worker jobs (filler, refunder, keeper, runner, delivery) are
+ * called in-process with their shipped code; the worker itself is stopped for the run (exercise.ts).
+ *
+ * Workarounds, each marked on its rows "workaround: BACKLOG 54/55":
+ * - 54: the first sponsored op of a 0-HYPE account fails estimation, so every new account gets 1 HYPE first.
+ * - 55: the live izipay provider refuses the fork's http mock, so cards run in the in-process mock mode (Redis-backed,
+ *   the same adapter interface; "supplier success" = the mock credits at reload time, "supplier failure" = mockControl).
+ * - BACKLOG 51: the API's bundler is Alto without a paymaster on the fork, so this process points the account service
+ *   and the session-key sender at the fork's sponsor proxy (fork VerifyingPaymaster).
+ */
+import { type Address, type Hex, parseEventLogs } from 'viem';
+import { reloadEscrowAbi } from '../../../src/shared/abi';
+import { env, FACTS, rpc } from '../lib';
+import { services } from './account';
+import { bank, type Ctx, USDC } from './ctx';
+
+export const WORKAROUND = 'workaround: BACKLOG 54/55';
+
+export async function harness(c: Ctx) {
+  const base = await services(c);
+  const { svc, newAccount, waitOp, sponsorUrl } = base;
+  const { db } = await import('../../../src/db/client');
+  const schema = await import('../../../src/db/schema');
+  const { eq } = await import('drizzle-orm');
+  const { cardSettings, providerScope } = await import('../../../src/modules/cards/settings');
+  cardSettings.mode = 'mock';
+  const { sessionOpDeps } = await import('../../../src/modules/autoreload/sessionOp');
+  sessionOpDeps.rpc = (async (method: string, params: unknown[]) =>
+    rpc(sponsorUrl, method, params, 1)) as never;
+  sessionOpDeps.client = (() => c.client) as never;
+  const testing = await import('../../../src/api/testing');
+  const app = testing.testApp();
+  const origin = (process.env.CORS_ORIGINS ?? '').split(',')[0] || testing.ORIGIN;
+  const apiUrl = `http://127.0.0.1:${env('API')}`;
+  const { getRedis } = await import('../../../src/lib/redis');
+
+  /** In-process tRPC call (writes). Throws with the tRPC error on a non-200. */
+  async function write<T>(path: string, input: unknown, cookie: string, ip?: string): Promise<T> {
+    const r = await testing.call(app, path, input, { cookie, origin, ...(ip ? { ip } : {}) });
+    if (r.status !== 200) {
+      const e = new Error(`${path} ${r.status}: ${JSON.stringify(r.body).slice(0, 300)}`) as Error & {
+        status?: number;
+        body?: unknown;
+      };
+      e.status = r.status;
+      e.body = r.body;
+      throw e;
+    }
+    return testing.data<T>(r);
+  }
+  /** In-process call that may fail: returns status and body. */
+  const tryWrite = (path: string, input: unknown, cookie: string, type: 'query' | 'mutation' = 'mutation') =>
+    testing.call(app, path, input, { cookie, type, origin });
+
+  /** The running API (port API) over HTTP: a query, as the site sends it. */
+  async function live<T>(
+    path: string,
+    input: unknown,
+    cookie?: string,
+  ): Promise<{ status: number; data: T; ms: number }> {
+    const q = input === undefined ? '' : `?input=${encodeURIComponent(JSON.stringify(input))}`;
+    const t0 = performance.now();
+    const res = await fetch(`${apiUrl}/trpc/${path}${q}`, { headers: cookie ? { cookie } : {} });
+    const ms = Math.round(performance.now() - t0);
+    const body = (await res.json().catch(() => null)) as { result?: { data: T } } | null;
+    return { status: res.status, data: body?.result?.data as T, ms };
+  }
+
+  /** The shipped indexer over every new block; returns the wall time of the passes (spec M4). */
+  async function index(): Promise<number> {
+    const { runOnce, defaultDeps } = await import('../../../src/modules/indexer/indexer');
+    const { config } = await import('../../../src/config');
+    for (let i = 0; i <= config.INDEXER_CONFIRMATIONS; i++) await rpc(c.url, 'evm_mine', []);
+    const t0 = performance.now();
+    const deps = defaultDeps();
+    for (let i = 0; i < 50; i++) {
+      const r = await runOnce(deps);
+      if (r.to >= r.head - config.INDEXER_CONFIRMATIONS || r.logs === 0) break;
+    }
+    // the statements transfer indexer (pay_in, pay_out, fund_in) is its own worker job
+    const { indexTransfers } = await import('../../../src/modules/statements/transfers');
+    for (let i = 0; i < 50; i++) if (!(await indexTransfers())) break;
+    return Math.round(performance.now() - t0);
+  }
+
+  type User = Awaited<ReturnType<typeof newUser>>;
+  /** A signed-in passkey account with USDC and (optionally) an issued, bound card made through card.create. */
+  async function newUser(name: string, opts: { usdc?: number; card?: boolean; fresh?: boolean } = {}) {
+    const a = await newAccount(name);
+    await c.setHype(a.address, 10n ** 18n); // workaround: BACKLOG 54
+    const s = await testing.signIn(db as never, {
+      address: a.address,
+      accountId: a.accountId,
+      fresh: opts.fresh ?? true,
+    });
+    if (opts.usdc) await c.transferUsdc(await bank(c, USDC(opts.usdc + 100)), a.address, USDC(opts.usdc));
+    let cardId = '';
+    let providerCardId = '';
+    let cardRef: Hex = '0x';
+    if (opts.card !== false) {
+      const card = await write<{ id: string }>('card.create', {}, s.cookie);
+      cardId = card.id;
+      const [row] = await db.select().from(schema.cards).where(eq(schema.cards.id, cardId));
+      if (!row?.cardRef || row.status !== 'issued')
+        throw new Error(`card ${cardId} not issued (${row?.status})`);
+      providerCardId = row.providerCardId as string;
+      cardRef = row.cardRef as Hex;
+    }
+    return { ...a, cookie: s.cookie, cardId, providerCardId, cardRef };
+  }
+
+  /** Signs a prepared op with the user's passkey through account.submit and waits for it on chain. */
+  async function submit(u: User, prepId: string, challenge: string) {
+    const r = await write<{ userOpHash: Hex }>(
+      'account.submit',
+      { id: prepId, assertion: u.auth.assert(challenge) },
+      u.cookie,
+    );
+    const s = await waitOp(r.userOpHash);
+    const rc = await svc.currentBundler().receipt(r.userOpHash);
+    if (s.status !== 'success' || !rc) throw new Error(`UserOp ${r.userOpHash} ${s.status}`);
+    return { opHash: r.userOpHash, tx: rc.txHash as Hex };
+  }
+
+  /** The Opened event of a tx (id, amount, fee). */
+  async function opened(tx: Hex) {
+    const rc = await c.client.getTransactionReceipt({ hash: tx });
+    const ev = parseEventLogs({ abi: reloadEscrowAbi as never, logs: rc.logs, eventName: 'Opened' as never });
+    const e = ev[0] as unknown as
+      | { args: { id: bigint; amount: bigint; fee: bigint; cardRef: Hex; orderRef: Hex } }
+      | undefined;
+    if (!e) throw new Error(`no Opened event in ${tx}`);
+    return { ...e.args, gasUsed: rc.gasUsed };
+  }
+
+  /** Escrow USDC balance equals the sum of open orders (amount + fee), read from the chain. */
+  async function escrowConsistent(): Promise<string | null> {
+    const escrow = c.a.reloadEscrow as Address;
+    const next = (await c.read<bigint>(escrow, reloadEscrowAbi, 'nextId').catch(() => 0n)) as bigint;
+    let sum = 0n;
+    for (let i = 1n; i < next; i++) {
+      const o = (await c.read(escrow, reloadEscrowAbi, 'orders', [i])) as unknown as readonly unknown[] & {
+        status?: number;
+        amount?: bigint;
+        fee?: bigint;
+      };
+      const status = Number(o.status ?? (o as readonly unknown[])[1]);
+      if (status === 1) sum += BigInt(o.amount ?? 0n) + BigInt(o.fee ?? 0n);
+    }
+    const bal = await c.usdc(escrow);
+    const openTotal = await c.read<bigint>(escrow, reloadEscrowAbi, 'openTotal');
+    return bal === sum && openTotal === sum
+      ? null
+      : `escrow holds ${bal}, openTotal ${openTotal}, open orders sum ${sum}`;
+  }
+
+  /** Sets the mock card balance (micros) the supplier reports. */
+  async function setCardBalance(providerCardId: string, micros: bigint): Promise<void> {
+    const key = `cards:mock:${providerScope()}:card:${providerCardId}`;
+    const r = getRedis();
+    const card = JSON.parse((await r.get(key)) as string) as { balance: string };
+    card.balance = micros.toString();
+    await r.set(key, JSON.stringify(card));
+  }
+
+  /** The fork's chain time as a Date (refund and keeper passes compare against chain deadlines). */
+  const chainDate = async () => new Date(Number(await c.now()) * 1000);
+
+  return {
+    ...base,
+    db,
+    schema,
+    eq,
+    app,
+    write,
+    tryWrite,
+    live,
+    index,
+    newUser,
+    submit,
+    opened,
+    escrowConsistent,
+    setCardBalance,
+    chainDate,
+    usdc: FACTS.usdc as Address,
+    signIn: testing.signIn,
+    freshIp: testing.freshIp,
+  };
+}
+export type Harness = Awaited<ReturnType<typeof harness>>;
+export type HUser = Awaited<ReturnType<Harness['newUser']>>;

@@ -91,6 +91,7 @@ export class Ctx {
       this.add({ name, kind, status: r.status ?? 'pass', ...r });
     } catch (err) {
       const e = err as Error & { tx?: Hex };
+      if (process.env.FORK_DEBUG) console.error(e.stack);
       this.add({ name, kind, status: 'fail', note: e.message.slice(0, 400), ...(e.tx ? { tx: e.tx } : {}) });
     }
   }

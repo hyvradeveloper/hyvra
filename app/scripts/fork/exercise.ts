@@ -2,6 +2,7 @@
  * Todo 20: every transaction exercised on the Elysium fork (20b: on-chain areas; 20c adds the service areas).
  *   bun run scripts/fork/exercise.ts [--only <area>[,<area>]] [--resume] [--keep-state]
  *   areas (20b): account escrow policy splitter vault distributor registries dos
+ *   areas (20c): reward-run delivery api-reload keeper risk pay statements status
  * Writes .fork/rows/<area>.json (report.ts, 20c, merges them). Each on-chain area runs inside an anvil snapshot and is
  * reverted afterwards (warps, day caps and epochs never leak into the next area or into 20c), unless --keep-state.
  * The worker (filler, refunder, keeper, indexer) is stopped for the run so it cannot race the rows; up.sh restarts it.
@@ -23,8 +24,24 @@ export const AREAS_20B = [
   'dos',
   'policy',
 ] as const;
+/**
+ * 20c: service flows through the API. Order matters: statements and pay read rows dated by chain time against the
+ * wall clock, and the reward run needs the fork clock un-warped (Kyber/RFQ, F28), so every area that warps (the
+ * reward run's veto window at its end, api-reload's 15-min refund) comes after them.
+ */
+export const AREAS_20C = [
+  'statements',
+  'pay',
+  'reward-run',
+  'delivery',
+  'keeper',
+  'risk',
+  'status',
+  'api-reload',
+] as const;
 /** Areas that keep their chain state (their rows are read later, e.g. the passkey account 20c reuses). */
-const KEEP = new Set(['account']);
+// 20c areas keep their state: the indexer's cursor and the DB follow the chain, so an evm_revert would split them
+const KEEP = new Set<string>(['account', ...AREAS_20C]);
 
 type Runner = (c: Ctx) => Promise<void>;
 async function runnerFor(area: string): Promise<Runner> {
@@ -45,8 +62,24 @@ async function runnerFor(area: string): Promise<Runner> {
       return (await import('./exercise/policy')).run;
     case 'dos':
       return (await import('./exercise/dos')).run;
+    case 'api-reload':
+      return (await import('./exercise/services')).apiReload;
+    case 'keeper':
+      return (await import('./exercise/services')).keeper;
+    case 'risk':
+      return (await import('./exercise/services')).risk;
+    case 'pay':
+      return (await import('./exercise/services')).pay;
+    case 'statements':
+      return (await import('./exercise/services')).statementsArea;
+    case 'status':
+      return (await import('./exercise/services')).status;
+    case 'reward-run':
+      return (await import('./exercise/rewardrun')).rewardRun;
+    case 'delivery':
+      return (await import('./exercise/rewardrun')).delivery;
     default:
-      throw new Error(`area ${area} is not part of 20b (20c adds the service areas)`);
+      throw new Error(`unknown area ${area}`);
   }
 }
 
@@ -79,7 +112,7 @@ async function afterRevert(url: string): Promise<void> {
 }
 
 export async function main(argv: string[]): Promise<number> {
-  let only: string[] = [...AREAS_20B];
+  let only: string[] = [...AREAS_20B, ...AREAS_20C];
   let resume = false;
   let keepState = false;
   for (let i = 0; i < argv.length; i++) {
