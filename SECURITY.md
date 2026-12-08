@@ -297,4 +297,11 @@ Todo 13, `app/src/modules/rewards/`. All amounts are integer micros (USD and USD
 
 ## Audit history
 
-None yet.
+No external audit. Internal AI-run grades so far (a pre-audit signal, not a substitute for a human audit); the reports
+are kept in the private project docs:
+
+| Date | Report | Kind | Security grade | Notes |
+| ---- | ------ | ---- | -------------- | ----- |
+| 2026-12-07 | `audit-grade-2026-12-07-quick-1.md` | quick | 8.6 / 10 | findings fixed or accepted before rescore-1 |
+| 2026-12-08 | `audit-grade-2026-12-08-rescore-1.md` | rescore of the fixes | 9.5 / 10 | no open Medium |
+| 2026-12-08 | `audit-grade-2026-12-08-independent-1.md` | independent full grade | 8.9 / 10 | capped by two Mediums (ind1-M1 sponsor self-submit, ind1-M2 session-key gas drain), both fixed after it with regression tests; Lows L1, L2, L4 fixed |
