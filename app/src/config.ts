@@ -261,6 +261,23 @@ const envSchema = z
     TELEGRAM_OPS_CHAT_ID: z.string().default(''),
     /** status.public chain-read cache (seconds). */
     STATUS_CACHE_SEC: z.coerce.number().int().min(1).max(300).default(15),
+    // todo 17: pay a user, statements, fund routes
+    /** USDC on HyperEVM 999 (todo 17 interface; Relay quote check, chain-facts F33). */
+    HYPEREVM_USDC_ADDRESS: address.default('0xb88339CB7199b77E23DB6E890353E22632Ba630f'),
+    /** Relay contracts a HyperEVM -> Elysium USDC quote may call on 999 (chain-facts F33), lowercase, comma list. */
+    RELAY_IN_ALLOWED_TARGETS: z
+      .string()
+      .default('0x4cd00e387622c35bddb9b4c962c136462338bc31')
+      .transform((v) =>
+        v
+          .split(',')
+          .map((x) => x.trim().toLowerCase())
+          .filter(Boolean),
+      ),
+    /** Bridge page the site links for the HyperEVM USDC route (the user signs on 999 in their own wallet). */
+    FUND_RELAY_URL: z.string().default('https://relay.link/bridge/elysium?fromChainId=999'),
+    /** First block the statement transfer indexer reads (0 = DEPLOY_BLOCK). */
+    TRANSFERS_START_BLOCK: z.coerce.number().int().min(0).default(0),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV !== 'production') return;

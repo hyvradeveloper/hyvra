@@ -11,11 +11,15 @@ import { loadSession, tokenFromCookie } from '../modules/auth/service';
 // Todo 12: auto-reload.
 import { autoreloadRouter } from '../modules/autoreload/router';
 import { cardRouter } from '../modules/cards/router';
+// todo 17
+import { fundRouter } from '../modules/fund/router';
 // todo 15
 import { hyperRouter } from '../modules/hyper/router';
 import { readStatus } from '../modules/indexer/cursor';
 // todo 16
 import { notificationsRouter } from '../modules/notifier/router';
+// todo 17
+import { payAccountRouter, payRouter } from '../modules/pay/router';
 import { reloadRouter } from '../modules/reload/router';
 // todo 13
 import { rewardsRouter } from '../modules/rewards/router';
@@ -23,6 +27,8 @@ import { countryOf } from '../modules/risk/geofence';
 import { riskAdminRouter } from '../modules/risk/router';
 // todo 14
 import { epochsRouter, runnerAdminRouter, runnerRewardsRouter } from '../modules/runner/router';
+// todo 17
+import { statementsRouter } from '../modules/statements/router';
 import { statusRouter } from '../modules/status/router';
 import { adminProcedure, type Ctx, t } from './trpc';
 
@@ -42,7 +48,8 @@ const adminRouter = t.router({
 
 export const appRouter = t.router({
   auth: authRouter,
-  account: accountRouter,
+  // todo 17: account.claimNumber
+  account: t.mergeRouters(accountRouter, payAccountRouter),
   card: cardRouter,
   reload: reloadRouter,
   // Todo 12
@@ -57,6 +64,10 @@ export const appRouter = t.router({
   status: statusRouter,
   notifications: notificationsRouter,
   admin: adminRouter,
+  // todo 17
+  pay: payRouter,
+  statements: statementsRouter,
+  fund: fundRouter,
 });
 export type AppRouter = typeof appRouter;
 
@@ -112,6 +123,17 @@ export const ROUTE_AUTH: Record<string, 'public' | 'authed' | 'fresh' | 'admin'>
   'autoreload.set': 'fresh',
   'autoreload.clear': 'fresh',
   'autoreload.get': 'authed',
+  // todo 17
+  'account.claimNumber': 'authed',
+  'pay.lookup': 'authed',
+  'pay.build': 'authed',
+  'statements.range': 'authed',
+  'statements.month': 'authed',
+  'statements.csv': 'authed',
+  'statements.list': 'authed',
+  'fund.routes': 'authed',
+  'fund.relayQuote': 'authed',
+  'fund.swapBuild': 'authed',
 };
 
 /** R14: a mutation must come from a listed Origin (CSRF); reads may come from anywhere CORS allows. */

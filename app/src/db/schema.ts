@@ -582,3 +582,34 @@ export const usdcInflows = pgTable(
     index('usdc_inflows_to_at_idx').on(t.toAddress, t.at),
   ],
 );
+
+// ------------------------------------------------------------- todo 17 (pay, statements, fund)
+
+/**
+ * USDC transfers into or out of a Hyvra account, indexed for statements (pay_in, pay_out, fund_in). Transfers with the
+ * program's own contracts (escrow, distributor, vault) are not stored here: reload_orders and reward_leaves cover them.
+ * Only blocks at or below head - confirmations are indexed, so a row is never rolled back.
+ */
+export const accountTransfers = pgTable(
+  'account_transfers',
+  {
+    chainId: integer('chain_id').notNull(),
+    txHash: text('tx_hash').notNull(),
+    logIndex: integer('log_index').notNull(),
+    accountId: uuid('account_id')
+      .notNull()
+      .references(() => accounts.id),
+    kind: text('kind').notNull(),
+    counterparty: bytea('counterparty').notNull(),
+    /** USDC micros, always positive; `kind` gives the sign. */
+    amount: units('amount').notNull(),
+    blockNumber: bigint('block_number', { mode: 'number' }).notNull(),
+    at: ts('at').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.chainId, t.txHash, t.logIndex, t.accountId] }),
+    isInt('account_transfers_amount', t.amount),
+    check('account_transfers_kind_chk', sql`${t.kind} in ('pay_in', 'pay_out', 'fund_in')`),
+    index('account_transfers_account_at_idx').on(t.accountId, t.at),
+  ],
+);

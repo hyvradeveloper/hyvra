@@ -14,6 +14,9 @@ import riskJobs from '../modules/risk/jobs';
 import runnerJobs from '../modules/runner/jobs';
 // todo 14
 import epochFileRoutes from '../modules/runner/router';
+import statementJobs from '../modules/statements/jobs';
+// todo 17
+import statementCsvRoute from '../modules/statements/router';
 import type { Env } from './http';
 import type { WorkerCtx } from './queue';
 
@@ -26,6 +29,8 @@ export const routeModules: readonly RouteModule[] = [
   health,
   cardWebhooks,
   epochFileRoutes,
+  // todo 17: GET /statements.csv
+  statementCsvRoute,
   mountTrpc,
 ] as const;
 
@@ -44,6 +49,8 @@ export const JOBS = {
   hyper: hyperJobs,
   // todo 16
   risk: riskJobs,
+  // todo 17: statement transfers (pay_in, pay_out, fund_in) and the fund_in screen
+  statements: statementJobs,
 } as const satisfies Record<string, JobModule>;
 export type JobName = keyof typeof JOBS;
 export const JOB_NAMES = Object.keys(JOBS) as JobName[];

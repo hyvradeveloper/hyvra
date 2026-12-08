@@ -233,6 +233,11 @@ return 401 and that non-admin sessions get 403 on admin procedures.
 | `status.public` | public (aggregate numbers only, cached 15 s; no address or account id) | 300/min per IP /64 |
 | `notifications.list`, `notifications.read` | authed (own account only) | |
 | `admin.risk.state`, `admin.risk.pauseCardOrders`, `admin.risk.resumeCardOrders`, `admin.risk.switchProgram`, `admin.risk.freezeAccount`, `admin.risk.unfreezeAccount` | admin (every change is audit-logged and posted to the team chat) | |
+| `account.claimNumber` | authed (one number per account: refused when the index or the chain already has one) | 10/min per account |
+| `pay.lookup` | authed (found or not plus a masked address `0x12…ab34`; never the full address; only numbers owned by a Hyvra account) | 20/min per account and 60/min per IP /64 (number enumeration) |
+| `pay.build` | authed (payer from the session; recipient read from NumberRegistry at build time; refuses amount 0, above the USDC balance, self, frozen payer or recipient, screened recipient) | 20/min per account |
+| `statements.range`, `statements.month`, `statements.csv`, `statements.list`, `GET /statements.csv` | authed (account from the session only, inputs carry dates; at most 366 days and 50,000 rows, 413 above) | 30/min per account |
+| `fund.routes`, `fund.relayQuote`, `fund.swapBuild` | authed (own account; relay quotes checked before they are returned; swap guarded as the runner's) | 30/min per account |
 
 - Levels: `public`; `authed` (a passkey session); `fresh` (a passkey assertion in the last 5 min);
   `admin` (a SIWE session from an EOA listed in `ADMIN_ADDRESSES`, re-checked on every request).
@@ -344,6 +349,22 @@ and pause card orders; the contracts' own caps and pauses stay the real limits.
   the last run. It reads at most six chain values every 15 s and keeps the last good value (with its time and a `stale`
   flag) when a read fails.
 
+## Pay a user, statements, fund routes (todo 17): off chain checks, no privileged key
+
+`app/src/modules/pay/`, `statements/`, `fund/`. No new key and no new contract: every money move is a UserOp the user
+signs with their passkey (sponsored under purposes `number`, `pay`, `fund` within the todo 09 budget, unsponsored
+fallback), or a HyperEVM transaction the user signs in their own wallet.
+
+| Input or control | What it does | Stale or bad value | Who undoes it |
+| --- | --- | --- | --- |
+| NumberRegistry `accountOf` (todo 05) | pay resolves the recipient on chain when the op is built and transfers USDC to exactly that address; a number never changes owner (no transfer, no admin) | an unregistered number or one owned by a non-Hyvra address is refused | n/a |
+| Number pick | 8 digits from a crypto source by rejection sampling (no modulo bias) in the registry's range 10,000,000 to 99,999,999; free in the index and on chain, held 300 s in Redis so two claims never pick the same one | taken between pick and build: `NUMBER_TAKEN_RETRY`, the next claim picks another | n/a |
+| Relay quote, HyperEVM USDC in (chain-facts F33) | refused unless origin 999 and destination 99901, USDC on both, exact amount, recipient = the account, only `approve` on 999 USDC to and calls into `RELAY_IN_ALLOWED_TARGETS`, no native value, output within 3% | older than 300 s: refused, the user re-quotes; Relay down: the route shows `relay_down` | automatic |
+| Kyber price guard (swap HYPE or kHYPE in) | the todo 14 guard; minOut from the TWAP less 50 bps; the built calldata passes `assertBuildSafe` (router, `swap`, recipient = the account, tokenIn, amountIn, no fee, minReturn at or above ours); native HYPE must carry exactly `amountIn` as value | guard failing: that swap route shows `price_guard_<reason>`, the others stay | automatic |
+| Frozen account (16) | pay and swap-in refused; receiving USDC (by address or bridge) still works | n/a | admin `unfreezeAccount` |
+| Statement transfer indexer | USDC `Transfer` logs to or from Hyvra accounts up to head - `INDEXER_CONFIRMATIONS` (never reorged); a USDC arrival from outside Hyvra is `fund_in` and its sender is screened (16 `allowFundingSource`, a hit freezes) | RPC gap: the pass fails and retries from the same cursor | n/a |
+| Statement CSV | RFC 4180 quoting; a cell starting with `= + - @`, tab or CR gets a leading `'` unless it is a plain signed decimal (an amount such as `-12.5`) | n/a | n/a |
+
 ## Accepted risks
 
 | Risk | Why accepted | Mitigation |
@@ -376,6 +397,7 @@ and pause card orders; the contracts' own caps and pauses stay the real limits.
 | Geofence and screening are best effort (todo 16) | IP country is bypassable and the SDN list covers only listed addresses; the spec asks for both and no stronger check exists on a card app with passkey accounts | Fail-safe where it matters (unknown country closes the stock option; a frozen account cannot reload or receive a HyperCore send); the on-chain caps bound any single account; admins can freeze at once |
 | Screening read gap (todo 16, BACKLOG 42) | The 24 h USDC-sender screen reads `usdc_inflows`, which the indexer fills from USDC Transfer logs into accounts known at the start of each pass; a transfer into an address before its account row exists is not indexed, and a read failure must not stop every reload | The screen is skipped with a warning on a read failure; the account's own address is still screened and the on-chain caps still apply; accounts are created at sign-up, before they can be funded through the app |
 | A screening hit freezes the account until an admin reviews it (todo 16) | A false positive costs one user a manual unfreeze; a miss costs a compliance breach | Admin `unfreezeAccount` is immediate; exits (claims, refunds) are never gated |
+| A payer sees whether a number belongs to a Hyvra account (todo 17) | Pay-a-user by number needs a lookup | Masked address only; 20 lookups/min per account and 60/min per IP /64 against enumeration of the 90 million number space |
 
 ## Audit history
 
