@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { type Account, type Address, createWalletClient, custom, erc20Abi, type Hex, keccak256 } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { config, secrets } from '../../config';
@@ -59,6 +60,17 @@ const wallet = (acct: Account) =>
     chain: appChain,
     transport: custom({ request: ({ method, params }) => rpc(method, (params as unknown[]) ?? []) }),
   });
+
+/**
+ * BACKLOG 58 (20c finding 1): BullMQ 6 refuses a custom job id that contains ":" ("Custom Id cannot contain :"), so
+ * the old `${jobName}:${JSON.stringify(data)}` id made the run's hypercore:deliver hand-off (run.ts) and
+ * runner.finalRun's runner:tick throw on every attempt. The id stays deterministic (job name with "-" for ":", then a
+ * sha256 of the data), so a retried step adds the same id and BullMQ keeps one job: the hand-off stays idempotent.
+ */
+export function runnerJobId(jobName: string, data: unknown): string {
+  const digest = createHash('sha256').update(JSON.stringify(data)).digest('hex').slice(0, 32);
+  return `${jobName.replace(/:/g, '-')}-${digest}`;
+}
 
 export const runnerDeps = {
   now: () => new Date(),
@@ -172,7 +184,7 @@ export const runnerDeps = {
   /** BACKLOG 37: has the indexer finalised every block of a window ending at `end`? */
   indexerSynced: (end: Date) => indexerGate(end, (n) => runnerDeps.blockTime(n)),
   enqueue: async (jobName: string, data: unknown) => {
-    await enqueue('money', jobName, data, { jobId: `${jobName}:${JSON.stringify(data)}` });
+    await enqueue('money', jobName, data, { jobId: runnerJobId(jobName, data) });
   },
   alert: (key: string, message: string, details: Record<string, unknown> = {}) =>
     sendAlert(key, 'critical', message, details),

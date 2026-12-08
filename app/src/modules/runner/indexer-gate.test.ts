@@ -3,6 +3,7 @@ import { setupTestDb, type TestDb } from '../../../test/db-setup';
 import { call, data, ORIGIN, signIn, testApp } from '../../api/testing';
 import { config } from '../../config';
 import { accounts, auditLog } from '../../db/schema';
+import { closeQueues, getQueue } from '../../lib/queue';
 import { getRedis } from '../../lib/redis';
 import { settings as authSettings } from '../auth/constants';
 import { writeCursor } from '../indexer/cursor';
@@ -13,7 +14,7 @@ import type { EngineResult, EpochWindow, Tier } from '../rewards/types';
 import { INDEXER_BEHIND, indexerGate } from './indexer-gate';
 import { runnerSettings, tick } from './jobs';
 import { LOCK_KEY, loadState, runToEnd, STEPS, startRun } from './run';
-import { runnerDeps } from './steps';
+import { runnerDeps, runnerJobId } from './steps';
 import { fakeChain } from './testkit';
 
 // BACKLOG 37: the runner computes only after the indexer has finalised a block at or after the window end.
@@ -59,6 +60,7 @@ beforeEach(async () => {
   for (let i = 0; i < 3; i++) await t.db.insert(accounts).values({ id: idOf(i), address: addrOf(i) });
 });
 afterAll(async () => {
+  await closeQueues();
   Object.assign(runnerDeps, saved);
   Object.assign(runnerSettings, savedSettings);
   await t.close();
@@ -135,5 +137,25 @@ describe('indexer gate', () => {
     expect(out.waiting).toBe(INDEXER_BEHIND);
     expect(await runToEnd(out.epoch)).toBeNull();
     expect((await loadState(out.epoch))?.done).toEqual([]);
+  });
+
+  test('BACKLOG 58: finalRun with the real BullMQ enqueue returns 200 and queues one runner:tick', async () => {
+    runnerDeps.enqueue = saved.enqueue;
+    const app = testApp();
+    const addr = '0x00000000000000000000000000000000000ad37b';
+    const savedAdmins = authSettings.adminAddresses;
+    authSettings.adminAddresses = [addr];
+    const admin = await signIn(t.db, { kind: 'admin', address: addr, fresh: true });
+    const r = await call(app, 'runner.finalRun', undefined, { cookie: admin.cookie, origin: ORIGIN }).finally(
+      () => {
+        authSettings.adminAddresses = savedAdmins;
+      },
+    );
+    expect(r.status).toBe(200);
+    const { epoch } = data<{ epoch: number }>(r);
+    const job = await getQueue('money').getJob(runnerJobId('runner:tick', { epoch }));
+    expect(job?.name).toBe('runner:tick');
+    expect(job?.data).toEqual({ epoch });
+    await job?.remove();
   });
 });

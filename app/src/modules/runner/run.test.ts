@@ -3,6 +3,7 @@ import { eq } from 'drizzle-orm';
 import { setupTestDb, type TestDb } from '../../../test/db-setup';
 import { accounts, epochFiles, epochs, kv, rewardLeaves } from '../../db/schema';
 import { AppError } from '../../lib/errors';
+import { closeQueues, getQueue } from '../../lib/queue';
 import { getRedis } from '../../lib/redis';
 import { computeCore } from '../rewards/engine';
 import { acct, addrOf, idOf } from '../rewards/testkit';
@@ -10,7 +11,7 @@ import { rewardSettings } from '../rewards/tiers';
 import type { EngineResult, EpochWindow, Mix } from '../rewards/types';
 import { QUOTE_BELOW_FLOOR } from './kyber';
 import { advanceRun, LOCK_KEY, loadState, runToEnd, STEPS, startRun } from './run';
-import { runnerDeps } from './steps';
+import { runnerDeps, runnerJobId } from './steps';
 import { fakeChain } from './testkit';
 
 let t: TestDb;
@@ -58,6 +59,7 @@ beforeEach(async () => {
   });
 });
 afterAll(async () => {
+  await closeQueues();
   Object.assign(runnerDeps, saved);
   await t.close();
 });
@@ -75,6 +77,41 @@ describe('runner state machine', () => {
     expect(e?.publishedCid).toBe(`sha256:${f?.sha256}`);
     const [credit] = await t.db.select().from(rewardLeaves).where(eq(rewardLeaves.epoch, 0));
     expect(credit?.status).toBe('fallback_paid');
+  });
+
+  test('BACKLOG 58: the hand-off enqueues hypercore:deliver on real BullMQ, once across a crash and retry', async () => {
+    runnerDeps.enqueue = saved.enqueue;
+    // one linked account takes its share on HyperCore, so the run has a hypercore:USDC total to hand off
+    runnerDeps.compute = async (w: EpochWindow, p: bigint) => {
+      const accts = Array.from({ length: N }, (_, i) =>
+        acct(i, BigInt(10_000_000 + i * 1_000_003), i === 1 ? { linked: true } : {}),
+      );
+      const mixes = new Map<string, Mix>(
+        accts.map((a, i) => [a.accountId, i === 1 ? { USDC_HL: 100 } : { HYPE: 50, USDC: 50 }]),
+      );
+      return { window: w, ...computeCore(accts, mixes, p, 2_000_000_000n) };
+    };
+    const epoch = await start();
+    const id = runnerJobId('hypercore:deliver', { epoch });
+    await (await getQueue('money').getJob(id))?.remove();
+    let crashed = false;
+    runnerDeps.beforeCommit = (s) => {
+      if (s === 'hypercore_handed_off' && !crashed) {
+        crashed = true;
+        throw new Error('crash');
+      }
+    };
+    try {
+      // the enqueue ran, then the step's commit crashed; the retry enqueues the same id again
+      await expect(runToEnd(epoch)).rejects.toThrow('crash');
+      expect(await runToEnd(epoch)).toBe('hypercore_handed_off');
+      const jobs = await getQueue('money').getJobs(['waiting', 'delayed', 'prioritized']);
+      const mine = jobs.filter((j) => j.name === 'hypercore:deliver' && j.data?.epoch === epoch);
+      expect(mine).toHaveLength(1);
+      expect(mine[0]?.id).toBe(id);
+    } finally {
+      await (await getQueue('money').getJob(id))?.remove();
+    }
   });
 
   for (let i = 0; i < STEPS.length; i++) {
