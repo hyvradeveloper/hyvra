@@ -137,6 +137,21 @@ contract HYVRStakingTest is StakingBase {
         new HYVRStaking(u, u, vault, DELAY, T1, T2, T3);
     }
 
+    /// Audit rescore-1 I-4: unstakeDelay is bounded to [0, 7 days]; both edges deploy, 7 days + 1 s reverts.
+    function test_I4_UnstakeDelayBounded() public {
+        IERC20 h = IERC20(address(hyvr));
+        IERC20 u = IERC20(address(usdc));
+        HYVRStaking s0 = new HYVRStaking(h, u, vault, 0, T1, T2, T3);
+        assertEq(s0.unstakeDelay(), 0);
+        HYVRStaking s7 = new HYVRStaking(h, u, vault, 7 days, T1, T2, T3);
+        assertEq(s7.unstakeDelay(), 7 days);
+        assertEq(s7.MAX_UNSTAKE_DELAY(), 7 days);
+        vm.expectRevert(IHYVRStaking.BadConfig.selector);
+        new HYVRStaking(h, u, vault, 7 days + 1, T1, T2, T3);
+        vm.expectRevert(IHYVRStaking.BadConfig.selector);
+        new HYVRStaking(h, u, vault, type(uint64).max, T1, T2, T3);
+    }
+
     // ---------------------------------------------------------------- R2
 
     function test_TierBoundaries() public {

@@ -22,6 +22,8 @@ interface IHYVRStaking {
     error BadThresholds();
     error ZeroAddress();
     error NoCode();
+    /// @notice Constructor got an unstake delay above `MAX_UNSTAKE_DELAY` (7 days).
+    error BadConfig();
     /// @notice Constructor got the same address for the staked token and USDC (perks release would move stakes).
     error SameToken();
 

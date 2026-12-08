@@ -16,6 +16,9 @@ import {IHYVRStaking} from "./interfaces/IHYVRStaking.sol";
 contract HYVRStaking is IHYVRStaking, ReentrancyGuardTransient {
     using SafeERC20 for IERC20;
 
+    /// @notice Upper bound on `unstakeDelay` (audit rescore-1 I-4): a typo cannot lock exits for longer than a week.
+    uint64 public constant MAX_UNSTAKE_DELAY = 7 days;
+
     struct Stake {
         uint256 active;
         uint256 pending;
@@ -65,6 +68,9 @@ contract HYVRStaking is IHYVRStaking, ReentrancyGuardTransient {
         // releasePerksToVault moves the whole USDC balance: if the staked token were USDC it would move the stakes.
         if (address(hyvrToken_) == address(usdc_)) revert SameToken();
         if (t1 == 0 || t1 >= t2 || t2 >= t3) revert BadThresholds();
+        // [0, 7 days]: 0 lets exits complete at once; the config sets 1 h. The bound stops a typo (say seconds read as
+        // ms) from trapping stakes past the 2-day life with no owner to fix it.
+        if (unstakeDelay_ > MAX_UNSTAKE_DELAY) revert BadConfig();
         _hyvrToken = address(hyvrToken_);
         tokenDecimals = IERC20Metadata(address(hyvrToken_)).decimals();
         usdc = address(usdc_);
