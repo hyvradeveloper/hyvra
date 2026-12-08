@@ -29,10 +29,7 @@ type RpcOp = Record<string, Hex | undefined>;
 const big = (v: Hex | undefined) => BigInt(v ?? '0x0');
 const u128 = (v: bigint) => pad(toHex(v), { size: 16 });
 
-async function sponsor(op: RpcOp, entryPoint: string) {
-  if (entryPoint.toLowerCase() !== FACTS.entryPoint.toLowerCase()) throw new Error('unknown entry point');
-  const block = await rpc<{ timestamp: Hex }>(ely, 'eth_getBlockByNumber', ['latest', false]);
-  const validUntil = Number(BigInt(block.timestamp)) + VALID_SEC;
+async function signFor(op: RpcOp, validUntil: number) {
   const validAfter = 0;
   const initCode = op.factory && op.factory !== '0x' ? concat([op.factory, op.factoryData ?? '0x']) : '0x';
   const accountGasLimits = concat([u128(big(op.verificationGasLimit)), u128(big(op.callGasLimit))]);
@@ -80,6 +77,34 @@ async function sponsor(op: RpcOp, entryPoint: string) {
     ]),
     paymasterVerificationGasLimit: toHex(PM_VERIFICATION_GAS),
     paymasterPostOpGasLimit: toHex(PM_POSTOP_GAS),
+  };
+}
+
+/**
+ * Todo 20b: like Pimlico, an op sent without gas limits (the auto-reload session op, sessionOp.ts) is estimated here
+ * with the paymaster attached (the policy refuses an op without its paymaster even in simulation), then signed with
+ * the estimated limits, which are returned with the paymaster fields. An op that already carries limits (the passkey
+ * path, service.prepareUserOp) is signed as sent, unchanged from 20a.
+ */
+async function sponsor(op: RpcOp, entryPoint: string) {
+  if (entryPoint.toLowerCase() !== FACTS.entryPoint.toLowerCase()) throw new Error('unknown entry point');
+  const block = await rpc<{ timestamp: Hex }>(ely, 'eth_getBlockByNumber', ['latest', false]);
+  const validUntil = Number(BigInt(block.timestamp)) + VALID_SEC;
+  if (big(op.callGasLimit) !== 0n && big(op.verificationGasLimit) !== 0n) return signFor(op, validUntil);
+  // a well-formed paymaster signature over the unestimated op: it fails verification (SIG_VALIDATION_FAILED, no revert)
+  const draft = { ...op, ...(await signFor(op, validUntil)) };
+  const g = await rpc<Record<string, Hex>>(alto, 'eth_estimateUserOperationGas', [draft, entryPoint], 1);
+  const est: RpcOp = {
+    ...op,
+    callGasLimit: g.callGasLimit,
+    verificationGasLimit: g.verificationGasLimit,
+    preVerificationGas: g.preVerificationGas,
+  };
+  return {
+    ...(await signFor(est, validUntil)),
+    callGasLimit: est.callGasLimit,
+    verificationGasLimit: est.verificationGasLimit,
+    preVerificationGas: est.preVerificationGas,
   };
 }
 
