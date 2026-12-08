@@ -7,6 +7,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Runner (deep review SR-L2): when a later part of a split swap still fails its guard after the retry window, the
+  parts that never ran fall back to USDC (spec 6.2) and the executed parts stay swapped (`partial_fallback`); each
+  leaf's share of the unswapped USD moves to its elysium:USDC leaf. A final run can now finish instead of waiting
+  forever.
 - Runner (deep review SR-L1): swap units add back the distributor's same-block `Claimed` payouts of that asset to
   the balance delta, so a user's claim in the swap block no longer under-pays the leaves or stalls the run below
   `minOut`.

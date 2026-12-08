@@ -11,7 +11,7 @@ import { acct, addrOf, idOf } from '../rewards/testkit';
 import { rewardSettings } from '../rewards/tiers';
 import type { EngineResult, EpochWindow, Mix } from '../rewards/types';
 import { QUOTE_BELOW_FLOOR } from './kyber';
-import { advanceRun, LOCK_KEY, loadState, runToEnd, STEPS, startRun } from './run';
+import { advanceRun, executions, LOCK_KEY, loadState, runToEnd, STEPS, startRun } from './run';
 import { runnerDeps, runnerJobId } from './steps';
 import { fakeChain } from './testkit';
 
@@ -149,6 +149,50 @@ describe('runner state machine', () => {
     expect(want).toBeGreaterThan(0n);
     expect(got).toBe(want);
     expect(chain.claims.next).toBeNull(); // the claim did land in the swap's block
+  });
+
+  test('SR-L2: a split swap whose later part fails its guard pays only the unswapped part in USDC', async () => {
+    let now = NOW;
+    runnerDeps.maxPerSwapMicros = () => 1_000_000n; // 1 USD parts
+    const okGuard = runnerDeps.guard;
+    let calls = 0;
+    Object.assign(runnerDeps, {
+      now: () => now,
+      guard: (async (...args: Parameters<typeof okGuard>) =>
+        calls++ === 0
+          ? okGuard(...args)
+          : { ok: false as const, reason: 'pools_disagree' as const }) as typeof okGuard,
+    });
+    try {
+      const epoch = await start();
+      expect(await runToEnd(epoch)).toBe('drawn'); // inside the retry window: delayed
+      now = new Date(NOW.getTime() + 86_400_000 + 1000);
+      expect(await runToEnd(epoch)).toBe('hypercore_handed_off'); // was stuck on RunDelayed for good
+      const state = await loadState(epoch);
+      const st = state?.swaps.HYPE;
+      expect(st?.status).toBe('partial_fallback');
+      const done = (st?.parts ?? []).filter((p) => p.units !== undefined);
+      const left = (st?.parts ?? []).filter((p) => p.units === undefined);
+      expect(done.length).toBe(1);
+      expect(left.length).toBeGreaterThan(0);
+      const ex = executions(state as NonNullable<typeof state>).find((e) => e.route === 'elysium:HYPE');
+      const leftUsd = left.reduce((x, p) => x + BigInt(p.usd), 0n);
+      expect(ex).toMatchObject({
+        status: 'executed',
+        fallbackUsd: leftUsd,
+        units: BigInt(done[0]?.units ?? '0'),
+      });
+      // the published file pays the swapped part in HYPE and the rest on the USDC leaves, never more than moved
+      const [f] = await t.db.select().from(epochFiles).where(eq(epochFiles.epoch, epoch));
+      const body = f?.body as { routes: { route: string; status: string; usdMicros: string }[] };
+      const hype = body.routes.find((r) => r.route === 'elysium:HYPE');
+      expect(hype?.status).toBe('executed');
+      expect(BigInt(hype?.usdMicros ?? '0')).toBeGreaterThanOrEqual(BigInt(done[0]?.usd ?? '0'));
+      expect(BigInt(hype?.usdMicros ?? '0')).toBeLessThanOrEqual(BigInt(done[0]?.usd ?? '0') + 6n);
+      expect(body.routes.find((r) => r.route === 'elysium:USDC')?.status).toBe('moved_in');
+    } finally {
+      runnerDeps.maxPerSwapMicros = saved.maxPerSwapMicros;
+    }
   });
 
   test('concurrent start does one run', async () => {

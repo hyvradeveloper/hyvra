@@ -57,7 +57,12 @@ type Part = {
   /** Swap txs that reverted on chain (treated like a guard fail: retry, then USDC after the window). */
   reverted?: Hex[];
 };
-type SwapState = { status?: 'executed' | 'guard_failed'; parts: Part[]; move?: TxRec; firstFailAt?: number };
+type SwapState = {
+  status?: 'executed' | 'guard_failed' | 'partial_fallback';
+  parts: Part[];
+  move?: TxRec;
+  firstFailAt?: number;
+};
 export type RunState = {
   epoch: number;
   final: boolean;
@@ -357,6 +362,13 @@ function guardDeadline(s: RunState, st: SwapState): number {
 }
 
 /** Guard -> route -> build -> assertBuildSafe -> send; units = recipient balance delta. Guard fail: wait or USDC. */
+/** SR-L2: after the retry window, a swap with some parts executed falls back to USDC for the other parts only. */
+const fallbackStatus = (st: SwapState): 'guard_failed' | 'partial_fallback' =>
+  st.parts.some((p) => p.units !== undefined) ? 'partial_fallback' : 'guard_failed';
+/** USD of the split-swap parts that never executed (no units). */
+const unexecutedUsd = (st: SwapState): bigint =>
+  st.parts.reduce((x, p) => (p.units === undefined ? x + BigInt(p.usd) : x), 0n);
+
 async function stepSwap(s: RunState, asset: SwapAsset): Promise<RunStep> {
   const step = `swapped:${asset}` as RunStep;
   const r = resultOf(s);
@@ -369,9 +381,9 @@ async function stepSwap(s: RunState, asset: SwapAsset): Promise<RunStep> {
   const tokenOut = asset === 'HYPE' ? KYBER_NATIVE : a.khype;
   const held = asset === 'HYPE' ? (routeAsset('elysium:HYPE') as Address) : a.khype;
 
-  if (st.status !== 'guard_failed') {
+  if (st.status !== 'guard_failed' && st.status !== 'partial_fallback') {
     if (st.parts.length === 0)
-      st.parts = splitParts(usd, config.KHYPE_MAX_PER_SWAP_MICROS).map((p) => ({
+      st.parts = splitParts(usd, runnerDeps.maxPerSwapMicros()).map((p) => ({
         usd: `${p}`,
         twap: '',
         minOut: '',
@@ -386,9 +398,8 @@ async function stepSwap(s: RunState, asset: SwapAsset): Promise<RunStep> {
           st.firstFailAt ??= now;
           await saveState(s);
           logger.warn({ epoch: s.epoch, asset, reason: g.reason }, 'runner: price guard failed');
-          if (now < guardDeadline(s, st) || st.parts.some((p) => p.units !== undefined))
-            throw new RunDelayed(g.reason);
-          st.status = 'guard_failed';
+          if (now < guardDeadline(s, st)) throw new RunDelayed(g.reason);
+          st.status = fallbackStatus(st);
           break;
         }
         part.twap = g.twapUsdPerUnitE18.toString();
@@ -448,9 +459,8 @@ async function stepSwap(s: RunState, asset: SwapAsset): Promise<RunStep> {
           part.approve = undefined;
         } else throw err;
         await saveState(s);
-        if (runnerDeps.now().getTime() < guardDeadline(s, st) || st.parts.some((p) => p.units !== undefined))
-          throw new RunDelayed(reason);
-        st.status = 'guard_failed';
+        if (runnerDeps.now().getTime() < guardDeadline(s, st)) throw new RunDelayed(reason);
+        st.status = fallbackStatus(st);
         break;
       }
       // R7: executed units = the distributor's balance delta across the swap's block, never the quote. SR-L1: plus
@@ -473,8 +483,10 @@ async function stepSwap(s: RunState, asset: SwapAsset): Promise<RunStep> {
     }
   }
 
-  if (st.status === 'guard_failed') {
-    // spec 6.2: after the retry window the asset's USD is paid in USDC; it already sits with the swap executor
+  if (st.status === 'guard_failed' || st.status === 'partial_fallback') {
+    // spec 6.2: after the retry window the asset's USD is paid in USDC; it already sits with the swap executor.
+    // SR-L2: after a partial split swap only the parts that never ran move (their USD), the rest stays swapped.
+    const moveUsd = st.status === 'guard_failed' ? usd : unexecutedUsd(st);
     await once(
       s,
       () => st.move,
@@ -484,13 +496,15 @@ async function stepSwap(s: RunState, asset: SwapAsset): Promise<RunStep> {
       'swap',
       () => ({
         to: a.usdc,
-        data: encodeFunctionData({ abi: erc20Abi, functionName: 'transfer', args: [a.distributor, usd] }),
+        data: encodeFunctionData({ abi: erc20Abi, functionName: 'transfer', args: [a.distributor, moveUsd] }),
       }),
       `move ${asset} usd to distributor`,
     );
     await runnerDeps.alert('guard_fallback', `${asset} paid in USDC after the guard window`, {
       epoch: s.epoch,
+      ...(st.status === 'partial_fallback' ? { partialUsd: moveUsd.toString() } : {}),
     });
+    if (st.status === 'partial_fallback') return commit(s, step);
     return commit(s, step, async (q) => {
       await q
         .update(rewardLeaves)
@@ -515,12 +529,18 @@ export function executions(s: RunState): RouteExecution[] {
       continue;
     }
     const units = st.parts.reduce((x, p) => x + BigInt(p.units ?? '0'), 0n);
+    // SR-L2: a partial fallback prices only the swapped USD; the rest is paid in USDC (fallbackUsd)
+    const fallbackUsd = st.status === 'partial_fallback' ? unexecutedUsd(st) : 0n;
     out.push({
       route,
       status: 'executed',
       units,
-      execPriceMicros: execPriceMicros(r.routeTotals[route], units),
-      txs: st.parts.flatMap((p) => (p.swap ? [p.swap.hash] : [])),
+      execPriceMicros: execPriceMicros(r.routeTotals[route] - fallbackUsd, units),
+      txs: [
+        ...st.parts.flatMap((p) => (p.swap && p.units !== undefined ? [p.swap.hash] : [])),
+        ...(fallbackUsd > 0n && st.move ? [st.move.hash] : []),
+      ],
+      ...(fallbackUsd > 0n ? { fallbackUsd } : {}),
     });
   }
   return out;

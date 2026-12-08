@@ -81,6 +81,8 @@ export const runnerDeps = {
     khype: config.KHYPE_ADDRESS as Address,
     router: KYBER_ROUTER,
   }),
+  /** Largest USD per swap part (KHYPE_MAX_PER_SWAP_MICROS); a dep so tests can split a route. */
+  maxPerSwapMicros: (): bigint => config.KHYPE_MAX_PER_SWAP_MICROS,
   address: (who: Who): Address => keyAccount(who).address,
   /** Signs a legacy tx at the account's pending nonce. Nothing is broadcast here: the caller persists it first. */
   async sign(who: Who, tx: TxIn): Promise<{ raw: Hex; hash: Hex }> {

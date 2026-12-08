@@ -30,6 +30,12 @@ export type RouteExecution = {
   /** USD micros per whole asset unit, as executed. */
   execPriceMicros?: bigint;
   txs?: Hex[];
+  /**
+   * SR-L2: on an executed route, the USD of the split-swap parts that never ran (their guard failed after the retry
+   * window) and was moved to the distributor in USDC instead (spec 6.2). Each account's share of it is paid on its
+   * elysium:USDC leaf (floored, so the shares never exceed the USDC moved); `units` cover the rest.
+   */
+  fallbackUsd?: bigint;
 };
 
 export type LeavesFile = {
@@ -82,12 +88,25 @@ export function leavesFile(result: EngineResult, exec: RouteExecution[]): Leaves
   }
   const failed = new Set(exec.filter((e) => e.status === 'guard_failed').map((e) => e.route));
   for (const r of failed) if (!isSwap(r)) throw new Error(`only swap routes can fail their guard (${r})`);
+  const partial = exec.filter((e) => e.status === 'executed' && (e.fallbackUsd ?? 0n) > 0n);
+  for (const e of partial)
+    if (!isSwap(e.route)) throw new Error(`only swap routes can fall back (${e.route})`);
+  const routeUsd = zeroRoutes();
+  for (const a of result.perAccount) for (const r of ROUTES) routeUsd[r] += a.byRoute[r];
+  for (const e of partial)
+    if ((e.fallbackUsd ?? 0n) > routeUsd[e.route])
+      throw new Error(`fallback above the route total (${e.route})`);
 
   const per = result.perAccount.map((a) => {
     const m: RouteMap = { ...a.byRoute };
     for (const r of failed) {
       m['elysium:USDC'] += m[r];
       m[r] = 0n;
+    }
+    for (const e of partial) {
+      const moved = (a.byRoute[e.route] * (e.fallbackUsd ?? 0n)) / routeUsd[e.route];
+      m['elysium:USDC'] += moved;
+      m[e.route] -= moved;
     }
     m['elysium:USDC'] += a.creditMicros ?? 0n;
     return { a, m, address: a.address.toLowerCase() };
@@ -128,7 +147,7 @@ export function leavesFile(result: EngineResult, exec: RouteExecution[]): Leaves
       asset: routeAsset(r),
       status: failed.has(r)
         ? 'guard_failed'
-        : r === 'elysium:USDC' && failed.size > 0
+        : r === 'elysium:USDC' && (failed.size > 0 || partial.length > 0)
           ? 'moved_in'
           : 'executed',
       usdMicros: usd[r].toString(),
