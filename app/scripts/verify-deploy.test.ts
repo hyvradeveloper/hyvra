@@ -101,7 +101,7 @@ beforeAll(async () => {
     '--rpc-url',
     RPC,
   );
-  wrapper('2', { HYVR_TOKEN: hyvr });
+  wrapper('2', { HYVR_TOKEN: hyvr, HYVR_NAME: 'Hyvra', HYVR_SYMBOL: 'HYVR', HYVR_DECIMALS: '9' });
   const out = join(mkdtempSync(join(tmpdir(), 'hyvra-batch-')), 'batch.json');
   run(['/bin/bash', 'script/owner/make-wiring-batch.sh', '--chain', '31337', '--out', out]);
   const batch = JSON.parse(readFileSync(out, 'utf8')) as {
