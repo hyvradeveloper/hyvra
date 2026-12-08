@@ -65,7 +65,9 @@ else {
     NUMBER_REGISTRY_ADDRESS: a.numberRegistry ?? '',
     AUTORELOAD_POLICY_ADDRESS: a.autoReloadPolicy ?? '',
     DEPLOY_BLOCK: r.deployBlock,
-    IZIPAY_MODE: 'live',
+    // mock: the launch mode until the supplier facts land (BACKLOG 7, runbooks/11); live mode reaches the izipay mock
+    // over http (BACKLOG 55) but every fill refunds by design (reload/float.ts FLOAT_PAYER_NOT_CONFIGURED)
+    IZIPAY_MODE: 'mock',
     IZIPAY_LIVE_WRITES: 'true',
     IZIPAY_BASE_URL: `http://127.0.0.1:${env('IZIPAY_MOCK')}/api/v1`,
     IZIPAY_ACCOUNT_REF: 'fork',

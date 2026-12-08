@@ -17,11 +17,6 @@ export async function run(c: Ctx): Promise<void> {
   const { eq } = await import('drizzle-orm');
   const { accounts, autoreloadRules, cards } = await import('../../../src/db/schema');
   const { createCard } = await import('../../../src/modules/cards/service');
-  // the app's live izipay provider refuses a non-https base URL (cards/provider.ts endpoint()), so the fork's http
-  // izipay mock is unreachable (finding in docs/handoffs/20b.md); the card is issued by the in-process mock adapter
-  // (the on-chain bindCard by the filler key is the shipped path either way)
-  const { cardSettings } = await import('../../../src/modules/cards/settings');
-  cardSettings.mode = 'mock';
   const { orderRefOf } = await import('../../../src/modules/reload/build');
   const { buildInstall, buildClear, PERMISSION_ID_32 } = await import(
     '../../../src/modules/autoreload/install'
@@ -42,7 +37,6 @@ export async function run(c: Ctx): Promise<void> {
   type User = Awaited<ReturnType<typeof setup>>;
   async function setup(name: string, rule: { target: bigint; dailyCap: bigint; maxPerReload: bigint }) {
     const u = await newAccount(name);
-    await c.setHype(u.address, 10n ** 18n); // account.create-and-first-op finding: an unfunded new account cannot be estimated
     await db
       .insert(accounts)
       .values({ id: u.accountId, address: u.address.toLowerCase() as Hex })

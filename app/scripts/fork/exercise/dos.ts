@@ -86,7 +86,6 @@ export async function run(c: Ctx): Promise<void> {
     // keeper and worker stopped: a passkey account moves its own USDC, and an order it opened refunds to it
     const { svc, newAccount, waitOp } = await services(c);
     const u = await newAccount('fork-r20');
-    await c.setHype(u.address, 10n ** 18n); // account.create-and-first-op finding: an unfunded new account cannot be estimated
     const { bank } = await import('./ctx');
     await c.transferUsdc(await bank(c, USDC(100)), u.address, USDC(20));
     const card =

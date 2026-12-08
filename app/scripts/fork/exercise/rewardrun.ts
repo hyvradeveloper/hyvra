@@ -24,7 +24,8 @@ import { bank, Ctx, USDC } from './ctx';
 
 const HOUR = 3_600_000;
 const N = 25;
-const NATIVE = '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
+/** The distributor names native HYPE as the zero address; Kyber as 0xeee...e. */
+const NATIVE = ['0x0000000000000000000000000000000000000000', '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee'];
 
 export async function rewardRun(c: Ctx): Promise<void> {
   const d = new Ctx('delivery');
@@ -268,7 +269,7 @@ async function body(c: Ctx, d: Ctx): Promise<void> {
     return {
       ...(x.tx ? { tx: x.tx } : {}),
       apiView: `epochs.leaves ${r.epoch} sha256 ${pub.data.sha256.slice(0, 18)}...`,
-      note: `epoch ${r.epoch}: 25 accounts, demand ${demand} micros; ${x.per.join('; ')}; Draw ${x.drawn} + hypercore ${x.hl} (drawn by 15's bridge refill) = leaves ${x.leafUsd} (to the micro); swaps ${swapped.join(', ')}; status ${x.ep?.status}; live Kyber routes on the fork; spend seeded (see header). ${'workaround: BACKLOG 54/55'}`,
+      note: `epoch ${r.epoch}: 25 accounts, demand ${demand} micros; ${x.per.join('; ')}; Draw ${x.drawn} + hypercore ${x.hl} (drawn by 15's bridge refill) = leaves ${x.leafUsd} (to the micro); swaps ${swapped.join(', ')}; status ${x.ep?.status}; live Kyber routes on the fork; spend seeded (see header).`,
     };
   });
 
@@ -370,7 +371,7 @@ async function body(c: Ctx, d: Ctx): Promise<void> {
       tx ??= s.tx;
       const delta = (await bal()) - before;
       const item = b.assets.find((x) =>
-        t ? x.asset.toLowerCase() === t.toLowerCase() : x.asset.toLowerCase() === NATIVE,
+        t ? x.asset.toLowerCase() === t.toLowerCase() : NATIVE.includes(x.asset.toLowerCase()),
       );
       if (!item || BigInt(item.amount) <= 0n)
         throw new Error(`${asset}: claim items ${JSON.stringify(b.assets)}`);

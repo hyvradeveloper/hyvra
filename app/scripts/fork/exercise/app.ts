@@ -5,10 +5,8 @@
  * the shipped indexer (runOnce) has applied the blocks. Worker jobs (filler, refunder, keeper, runner, delivery) are
  * called in-process with their shipped code; the worker itself is stopped for the run (exercise.ts).
  *
- * Workarounds, each marked on its rows "workaround: BACKLOG 54/55":
- * - 54: the first sponsored op of a 0-HYPE account fails estimation, so every new account gets 1 HYPE first.
- * - 55: the live izipay provider refuses the fork's http mock, so cards run in the in-process mock mode (Redis-backed,
- *   the same adapter interface; "supplier success" = the mock credits at reload time, "supplier failure" = mockControl).
+ * Cards run in IZIPAY_MODE=mock from the fork env (the launch mode until BACKLOG 7, runbooks/11): the live provider
+ * reaches the fork's izipay mock since BACKLOG 55, but every live fill refunds by design (reload/float.ts).
  * - BACKLOG 51: the API's bundler is Alto without a paymaster on the fork, so this process points the account service
  *   and the session-key sender at the fork's sponsor proxy (fork VerifyingPaymaster).
  */
@@ -18,7 +16,8 @@ import { env, FACTS, rpc } from '../lib';
 import { services } from './account';
 import { bank, type Ctx, USDC } from './ctx';
 
-export const WORKAROUND = 'workaround: BACKLOG 54/55';
+/** Empty since BACKLOG 54/55 merged (the rows no longer need a workaround). */
+export const WORKAROUND = '';
 
 export async function harness(c: Ctx) {
   const base = await services(c);
@@ -26,20 +25,21 @@ export async function harness(c: Ctx) {
   const { db } = await import('../../../src/db/client');
   const schema = await import('../../../src/db/schema');
   const { eq } = await import('drizzle-orm');
-  const { cardSettings, providerScope } = await import('../../../src/modules/cards/settings');
-  cardSettings.mode = 'mock';
   const { sessionOpDeps } = await import('../../../src/modules/autoreload/sessionOp');
   sessionOpDeps.rpc = (async (method: string, params: unknown[]) =>
     rpc(sponsorUrl, method, params, 1)) as never;
   sessionOpDeps.client = (() => c.client) as never;
   const testing = await import('../../../src/api/testing');
+  const { setLiveHypePrice } = await import('../../../src/modules/accounts/sponsor');
   const app = testing.testApp();
   const origin = (process.env.CORS_ORIGINS ?? '').split(',')[0] || testing.ORIGIN;
   const apiUrl = `http://127.0.0.1:${env('API')}`;
-  const { getRedis } = await import('../../../src/lib/redis');
 
   /** In-process tRPC call (writes). Throws with the tRPC error on a non-200. */
   async function write<T>(path: string, input: unknown, cookie: string, ip?: string): Promise<T> {
+    // the worker's runner:price job is stopped for the run and its guard has no pools on chain 31337, so the sponsor's
+    // HYPE price (10 min max age) is refreshed here; a stale price makes every op unsponsored (price_stale)
+    setLiveHypePrice({ usdMicros: 30_000_000n, at: new Date() } as never);
     const r = await testing.call(app, path, input, { cookie, origin, ...(ip ? { ip } : {}) });
     if (r.status !== 200) {
       const e = new Error(`${path} ${r.status}: ${JSON.stringify(r.body).slice(0, 300)}`) as Error & {
@@ -91,7 +91,6 @@ export async function harness(c: Ctx) {
   /** A signed-in passkey account with USDC and (optionally) an issued, bound card made through card.create. */
   async function newUser(name: string, opts: { usdc?: number; card?: boolean; fresh?: boolean } = {}) {
     const a = await newAccount(name);
-    await c.setHype(a.address, 10n ** 18n); // workaround: BACKLOG 54
     const s = await testing.signIn(db as never, {
       address: a.address,
       accountId: a.accountId,
@@ -158,13 +157,34 @@ export async function harness(c: Ctx) {
       : `escrow holds ${bal}, openTotal ${openTotal}, open orders sum ${sum}`;
   }
 
-  /** Sets the mock card balance (micros) the supplier reports. */
+  const izipay = `http://127.0.0.1:${env('IZIPAY_MOCK')}`;
+  /** izipay mock test switch (fail-next-reload, freeze, spend). */
+  async function supplier(path: string, body: unknown): Promise<unknown> {
+    const r = await fetch(`${izipay}/__mock/${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!r.ok) throw new Error(`izipay mock ${path}: HTTP ${r.status}`);
+    return r.json();
+  }
+  /** The card balance the supplier reports (micros), through the shipped adapter. */
+  async function cardBalance(providerCardId: string): Promise<bigint> {
+    const { adapter } = await import('../../../src/modules/cards/adapter');
+    return (await adapter().getCardBalance(providerCardId)).balanceMicros;
+  }
+  /** Sets the mock supplier's card balance (micros, Redis-backed mock adapter). */
   async function setCardBalance(providerCardId: string, micros: bigint): Promise<void> {
+    const { providerScope } = await import('../../../src/modules/cards/settings');
+    const { getRedis } = await import('../../../src/lib/redis');
     const key = `cards:mock:${providerScope()}:card:${providerCardId}`;
-    const r = getRedis();
-    const card = JSON.parse((await r.get(key)) as string) as { balance: string };
+    const card = JSON.parse((await getRedis().get(key)) as string) as { balance: string };
     card.balance = micros.toString();
-    await r.set(key, JSON.stringify(card));
+    await getRedis().set(key, JSON.stringify(card));
+  }
+  /** A card purchase on the mock (lowers the balance). */
+  async function spend(providerCardId: string, micros: bigint): Promise<void> {
+    await supplier('spend', { card_id: providerCardId, amount: (Number(micros) / 1e6).toFixed(6) });
   }
 
   /** The fork's chain time as a Date (refund and keeper passes compare against chain deadlines). */
@@ -184,7 +204,10 @@ export async function harness(c: Ctx) {
     submit,
     opened,
     escrowConsistent,
+    supplier,
     setCardBalance,
+    cardBalance,
+    spend,
     chainDate,
     usdc: FACTS.usdc as Address,
     signIn: testing.signIn,

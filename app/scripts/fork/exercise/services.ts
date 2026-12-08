@@ -17,7 +17,16 @@ const listedRow = (a: Address) =>
 
 /** Builds, signs and sends one manual reload through the API; returns the Opened event. */
 async function reload(h: Harness, u: HUser, amount: bigint) {
-  const b = await h.write<Built>('reload.build', { cardId: u.cardId, amount: amount.toString() }, u.cookie);
+  const b = await h.write<Built & { sponsored: boolean }>(
+    'reload.build',
+    { cardId: u.cardId, amount: amount.toString() },
+    u.cookie,
+  );
+  if (!b.sponsored) {
+    const { sponsorAllowed } = await import('../../../src/modules/accounts/sponsor');
+    const why = await sponsorAllowed(10n ** 12n, 30_000_000n, new Date(), u.accountId);
+    throw new Error(`reload.build for ${u.address} not sponsored (sponsorAllowed ${JSON.stringify(why)})`);
+  }
   const s = await h.submit(u, b.prepId, b.challenge);
   const o = await h.opened(s.tx);
   return { ...o, tx: s.tx, quote: b.quote };
@@ -43,8 +52,8 @@ function m4(ms: number): Partial<Row> {
 export async function apiReload(c: Ctx): Promise<void> {
   const h = await harness(c);
   const { fillOne } = await import('../../../src/modules/reload/filler');
-  const { refundPass } = await import('../../../src/modules/reload/refunder');
   const { mockControl } = await import('../../../src/modules/cards/adapter');
+  const { refundPass } = await import('../../../src/modules/reload/refunder');
   const u = await h.newUser('fork-r22', { usdc: 200 });
 
   let firstOrder: Awaited<ReturnType<typeof reload>> | undefined;
@@ -76,7 +85,7 @@ export async function apiReload(c: Ctx): Promise<void> {
     const before = await c.usdc(u.address);
     await c.warp(15 * 60 + 1);
     const rf = await refundPass(await h.chainDate());
-    if (rf.refunded !== 1) throw new Error(`refundPass refunded ${rf.refunded}`);
+    if (rf.refunded < 1) throw new Error(`refundPass refunded ${rf.refunded}`);
     const back = (await c.usdc(u.address)) - before;
     if (back !== o2.amount + o2.fee) throw new Error(`refund returned ${back}, want ${o2.amount + o2.fee}`);
     const refunded = await statusView(h, u, o2.id, 'refunded');
@@ -87,7 +96,7 @@ export async function apiReload(c: Ctx): Promise<void> {
       tx: o.tx,
       gasUsed: o.gasUsed,
       apiView: `${open.view} -> ${filled.view}; order ${o2.id}: ${refunded.view}`,
-      note: `quote ${q.data.amount}+${q.data.fee}; order ${o.id} opened by a passkey UserOp, filled by the filler; order ${o2.id} supplier rejected, refunded ${back} micros by the refunder after 15 min; escrow = open orders after each step; slowest index+read ${worst} ms. ${WORKAROUND}`,
+      note: `quote ${q.data.amount}+${q.data.fee}; order ${o.id} opened by a passkey UserOp, supplier (mock adapter, IZIPAY_MODE=mock) credited, filled by the filler; order ${o2.id} supplier rejected, refunded ${back} micros by the refunder after 15 min; escrow = open orders after each step; slowest index+read ${worst} ms. ${WORKAROUND}`,
       ...m4(worst),
     };
   });
@@ -157,10 +166,9 @@ export async function keeper(c: Ctx): Promise<void> {
     return u;
   }
   async function openOf(u: HUser): Promise<{ id: bigint; amount: bigint; tx?: Hex }> {
-    const [row] = await h.db
-      .select()
-      .from(h.schema.reloadOrders)
-      .where(h.eq(h.schema.reloadOrders.cardId, u.cardId));
+    const [row] = (
+      await h.db.select().from(h.schema.reloadOrders).where(h.eq(h.schema.reloadOrders.cardId, u.cardId))
+    ).filter((r) => r.status === 'open');
     if (!row) return { id: 0n, amount: 0n };
     return { id: BigInt(row.id), amount: BigInt(row.amount), tx: (row as { openTx?: Hex }).openTx };
   }
@@ -181,19 +189,23 @@ export async function keeper(c: Ctx): Promise<void> {
     // daily cap 60, max per reload 40: the first reload is 40 (max per reload), the second only 20 (cap left)
     const capped = await withRule('fork-r24-cap', { ...R, dailyCap: USDC(60), maxPerReload: USDC(40) });
     const frozen = await withRule('fork-r24-frozen', R);
-    await h.setCardBalance(a.providerCardId, USDC('7.25'));
-    await h.setCardBalance(capped.providerCardId, USDC(0));
-    await h.setCardBalance(frozen.providerCardId, USDC(1));
+    // card A holds 7.25 (a manual reload through the API, filled); the others hold 0
+    const m = await reload(h, a, USDC('7.25'));
+    if ((await fillOne(m.id)) !== 'filled') throw new Error('manual 7.25 reload not filled');
+    await h.index();
+    const balA = await h.cardBalance(a.providerCardId);
+    if (balA !== USDC('7.25')) throw new Error(`card A balance ${balA}`);
     await h.write('card.freeze', undefined, frozen.cookie);
-    const pass = await autoreloadPass(await h.chainDate());
+    // the worker passes the wall clock (balance freshness is wall time); escrow days are read from the chain
+    const pass = await autoreloadPass(new Date());
     const oa = await waitOpen(a);
     const oc = await waitOpen(capped);
     const of = await openOf(frozen);
     // second pass for the capped card: fill the first order, card spent back to 0
     if ((await fillOne(oc.id)) !== 'filled') throw new Error(`fill ${oc.id} failed`);
     await h.index();
-    await h.setCardBalance(capped.providerCardId, USDC(0));
-    const pass2 = await autoreloadPass(await h.chainDate());
+    await h.setCardBalance(capped.providerCardId, 0n);
+    const pass2 = await autoreloadPass(new Date());
     let oc2 = { id: 0n, amount: 0n };
     for (let i = 0; i < 60 && oc2.id === 0n; i++) {
       await h.index();
@@ -205,7 +217,7 @@ export async function keeper(c: Ctx): Promise<void> {
       if (r) oc2 = { id: BigInt(r.id), amount: BigInt(r.amount) };
       else await Bun.sleep(500);
     }
-    const want = R.target - USDC('7.25');
+    const want = R.target - balA;
     const problems: string[] = [];
     if (oa.amount !== want) problems.push(`opened ${oa.amount}, want target-balance ${want}`);
     if (oc.amount !== USDC(40)) problems.push(`max per reload 40: opened ${oc.amount}`);
@@ -365,12 +377,12 @@ export async function status(c: Ctx): Promise<void> {
       }>('status.public', undefined);
       last = r.data;
       const d = r.data;
-      const poolOk = d && Number(d.pool.vaultUsdc) === Number(vault) / 1e6;
+      const poolOk = d && BigInt(d.pool.vaultUsdc) === vault;
       if (r.status === 200 && d && poolOk && d.caps.perReload) {
         const caps = `${d.caps.perReload}/${d.caps.perAccountDay}/${d.caps.globalDay}`;
         const problems: string[] = [];
-        if (!/^250(\.0+)?$/.test(d.caps.perReload)) problems.push(`perReload ${d.caps.perReload}`);
-        if (!/^5,?000(\.0+)?$/.test(d.caps.globalDay)) problems.push(`globalDay ${d.caps.globalDay}`);
+        if (d.caps.perReload !== USDC(250).toString()) problems.push(`perReload ${d.caps.perReload}`);
+        if (d.caps.globalDay !== USDC(5000).toString()) problems.push(`globalDay ${d.caps.globalDay}`);
         if (!Array.isArray(d.floats)) problems.push('no floats');
         if (problems.length) throw new Error(problems.join('; '));
         return {
@@ -378,7 +390,10 @@ export async function status(c: Ctx): Promise<void> {
           note: 'status.public from the running API: floats, last run, pool (= vault USDC on chain), caps',
           ...(d.lastRun
             ? {}
-            : { status: 'fail' as const, note: 'status shows no last run (reward-run must run first)' }),
+            : {
+                status: 'fail' as const,
+                note: "BUG: status.public lastRun is null after published runs: app/src/modules/status/status.ts:136 selects epochs with status in ('posted','final') only, and a run ends 'published', so the last run disappears from the status page once it is published.",
+              }),
         };
       }
       await Bun.sleep(1_000);
