@@ -1,0 +1,154 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { eq } from 'drizzle-orm';
+import { setupTestDb, type TestDb } from '../../../test/db-setup';
+import { cardOperations, reloadOrders, riskEvents } from '../../db/schema';
+import { alertSettings } from '../../lib/alerts';
+import { closeRedis } from '../../lib/redis';
+import { mockAdapter, mockControl, mockSettle } from '../cards/adapter';
+import { clearCardKeys, fakeEscrow, resetCardSettings, seedCard } from '../cards/testkit';
+import { fillerDeps, fillOne, fillPass, lateCreditPass } from './filler';
+
+let t: TestDb;
+let f: ReturnType<typeof fakeEscrow>;
+const saved = { ...fillerDeps };
+
+beforeAll(async () => {
+  t = await setupTestDb();
+});
+beforeEach(async () => {
+  await t.reset();
+  await clearCardKeys();
+  resetCardSettings();
+  f = fakeEscrow();
+  Object.assign(fillerDeps, saved, { escrow: () => f.e, pollMs: 0, sleep: async () => {} });
+});
+afterAll(async () => {
+  Object.assign(fillerDeps, saved);
+  await t.close();
+  await closeRedis();
+});
+
+async function cardWithOrder(amount = 20_000_000n) {
+  const s = await seedCard(t.db);
+  await mockAdapter.createCard(s.accountId, `k-${s.card.id}`);
+  // the mock card id comes from the key: rebind the row to it
+  const { providerCardId } = await mockAdapter.createCard(s.accountId, `k-${s.card.id}`);
+  const { cardRefOf } = await import('../cards/settings');
+  const { cards } = await import('../../db/schema');
+  await t.db
+    .update(cards)
+    .set({ providerCardId, cardRef: cardRefOf(providerCardId) })
+    .where(eq(cards.id, s.card.id));
+  const id = f.open(s.address, cardRefOf(providerCardId), amount);
+  return { ...s, providerCardId, id };
+}
+
+describe('filler', () => {
+  test('fills a credited order once', async () => {
+    const { id, providerCardId } = await cardWithOrder();
+    expect(await fillOne(id)).toBe('filled');
+    expect(f.state.fills).toEqual([id]);
+    expect((await mockAdapter.getCardBalance(providerCardId)).balanceMicros).toBe(20_000_000n);
+  });
+
+  test('too_late path does nothing', async () => {
+    const { id } = await cardWithOrder();
+    // 599 s left (< FILL_MIN_REMAINING_SEC 600): no supplier call, no fill
+    f.state.now += 900n - 599n;
+    expect(await fillOne(id)).toBe('too_late');
+    // after the deadline: still nothing
+    f.state.now += 1_000n;
+    expect(await fillOne(id)).toBe('too_late');
+    expect(f.state.fills).toEqual([]);
+    expect(mockControl.credits).toBe(0);
+    expect(await t.db.select().from(cardOperations)).toHaveLength(0);
+  });
+
+  test('crash after credit resumes with one credit and one fill', async () => {
+    const { id } = await cardWithOrder();
+    f.state.failFill = 1;
+    await expect(fillOne(id)).rejects.toThrow('crash before fill');
+    expect(mockControl.credits).toBe(1);
+    // resume (even with less than the start window left, the credit is already made)
+    f.state.now += 400n;
+    expect(await fillOne(id)).toBe('filled');
+    expect(await fillOne(id)).toBe('filled');
+    await fillPass();
+    expect(mockControl.credits).toBe(1);
+    expect(f.state.fills).toEqual([id]);
+  });
+
+  test('rejected credit does not fill', async () => {
+    const { id } = await cardWithOrder();
+    mockControl.nextReloadState = 'rejected';
+    expect(await fillOne(id)).toBe('not_credited');
+    expect(f.state.fills).toEqual([]);
+  });
+
+  test('late credit recorded as float loss', async () => {
+    const sent: string[] = [];
+    const savedAlert = { ...alertSettings };
+    alertSettings.url = 'http://alerts.invalid/hook';
+    alertSettings.fetch = async (_u, init) => {
+      sent.push(String(init.body));
+      return new Response('ok');
+    };
+    try {
+      const { id } = await cardWithOrder();
+      mockControl.nextReloadState = 'pending';
+      // the poll moves the chain clock on until deadline - 120 s
+      let polls = 0;
+      fillerDeps.sleep = async () => {
+        polls++;
+        f.state.now += 100n;
+      };
+      expect(await fillOne(id)).toBe('not_credited');
+      expect(polls).toBeGreaterThan(0);
+      // deadline passes, the refund keeper refunds, then the supplier credits
+      f.state.now += 1_000n;
+      await f.e.refund(id);
+      const [op] = await t.db.select().from(cardOperations);
+      await mockSettle(op?.providerTxnId as string, 'credited');
+      const before = { fills: [...f.state.fills], refunds: [...f.state.refunds] };
+      expect((await lateCreditPass()).losses).toBe(1);
+      const risks = await t.db.select().from(riskEvents);
+      expect(risks.map((r) => r.kind)).toEqual(['float_loss']);
+      expect((risks[0] as { detail: { amount: string } }).detail.amount).toBe('20000000');
+      expect(sent.join()).toContain('after it refunded');
+      // nothing else touched; a second pass does not record it twice
+      expect({ fills: f.state.fills, refunds: f.state.refunds }).toEqual(before);
+      expect((await lateCreditPass()).losses).toBe(0);
+    } finally {
+      Object.assign(alertSettings, savedAlert);
+    }
+  });
+
+  test('malformed order first, others fill', async () => {
+    // order 1: a cardRef no card has
+    const bad = f.open('0x00000000000000000000000000000000000000b1', `0x${'11'.repeat(32)}`, 5_000_000n);
+    const a = await cardWithOrder(7_000_000n);
+    const b = await cardWithOrder(9_000_000n);
+    // the indexer lags: only order 1 is in the index, the rest come from the escrow scan
+    await t.db.insert(reloadOrders).values({
+      id: bad,
+      accountId: a.accountId,
+      amount: '5000000',
+      fee: '25000',
+      status: 'open',
+      deadline: new Date(),
+    });
+    const r = await fillPass();
+    expect(r).toEqual({ filled: 2, skipped: 1 });
+    expect([...f.state.fills].sort()).toEqual([a.id, b.id]);
+  });
+
+  test('frozen card is skipped and refunds', async () => {
+    const { id, card } = await cardWithOrder();
+    const { cards } = await import('../../db/schema');
+    await t.db.update(cards).set({ status: 'frozen' }).where(eq(cards.id, card.id));
+    expect(await fillOne(id)).toBe('skipped');
+    expect(mockControl.credits).toBe(0);
+    const [op] = await t.db.select().from(cardOperations);
+    expect(op?.error).toBe('frozen');
+  });
+});

@@ -1,0 +1,79 @@
+import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test';
+import { setupTestDb, type TestDb } from '../../../test/db-setup';
+import type { AppError } from '../../lib/errors';
+import { closeRedis } from '../../lib/redis';
+import { clearCardKeys, fakeEscrow, seedCard } from '../cards/testkit';
+import { setEscrow } from './escrow';
+import { feeOf, quoteDeps, quoteReload } from './quote';
+
+let t: TestDb;
+let f: ReturnType<typeof fakeEscrow>;
+const savedSponsored = quoteDeps.sponsored;
+beforeAll(async () => {
+  t = await setupTestDb();
+  quoteDeps.sponsored = async () => true;
+});
+beforeEach(async () => {
+  await t.reset();
+  await clearCardKeys();
+  f = fakeEscrow();
+  setEscrow(f.e);
+});
+afterAll(async () => {
+  setEscrow(undefined);
+  quoteDeps.sponsored = savedSponsored;
+  await t.close();
+  await closeRedis();
+});
+
+const refusal = async (p: Promise<unknown>) => {
+  try {
+    await p;
+  } catch (err) {
+    return err as AppError;
+  }
+  throw new Error('expected a refusal');
+};
+
+test('caps read from contract and enforced', async () => {
+  const { accountId, address } = await seedCard(t.db);
+  // values no config holds: the quote can only know them from the escrow's getters
+  f.state.feeBps = 37;
+  f.state.limits = {
+    minReload: 2_000_000n,
+    maxPerReload: 100_000_000n,
+    maxPerAccountDay: 150_000_000n,
+    maxGlobalDay: 400_000_000n,
+  };
+  f.state.usedAccount.set(address.toLowerCase(), 120_000_000n);
+  f.state.usedGlobal = 390_000_000n;
+
+  const q = await quoteReload(accountId, 5_000_000n);
+  expect(q.feeMicros).toBe(feeOf(5_000_000n, 37));
+  expect(q.feeMicros).toBe(18_500n);
+  expect(q.totalMicros).toBe(5_018_500n);
+  expect(q.capLeftAccountDay).toBe(30_000_000n);
+  expect(q.capLeftGlobalDay).toBe(10_000_000n);
+  expect(q.deadlineSec).toBe(900);
+
+  const min = await refusal(quoteReload(accountId, 1_999_999n));
+  expect(min.message).toContain('2 USDC');
+  const per = await refusal(quoteReload(accountId, 100_000_001n));
+  expect(per.message).toContain('100 USDC');
+  const acct = await refusal(quoteReload(accountId, 30_000_001n));
+  expect(acct.message).toContain('30 USDC more today');
+  expect((acct.details as { capLeftAccountDay: string }).capLeftAccountDay).toBe('30000000');
+  const global = await refusal(quoteReload(accountId, 10_000_001n));
+  expect(global.code).toBe('NO_CAPACITY');
+  expect((global.details as { capLeftGlobalDay: string }).capLeftGlobalDay).toBe('10000000');
+
+  // the contract moves (another reload lands): the next quote follows it
+  f.state.usedGlobal = 400_000_000n;
+  expect((await refusal(quoteReload(accountId, 2_000_000n))).code).toBe('NO_CAPACITY');
+});
+
+test('a fee that differs from the rule is refused', async () => {
+  const { accountId } = await seedCard(t.db);
+  f.e.quote = async (amount) => ({ fee: 1n, total: amount + 1n });
+  expect((await refusal(quoteReload(accountId, 5_000_000n))).code).toBe('UPSTREAM_UNAVAILABLE');
+});

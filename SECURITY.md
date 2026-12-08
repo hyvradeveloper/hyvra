@@ -23,6 +23,20 @@ vendors, the Hyperliquid and Elysium chains themselves, Kyber's router, and thir
 - The filler key and the runner key are hot keys held by the team's services. Their power is limited by the
   contracts (see the table below), not by the backend.
 - The guardian Safe can pause; it cannot move funds.
+- Reload filler (backend, `app/src/modules/reload/filler.ts`, FILLER_PRIVATE_KEY). It fills an order only after the
+  card supplier reports the exact amount `credited` for that order's `orderRef` (the supplier idempotency key), never
+  with less than `FILL_MIN_REMAINING_SEC` (600 s) left, and it reads the order's on-chain status before every supplier
+  call and before every `fill`, so a crash resumes without a second credit or a second fill. Any doubt (supplier
+  5xx/timeout, frozen card, risk hook, live writes off, mock supplier in production) means no fill: the order refunds
+  itself after 15 minutes. The refund keeper (`refunder.ts`, every 30 s) reads the escrow directly, so refunds run
+  with the filler and the indexer both down; `refund` is also callable by anyone.
+- Card supplier (izipay, mock until the team confirms the account, BACKLOG 7). In live mode the backend trusts its
+  `credited` answer before sending USDC to the settlement address. Card numbers and CVV never reach the backend:
+  `card.secrets` returns the supplier's hosted reveal link (fresh passkey, `cache-control: no-store`), and a test
+  greps the database, Redis and logs of a full card and reload run for 13 to 19 digit runs.
+- Operator float (settlement address). Each `fill` sends the order amount to it; the float pays the supplier's
+  invoice. Live invoice payment is not wired in this build: with `IZIPAY_MODE=live` the filler refuses with
+  `FLOAT_PAYER_NOT_CONFIGURED` and every order refunds (runbook 11).
 - Price quotes (Kyber): there is no on-chain price guard in this code yet; it is planned for todo 14 (swaps). Today
   the only on-chain swap check is HyvrBurner's: `minHyvrOut > 0`, `usdcIn <= maxPerCall` and the HYVR actually
   received (see Accepted risks). The RewardVault's swap route only sends USDC to the fixed swap executor.
@@ -174,10 +188,16 @@ return 401 and that non-admin sessions get 403 on admin procedures.
 | `account.registerOptions`, `account.register` | public | 10/min per IP /64 |
 | `account.prepare` | authed | 60/min per IP /64, 30/min per account |
 | `account.submit`, `account.opStatus` | authed | 60/min per IP /64 |
+| `card.create` | authed (one card per account; refused before any I/O when live writes are off) | 5/min per account |
+| `card.get`, `card.freeze` | authed | |
+| `card.secrets` | fresh (answer is `cache-control: no-store`, never stored or logged) | 10/min per account |
+| `card.unfreeze` | fresh | |
+| `reload.quote` | authed (fee and caps read from the escrow) | |
+| `reload.build` | authed (own issued card only; exact approve) | 20/min per account |
 | `reload.status` | authed (falls back to the escrow's `orders(id)` when the index lags) | |
 | `admin.indexerStatus` | admin | |
 
-- Levels: `public`; `authed` (a passkey session); `fresh` (a passkey assertion in the last 5 min, none yet);
+- Levels: `public`; `authed` (a passkey session); `fresh` (a passkey assertion in the last 5 min);
   `admin` (a SIWE session from an EOA listed in `ADMIN_ADDRESSES`, re-checked on every request).
 - Sessions: random 32-byte token in an httpOnly, `SameSite=Lax` cookie (`Secure` in production, enforced by config),
   12 h life, only its sha256 is stored in `sessions`; rotated on login, deleted on logout.
@@ -195,6 +215,9 @@ return 401 and that non-admin sessions get 403 on admin procedures.
 | ---- | ------------ | ---------- |
 | ReloadEscrow filler key stolen | The filler must be a hot key to fill reloads within 15 minutes | It can only fill Open orders early (money still goes to the fixed settlement address and fee splitter) and bind new cardRefs; it cannot redirect funds or block refunds. The guardian Safe pauses `open`; a new escrow is deployed (no setter by design) |
 | ReloadEscrow filler key lost | No setter by design | Every Open order refunds to its opener after the 15-minute timeout; deploy a new escrow |
+| Supplier credits a reload after its order refunded (late credit) | The supplier settles on its own clock; the escrow's 15 min deadline is final | The filler stops polling 120 s before the deadline and never fills late; a credit seen after a refund writes `risk_events` `float_loss` and alerts ops; the user is never clawed back. Loss bounded by one order (250 USDC) |
+| Float below the next order | The float is topped up by the owner (runbook 11) | The filler skips (`float_low`) and alerts; the order refunds in full |
+| Mock supplier in production | Launch default until the team confirms izipay (BACKLOG 7) | The filler never fills in production with `IZIPAY_MODE=mock` (logged at boot), so no user USDC moves to the float against a pretend card |
 | RewardVault runner key stolen | The runner must be a hot key to post daily reward runs | It can draw at most `maxDrawPerDay` (2,000 USDC) per UTC day, and only to the three fixed destinations (distributor, swap executor, reserve bridge); it cannot choose a recipient. The guardian Safe pauses `draw` |
 | Day caps are UTC calendar days, not rolling 24 h windows (audit quick-1 L-1) | A rolling window adds state and edge cases for a 2-day run | Up to 2x a day cap can move across 00:00 UTC: the PoC drew 4,000 USDC from the RewardVault within 2 s with a 2,000 USDC `maxDrawPerDay` (1 s before and 1 s after midnight). The same holds for `ReloadEscrow`'s `maxPerAccountDay` (250 USD, so 500 USD) and `maxGlobalDay`, and for `AutoReloadPolicy`'s per-account `dailyCap`. The guardian Safe pauses `draw` and `open` |
 | Pay-a-user numbers are free and first-come (audit quick-1 L-5) | Numbers are a convenience handle, not an identity or an asset | `NumberRegistry.register` is open to anyone: one person can squat chosen numbers from many addresses, or front-run a user's `register` of a number seen in the mempool. Every number maps to exactly one account (invariant L2) and can never be taken from its holder; a payer should check the account a number resolves to before paying |

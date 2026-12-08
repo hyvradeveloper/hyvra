@@ -1,0 +1,73 @@
+import { encodeAbiParameters, type Hex, keccak256 } from 'viem';
+import { config, secrets } from '../../config';
+import { AppError } from '../../lib/errors';
+import { logger } from '../../lib/logger';
+
+/**
+ * Mutable view of the card supplier configuration (ported from the base project's cards/settings.ts). Everything in
+ * cards, card-webhooks and reload reads through this object (never `config` directly) so tests can flip modes.
+ */
+export const cardSettings = {
+  mode: config.IZIPAY_MODE as 'mock' | 'live',
+  liveWrites: config.IZIPAY_LIVE_WRITES,
+  baseUrl: config.IZIPAY_BASE_URL,
+  apiKey: secrets.IZIPAY_API_KEY,
+  apiSecret: secrets.IZIPAY_API_SECRET,
+  webhookSecret: secrets.IZIPAY_WEBHOOK_SECRET,
+  accountRef: config.IZIPAY_ACCOUNT_REF,
+  requestTimeoutMs: 12_000,
+  nodeEnv: config.NODE_ENV as string,
+  syncMaxPerPass: config.CARD_SYNC_MAX_PER_PASS,
+  floatPayer: config.FLOAT_PAYER_ADDRESS as string,
+  /** The only network door of the live adapter (tests replace it to prove no I/O happens). */
+  fetch: (url: string, init: RequestInit): Promise<Response> => fetch(url, init),
+};
+
+export const providerScope = () => `izipay:${cardSettings.mode}:${cardSettings.accountRef}`;
+export const liveWritesBlocked = () => cardSettings.mode === 'live' && !cardSettings.liveWrites;
+/** Mock mode is a stand-in supplier: in production it never moves user money (the filler skips, orders refund). */
+export const mockInProduction = () => cardSettings.mode === 'mock' && cardSettings.nodeEnv === 'production';
+
+/** cardRef = keccak256(abi.encode("hyvra.card", providerScope, providerCardId)); bound on ReloadEscrow per account. */
+export function cardRefOf(providerCardId: string, scope = providerScope()): Hex {
+  return keccak256(
+    encodeAbiParameters(
+      [{ type: 'string' }, { type: 'string' }, { type: 'string' }],
+      ['hyvra.card', scope, providerCardId],
+    ),
+  );
+}
+
+let modeLogged = false;
+/** One startup line per process. */
+export function logProviderMode(): void {
+  if (modeLogged) return;
+  modeLogged = true;
+  const line =
+    cardSettings.mode === 'mock'
+      ? 'izipay mock'
+      : cardSettings.liveWrites
+        ? 'izipay live, writes enabled'
+        : 'izipay live, writes disabled';
+  if (mockInProduction())
+    logger.warn('izipay mock in production: the filler never fills, every reload refunds');
+  else logger.info(line);
+}
+
+export function liveWritesDisabledError(): AppError {
+  return new AppError(
+    'LIVE_WRITES_DISABLED',
+    'Card issuing and reloads are disabled in this environment (IZIPAY_LIVE_WRITES=false).',
+    409,
+  );
+}
+
+/** Refuses a mutating supplier call in live mode while writes are off. Runs before any I/O. */
+export function assertWritesAllowed(): void {
+  if (liveWritesBlocked()) throw liveWritesDisabledError();
+}
+
+export const unavailable = () =>
+  new AppError('UPSTREAM_UNAVAILABLE', 'Cards are temporarily unavailable.', 503);
+
+export const FROZEN_MESSAGE = 'Reloads are paused for this card';

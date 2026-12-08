@@ -1,0 +1,106 @@
+import { eq } from 'drizzle-orm';
+import { type Address, getAddress } from 'viem';
+import { db } from '../../db/client';
+import { accounts } from '../../db/schema';
+import { sendAlert } from '../../lib/alerts';
+import { AppError } from '../../lib/errors';
+import { publicClient } from '../../lib/viem';
+import { hypePrice, sponsorAllowed } from '../accounts/sponsor';
+import { microsToDecimal } from '../cards/domain';
+import { requireEscrow, utcDayOf } from './escrow';
+
+export const DEADLINE_SEC = 900 as const;
+export type ReloadQuote = {
+  amountMicros: bigint;
+  feeMicros: bigint;
+  totalMicros: bigint;
+  capLeftAccountDay: bigint;
+  capLeftGlobalDay: bigint;
+  deadlineSec: typeof DEADLINE_SEC;
+  sponsored: boolean;
+};
+
+/** The escrow's fee rule, ceil(amount * bps / 1e4). Only a cross-check: the quote's fee is the contract's own view. */
+export const feeOf = (amount: bigint, bps: number): bigint => (amount * BigInt(bps) + 9_999n) / 10_000n;
+
+/** Gas a reload UserOp (approve + open) is budgeted at for the sponsor pre-check. */
+const RELOAD_GAS = 400_000n;
+
+export const quoteDeps = {
+  async sponsored(accountId: string, now: Date): Promise<boolean> {
+    try {
+      const gasPrice = await publicClient.getGasPrice();
+      return (await sponsorAllowed(RELOAD_GAS * gasPrice, hypePrice(now).usdMicros, now, accountId)).ok;
+    } catch {
+      return false;
+    }
+  },
+};
+
+const usdc = (micros: bigint) => microsToDecimal(micros).replace(/\.?0+$/, '');
+
+export async function accountAddress(accountId: string): Promise<Address> {
+  const [row] = await db
+    .select({ address: accounts.address })
+    .from(accounts)
+    .where(eq(accounts.id, accountId));
+  if (!row) throw new AppError('NOT_FOUND', 'Account not found.');
+  return getAddress(row.address);
+}
+
+/**
+ * R1: fee, per-reload, per-account-day and global-day caps are read from ReloadEscrow (eth_call), never from config.
+ * A quote above any cap is refused with the cap left.
+ */
+export async function quoteReload(
+  accountId: string,
+  amountMicros: bigint,
+  now = new Date(),
+): Promise<ReloadQuote> {
+  if (amountMicros <= 0n) throw new AppError('VALIDATION', 'Enter an amount above zero.');
+  const e = requireEscrow();
+  const address = await accountAddress(accountId);
+  const [q, bps, lim, chainNow] = await Promise.all([
+    e.quote(amountMicros),
+    e.feeBps(),
+    e.limits(),
+    e.chainNow(),
+  ]);
+  const day = utcDayOf(chainNow);
+  const [usedA, usedG] = await Promise.all([e.usedAccountDay(address, day), e.usedGlobalDay(day)]);
+  if (q.fee !== feeOf(amountMicros, bps) || q.total !== amountMicros + q.fee) {
+    await sendAlert('reload:fee-mismatch', 'critical', 'escrow fee differs from the fee rule', {
+      amount: amountMicros.toString(),
+    });
+    throw new AppError('UPSTREAM_UNAVAILABLE', 'Reloads are paused. Please try again later.', 503);
+  }
+  const capLeftAccountDay = lim.maxPerAccountDay > usedA ? lim.maxPerAccountDay - usedA : 0n;
+  const capLeftGlobalDay = lim.maxGlobalDay > usedG ? lim.maxGlobalDay - usedG : 0n;
+  const caps = {
+    capLeftAccountDay: capLeftAccountDay.toString(),
+    capLeftGlobalDay: capLeftGlobalDay.toString(),
+    maxPerReload: lim.maxPerReload.toString(),
+  };
+  if (amountMicros < lim.minReload)
+    throw new AppError('VALIDATION', `The smallest reload is ${usdc(lim.minReload)} USDC.`, 400, caps);
+  if (amountMicros > lim.maxPerReload)
+    throw new AppError('VALIDATION', `The most per reload is ${usdc(lim.maxPerReload)} USDC.`, 400, caps);
+  if (amountMicros > capLeftAccountDay)
+    throw new AppError('VALIDATION', `You can reload ${usdc(capLeftAccountDay)} USDC more today.`, 400, caps);
+  if (amountMicros > capLeftGlobalDay)
+    throw new AppError(
+      'NO_CAPACITY',
+      `Reloads are near today's limit: ${usdc(capLeftGlobalDay)} USDC left for everyone.`,
+      503,
+      caps,
+    );
+  return {
+    amountMicros,
+    feeMicros: q.fee,
+    totalMicros: q.total,
+    capLeftAccountDay,
+    capLeftGlobalDay,
+    deadlineSec: DEADLINE_SEC,
+    sponsored: await quoteDeps.sponsored(accountId, now),
+  };
+}

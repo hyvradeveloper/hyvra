@@ -3,7 +3,8 @@ import type { Redis } from 'ioredis';
 import type { Logger } from 'pino';
 import { createRedis } from './redis';
 
-export const QUEUE_NAMES = ['chain', 'maintenance'] as const;
+/** `money` (refunds, fills) is registered before `cards` (supplier sync), KEEP-4. */
+export const QUEUE_NAMES = ['chain', 'maintenance', 'money', 'cards'] as const;
 export type QueueName = (typeof QUEUE_NAMES)[number];
 
 export type WorkerCtx = {

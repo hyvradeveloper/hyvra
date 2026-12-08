@@ -116,6 +116,28 @@ const envSchema = z
     LOG_CHUNK: z.coerce.number().int().min(1).max(100_000).default(2000),
     /** Worker jobs to run (comma list). Empty: every job in the code. An unknown name refuses to start. */
     WORKER_JOBS: csv,
+
+    // Todo 11: card supplier (izipay port), reload filler and refund keeper.
+    /** mock: in-process supplier (default until the team confirms the account, BACKLOG 7); live: izipay over HTTPS. */
+    IZIPAY_MODE: z.enum(['mock', 'live']).default('mock'),
+    /** Live mode only: false refuses card create and reloads before any I/O, so open orders refund (runbook 11). */
+    IZIPAY_LIVE_WRITES: boolean(false),
+    IZIPAY_BASE_URL: z.string().default(''),
+    IZIPAY_ACCOUNT_REF: z
+      .string()
+      .regex(/^[A-Za-z0-9_-]{1,64}$/)
+      .default('default'),
+    IZIPAY_API_KEY: z.string().default(''),
+    IZIPAY_API_SECRET: z.string().default(''),
+    IZIPAY_WEBHOOK_SECRET: z.string().default(''),
+    /** Hot key that calls ReloadEscrow.fill, bindCard and refund (the escrow's immutable `filler`). */
+    FILLER_PRIVATE_KEY: optionalHexKey32,
+    /** The filler never starts a reload with less than this many seconds before the order's deadline. */
+    FILL_MIN_REMAINING_SEC: z.coerce.number().int().min(180).max(900).default(600),
+    /** Card transaction and balance pulls per 60 s pass (KEEP-3). */
+    CARD_SYNC_MAX_PER_PASS: z.coerce.number().int().min(1).max(500).default(50),
+    /** Live izipay invoices are paid from this float wallet. Empty: live invoices are refused and orders refund. */
+    FLOAT_PAYER_ADDRESS: optionalAddress,
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV !== 'production') return;
@@ -127,6 +149,12 @@ const envSchema = z
       ctx.addIssue({ code: 'custom', path: ['CORS_ORIGINS'], message: 'https origins only' });
     if (!env.COOKIE_SECURE)
       ctx.addIssue({ code: 'custom', path: ['COOKIE_SECURE'], message: 'must be true' });
+    if (
+      env.IZIPAY_MODE === 'live' &&
+      env.IZIPAY_BASE_URL !== '' &&
+      !env.IZIPAY_BASE_URL.startsWith('https://')
+    )
+      ctx.addIssue({ code: 'custom', path: ['IZIPAY_BASE_URL'], message: 'https only' });
     if (env.ROLE === 'api' && env.WEBAUTHN_VALIDATOR_ADDRESS === '') {
       ctx.addIssue({ code: 'custom', path: ['WEBAUTHN_VALIDATOR_ADDRESS'], message: 'required' });
     }
@@ -134,7 +162,14 @@ const envSchema = z
 
 export type Env = z.infer<typeof envSchema>;
 
-const SECRET_KEYS = ['KEEPER_PRIVATE_KEY', 'PIMLICO_API_KEY'] as const;
+const SECRET_KEYS = [
+  'KEEPER_PRIVATE_KEY',
+  'PIMLICO_API_KEY',
+  'IZIPAY_API_KEY',
+  'IZIPAY_API_SECRET',
+  'IZIPAY_WEBHOOK_SECRET',
+  'FILLER_PRIVATE_KEY',
+] as const;
 
 type SecretKey = (typeof SECRET_KEYS)[number];
 export type Secrets = Readonly<Pick<Env, SecretKey>>;
