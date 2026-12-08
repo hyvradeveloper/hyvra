@@ -48,7 +48,20 @@ vendors, the Hyperliquid and Elysium chains themselves, Kyber's router, and thir
   anyone. The API key sits in the bundler URL, is a secret config key and is redacted from logs and errors.
 - Paymaster (Pimlico verifying paymaster). It decides whether to pay gas; it cannot move user funds. Our spend is
   capped in the backend (`SPONSOR_DAILY_BUDGET_USD_MICROS`, `SPONSOR_TOTAL_BUDGET_USD_MICROS`, per-account daily
-  ops), reserved at prepare and settled from the receipt under a row lock. The reservation is bound to the
+  ops), reserved at prepare and settled from the receipt under a row lock. Since the deep review (SR-M1) it pays only
+  for allowlisted call shapes per purpose (`app/src/modules/accounts/callPolicy.ts`), on the exact contracts in the
+  deployment record: `reload` USDC `approve` to the escrow plus `ReloadEscrow.open`; `refund` `ReloadEscrow.refund`;
+  `claim` `RewardDistributor.claim`/`claimMany`; `link` `HyperAddressRegistry.link`/`unlink`; `number`
+  `NumberRegistry.register`; `pay` and `withdraw` USDC `transfer`; `autoreload_install` the Kernel permission
+  self-calls plus the USDC approve to the escrow; `fund` the kHYPE approve to and `swap` on the Kyber router; `deploy` a
+  single call with no value and no data from an undeployed account. Any other target, selector, value, more than 4
+  calls or more than 8 KB of calldata per call is built unsponsored (`SPONSOR_NOT_COVERED`, the user pays gas in HYPE). Each op is also
+  capped at `SPONSOR_MAX_OP_GAS` (all limits plus the paymaster allowance, default 3,000,000) and
+  `SPONSOR_MAX_OP_USD_MICROS` (default 0.25 USD), and each account at `SPONSOR_PER_ACCOUNT_DAILY_USD_MICROS` a UTC day
+  (default 1 USD), counting held (reserved, unsent) reservations at their reserved amount. The config refuses caps
+  that do not nest (op <= account day <= daily budget <= total). One free account can therefore hold at most 1 USD of
+  the 25 USD day; filling the day takes 25 accounts, each through the IP-limited passkey sign-up. The shutdown exits
+  (withdraw USDC, refund, claim) stay sponsorable. The reservation is bound to the
   UserOp hash at prepare, before the paymaster-signed op reaches the client, so an op the client sends through any
   other bundler is still settled from its on-chain receipt; a failed submit never releases it, and an unmined
   reservation is released only after the paymaster signature's validUntil has passed (held while unknown; audit

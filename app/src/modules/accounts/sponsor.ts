@@ -8,13 +8,32 @@ import { logger } from '../../lib/logger';
 import { getRedis } from '../../lib/redis';
 import { decodePrice, HYPE_PRICE_KEY, type LivePrice } from '../runner/price';
 
-export type SponsorLimits = { totalMicros: bigint; dailyMicros: bigint; perAccountDailyOps: number };
-export type SponsorRefusal = 'daily_budget' | 'total_budget' | 'per_account' | 'price_stale';
+/**
+ * maxOpMicros and perAccountDailyMicros are the SR-M1 caps (one op, one account per UTC day, held reservations
+ * included); left out (some unit tests), that cap is off. defaultLimits() always sets them.
+ */
+export type SponsorLimits = {
+  totalMicros: bigint;
+  dailyMicros: bigint;
+  perAccountDailyOps: number;
+  maxOpMicros?: bigint;
+  perAccountDailyMicros?: bigint;
+};
+export type SponsorRefusal =
+  | 'daily_budget'
+  | 'total_budget'
+  | 'per_account'
+  | 'per_account_usd'
+  | 'op_cost'
+  | 'call_shape'
+  | 'price_stale';
 
 export const defaultLimits = (): SponsorLimits => ({
   totalMicros: config.SPONSOR_TOTAL_BUDGET_USD_MICROS,
   dailyMicros: config.SPONSOR_DAILY_BUDGET_USD_MICROS,
   perAccountDailyOps: config.SPONSOR_PER_ACCOUNT_DAILY_OPS,
+  maxOpMicros: config.SPONSOR_MAX_OP_USD_MICROS,
+  perAccountDailyMicros: config.SPONSOR_PER_ACCOUNT_DAILY_USD_MICROS,
 });
 
 /** Sponsorship pauses (ops go unsponsored) when the HYPE price is older than this. */
@@ -112,9 +131,18 @@ async function addToBudget(tx: Tx, key: string, spent: bigint, reserved: bigint)
     .where(eq(sponsorBudget.key, key));
 }
 
-async function accountOpsToday(tx: Pick<Db, 'select'>, accountId: string, day: string): Promise<number> {
+type AccountDay = { ops: number; micros: bigint };
+
+/**
+ * The account's sponsored ops today and their USD: a held reservation (status reserved, sent or not) counts at its
+ * reserved amount, a settled op at its actual cost (SR-M1: an unsent op still holds its share of the cap).
+ */
+async function accountToday(tx: Pick<Db, 'select'>, accountId: string, day: string): Promise<AccountDay> {
   const [row] = await tx
-    .select({ n: sql<string>`count(*)` })
+    .select({
+      n: sql<string>`count(*)`,
+      micros: sql<string>`coalesce(sum(case when ${sponsorSpend.status} = 'reserved' then ${sponsorSpend.reservedMicros} else coalesce(${sponsorSpend.actualMicros}, 0) end), 0)`,
+    })
     .from(sponsorSpend)
     .where(
       and(
@@ -123,17 +151,20 @@ async function accountOpsToday(tx: Pick<Db, 'select'>, accountId: string, day: s
         inArray(sponsorSpend.status, ['reserved', 'settled']),
       ),
     );
-  return Number(row?.n ?? 0);
+  return { ops: Number(row?.n ?? 0), micros: BigInt(row?.micros ?? '0') };
 }
 
 function check(
   total: Budget,
   day: Budget,
   cost: bigint,
-  ops: number,
+  acct: AccountDay,
   limits: SponsorLimits,
 ): SponsorRefusal | null {
-  if (ops >= limits.perAccountDailyOps) return 'per_account';
+  if (limits.maxOpMicros !== undefined && cost > limits.maxOpMicros) return 'op_cost';
+  if (acct.ops >= limits.perAccountDailyOps) return 'per_account';
+  if (limits.perAccountDailyMicros !== undefined && acct.micros + cost > limits.perAccountDailyMicros)
+    return 'per_account_usd';
   if (total.spent + total.reserved + cost > limits.totalMicros) return 'total_budget';
   if (day.spent + day.reserved + cost > limits.dailyMicros) return 'daily_budget';
   return null;
@@ -146,7 +177,7 @@ export async function sponsorAllowed(
   now: Date,
   accountId?: string,
   limits: SponsorLimits = defaultLimits(),
-): Promise<{ ok: true } | { ok: false; reason: 'daily_budget' | 'total_budget' | 'per_account' }> {
+): Promise<{ ok: true } | { ok: false; reason: SponsorRefusal }> {
   const cost = usdMicrosOf(estimatedCostWei, hypeUsdMicros);
   const day = utcDay(now);
   const rows = await db
@@ -157,15 +188,14 @@ export async function sponsorAllowed(
     const r = rows.find((x) => x.key === k);
     return { spent: r?.spentMicros ?? 0n, reserved: r?.reservedMicros ?? 0n };
   };
-  const ops = accountId ? await accountOpsToday(db, accountId, day) : 0;
-  const reason = check(get('total'), get(day), cost, ops, limits);
-  return reason
-    ? { ok: false, reason: reason as 'daily_budget' | 'total_budget' | 'per_account' }
-    : { ok: true };
+  const acct = accountId ? await accountToday(db, accountId, day) : { ops: 0, micros: 0n };
+  const reason = check(get('total'), get(day), cost, acct, limits);
+  return reason ? { ok: false, reason } : { ok: true };
 }
 
 /**
- * Reserves the estimated cost under the daily and all-time caps and the per-account quota, in one transaction with
+ * Reserves the estimated cost under the per-op USD cap, the daily and all-time caps and the per-account op and USD
+ * quotas (SR-M1), in one transaction with
  * the budget rows locked FOR UPDATE ('total' first, then the day, always in that order).
  */
 export async function reserveSponsor(input: {
@@ -183,8 +213,8 @@ export async function reserveSponsor(input: {
   return db.transaction(async (tx) => {
     const total = await lockBudget(tx, 'total');
     const today = await lockBudget(tx, day);
-    const ops = await accountOpsToday(tx, input.accountId, day);
-    const reason = check(total, today, cost, ops, limits);
+    const acct = await accountToday(tx, input.accountId, day);
+    const reason = check(total, today, cost, acct, limits);
     if (reason) return { ok: false as const, reason };
     await tx.insert(sponsorSpend).values({
       prepId: input.prepId,

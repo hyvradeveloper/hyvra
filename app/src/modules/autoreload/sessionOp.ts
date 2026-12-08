@@ -7,6 +7,7 @@ import { logger } from '../../lib/logger';
 import { publicClient } from '../../lib/viem';
 import { reloadEscrowAbi } from '../../shared/abi';
 import { redactUrl } from '../accounts/bundler';
+import { opGasRefusal } from '../accounts/callPolicy';
 import { ENTRYPOINT } from '../accounts/kernel';
 import { currentBundler, PAYMASTER_GAS_ALLOWANCE } from '../accounts/service';
 import { attachUserOpHash, hypePrice, priceFresh, releaseSponsor, reserveSponsor } from '../accounts/sponsor';
@@ -168,14 +169,17 @@ export async function sendSessionOp(input: {
           candidate.preVerificationGas +
           PAYMASTER_GAS_ALLOWANCE) *
         candidate.maxFeePerGas;
-      const r = await reserveSponsor({
-        prepId,
-        accountId: input.accountId,
-        purpose: 'reload',
-        estimatedCostWei: maxCost,
-        hypeUsdMicros: price.usdMicros,
-        now: input.now,
-      });
+      // SR-M1: the same per-op gas cap as account.prepare (the on-chain policy already limits the call shape)
+      const r = opGasRefusal(candidate, PAYMASTER_GAS_ALLOWANCE)
+        ? { ok: false as const }
+        : await reserveSponsor({
+            prepId,
+            accountId: input.accountId,
+            purpose: 'reload',
+            estimatedCostWei: maxCost,
+            hypeUsdMicros: price.usdMicros,
+            now: input.now,
+          });
       if (r.ok) {
         op = candidate;
         sponsored = true;

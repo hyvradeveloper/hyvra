@@ -10,6 +10,7 @@ import { logger } from '../../lib/logger';
 import { getRedis } from '../../lib/redis';
 import { publicClient } from '../../lib/viem';
 import { altoBundler, type Bundler, NotSponsoredError, pimlicoBundler } from './bundler';
+import { callShapeRefusal, opGasRefusal } from './callPolicy';
 import { ENTRYPOINT, initCode, predictAddress } from './kernel';
 import { opensReload, type ReloadGateRefusal, reloadOpenRefusal } from './reloadGate';
 import {
@@ -50,7 +51,9 @@ export type SponsorPurpose =
   | 'link'
   | 'pay'
   | 'number'
-  | 'fund';
+  | 'fund'
+  | 'refund'
+  | 'withdraw';
 export const SPONSOR_PURPOSES: readonly SponsorPurpose[] = [
   'deploy',
   'reload',
@@ -60,6 +63,8 @@ export const SPONSOR_PURPOSES: readonly SponsorPurpose[] = [
   'pay',
   'number',
   'fund',
+  'refund',
+  'withdraw',
 ];
 
 export const PREP_TTL_S = 120;
@@ -179,14 +184,22 @@ type Prepared = {
 const prepKey = (id: string) => `userop:prep:${id}`;
 
 export type SponsorNotice = {
-  code: 'SPONSOR_QUOTA' | 'SPONSOR_PAUSED' | ReloadGateRefusal['code'];
+  code: 'SPONSOR_QUOTA' | 'SPONSOR_PAUSED' | 'SPONSOR_NOT_COVERED' | ReloadGateRefusal['code'];
   message: string;
 };
 
+export const SPONSOR_NOT_COVERED_MESSAGE =
+  'Gas is not sponsored for this action. You can still send it; you pay the gas in HYPE.';
+
 function noticeFor(reason: SponsorRefusal | 'declined'): SponsorNotice {
-  if (reason === 'per_account') return { code: 'SPONSOR_QUOTA', message: SPONSOR_QUOTA_MESSAGE };
+  if (reason === 'per_account' || reason === 'per_account_usd')
+    return { code: 'SPONSOR_QUOTA', message: SPONSOR_QUOTA_MESSAGE };
+  if (reason === 'op_cost' || reason === 'call_shape')
+    return { code: 'SPONSOR_NOT_COVERED', message: SPONSOR_NOT_COVERED_MESSAGE };
   return { code: 'SPONSOR_PAUSED', message: 'Gas sponsoring is paused right now. You pay the gas in HYPE.' };
 }
+
+class OverGasCap extends Error {}
 
 const maxCostWei = (op: UnsignedUserOp, paymasterGas: bigint): bigint =>
   (op.callGasLimit + op.verificationGasLimit + op.preVerificationGas + paymasterGas) * op.maxFeePerGas;
@@ -245,8 +258,15 @@ export async function prepareUserOp(
   let sponsored = false;
   let notice: SponsorNotice | undefined;
   const price = hypePrice(now);
+  // SR-M1: only the purpose's allowlisted call shapes on the deployment-record contracts are sponsored
+  const shape = callShapeRefusal(opts.purpose, calls, op);
+  if (shape) logger.info({ accountId, purpose: opts.purpose, shape }, 'sponsor: call shape not covered');
   // BACKLOG 56: one sponsored open order per account, and none for a while after a refund
-  const gate: SponsorNotice | null = opensReload(calls) ? await reloadOpenRefusal(accountId, now) : null;
+  const gate: SponsorNotice | null = shape
+    ? noticeFor('call_shape')
+    : opensReload(calls)
+      ? await reloadOpenRefusal(accountId, now)
+      : null;
   if (estimateRefusal) {
     if (!priceFresh(price.at, now)) throw estimateRefusal;
     let pm: Awaited<ReturnType<Bundler['sponsor']>>;
@@ -268,8 +288,9 @@ export async function prepareUserOp(
     };
     const withPm: UnsignedUserOp = { ...op, ...pm };
     op = { ...op, ...limits };
-    // a refused gate keeps only the limits; the signed paymaster data is dropped
-    const reserved = gate
+    // a refused gate (or an op over SPONSOR_MAX_OP_GAS) keeps only the limits; the signed paymaster data is dropped
+    const block = gate ?? (opGasRefusal(withPm, PAYMASTER_GAS_ALLOWANCE) ? noticeFor('op_cost') : null);
+    const reserved = block
       ? null
       : await reserveSponsor({
           prepId: id,
@@ -280,7 +301,7 @@ export async function prepareUserOp(
           now,
         });
     if (!reserved) {
-      notice = gate ?? undefined;
+      notice = block ?? undefined;
     } else if (!reserved.ok) {
       // the signed paymaster data is dropped; the user sees the same notice as on the plain path
       notice = noticeFor(reserved.reason);
@@ -297,6 +318,8 @@ export async function prepareUserOp(
     }
   } else if (gate) {
     notice = gate;
+  } else if (opGasRefusal(op, PAYMASTER_GAS_ALLOWANCE)) {
+    notice = noticeFor('op_cost');
   } else if (!priceFresh(price.at, now)) {
     notice = noticeFor('price_stale');
   } else {
@@ -313,6 +336,8 @@ export async function prepareUserOp(
     } else {
       try {
         const withPm: UnsignedUserOp = { ...op, ...(await bundler.sponsor(op)) };
+        // the paymaster's own limits can exceed the plain estimate: cap them too (SR-M1)
+        if (opGasRefusal(withPm, PAYMASTER_GAS_ALLOWANCE)) throw new OverGasCap();
         // ind1-M1: bind the hash now, before the paymaster-signed op leaves the server. A client that sends it
         // through another bundler is still settled from the receipt; if binding fails the signed op is dropped
         // (the reservation is released below and the unsponsored op is returned instead).
@@ -321,9 +346,9 @@ export async function prepareUserOp(
         sponsored = true;
       } catch (err) {
         await releaseSponsor(id);
-        if (!(err instanceof NotSponsoredError))
+        if (!(err instanceof NotSponsoredError) && !(err instanceof OverGasCap))
           logger.warn({ err: (err as Error).message }, 'sponsor request failed');
-        notice = noticeFor('declined');
+        notice = noticeFor(err instanceof OverGasCap ? 'op_cost' : 'declined');
       }
     }
   }

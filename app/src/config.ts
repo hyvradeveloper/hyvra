@@ -88,6 +88,14 @@ const envSchema = z
     SPONSOR_DAILY_BUDGET_USD_MICROS: micros(25_000_000n),
     SPONSOR_PER_ACCOUNT_DAILY_OPS: z.coerce.number().int().nonnegative().default(20),
     /**
+     * SR-M1: per sponsored op caps. Gas = all UserOp gas limits plus the paymaster allowance; USD = the reserved
+     * max cost at the sponsor's HYPE price. A bigger op is built unsponsored (the user pays gas in HYPE).
+     */
+    SPONSOR_MAX_OP_GAS: z.coerce.number().int().min(300_000).max(30_000_000).default(3_000_000),
+    SPONSOR_MAX_OP_USD_MICROS: micros(250_000n),
+    /** SR-M1: USD one account may hold or spend in sponsored gas per UTC day (reserved, unsent ops count). */
+    SPONSOR_PER_ACCOUNT_DAILY_USD_MICROS: micros(1_000_000n),
+    /**
      * BACKLOG 56: minutes after a refunded reload during which the sponsor will not pay for another reload open from
      * that account (global-cap griefing). 0 turns the cooldown off; the one-open-order rule always applies.
      */
@@ -289,6 +297,27 @@ const envSchema = z
     TRANSFERS_START_BLOCK: z.coerce.number().int().min(0).default(0),
   })
   .superRefine((env, ctx) => {
+    // SR-M1: the sponsor caps nest (op <= account day <= global day <= total) and an op cap of 0 is refused
+    if (env.SPONSOR_MAX_OP_USD_MICROS <= 0n)
+      ctx.addIssue({ code: 'custom', path: ['SPONSOR_MAX_OP_USD_MICROS'], message: 'must be above 0' });
+    if (env.SPONSOR_MAX_OP_USD_MICROS > env.SPONSOR_PER_ACCOUNT_DAILY_USD_MICROS)
+      ctx.addIssue({
+        code: 'custom',
+        path: ['SPONSOR_MAX_OP_USD_MICROS'],
+        message: 'above the per-account day cap',
+      });
+    if (env.SPONSOR_PER_ACCOUNT_DAILY_USD_MICROS > env.SPONSOR_DAILY_BUDGET_USD_MICROS)
+      ctx.addIssue({
+        code: 'custom',
+        path: ['SPONSOR_PER_ACCOUNT_DAILY_USD_MICROS'],
+        message: 'above the daily budget',
+      });
+    if (env.SPONSOR_DAILY_BUDGET_USD_MICROS > env.SPONSOR_TOTAL_BUDGET_USD_MICROS)
+      ctx.addIssue({
+        code: 'custom',
+        path: ['SPONSOR_DAILY_BUDGET_USD_MICROS'],
+        message: 'above the total budget',
+      });
     if (env.NODE_ENV !== 'production') return;
     if (env.BUNDLER_MODE === 'alto')
       ctx.addIssue({ code: 'custom', path: ['BUNDLER_MODE'], message: 'alto is test only' });

@@ -78,7 +78,7 @@ export async function buildRefund(accountId: string, orderId: bigint) {
     });
   const data: Hex = encodeFunctionData({ abi: reloadEscrowAbi, functionName: 'refund', args: [orderId] });
   const p = await accountViewDeps.prepare(accountId, [{ to: e.address, value: 0n, data }], {
-    purpose: 'reload',
+    purpose: 'refund',
   });
   return { prepId: p.id, userOp: p.userOp, hash: p.hash, challenge: p.challenge, sponsored: p.sponsored };
 }

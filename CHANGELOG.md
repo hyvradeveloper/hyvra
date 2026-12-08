@@ -7,6 +7,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Sponsor (deep review SR-M1): `account.prepare` and every sponsored path pay gas only for the purpose's allowlisted
+  call shapes on the deployment-record contracts (new purposes `refund` and `withdraw`; the reload refund now uses
+  `refund`), cap each op's gas and USD (`SPONSOR_MAX_OP_GAS`, `SPONSOR_MAX_OP_USD_MICROS`) and each account's USD a
+  day (`SPONSOR_PER_ACCOUNT_DAILY_USD_MICROS`, held reservations included). One free account can no longer take the
+  daily budget with gas-heavy calls; the review's PoC is a regression test.
 - Web: `reload.build` `notice` is typed `{code, message} | null` (it was a string) and the card panel shows `notice.message`
   after a build, with a test (BACKLOG 63). No new site copy: the text is the server's.
 - Reload: `reload.quote` says unsponsored when the build would hit the reload gate (an open order or the refund

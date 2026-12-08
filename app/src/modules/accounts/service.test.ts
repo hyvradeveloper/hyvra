@@ -5,6 +5,7 @@ import { accounts, indexedLogs, passkeys, reloadOrders, sponsorBudget, sponsorSp
 import { AppError } from '../../lib/errors';
 import { closeRedis, getRedis } from '../../lib/redis';
 import { type Bundler, NotSponsoredError } from './bundler';
+import { callPolicyDeps } from './callPolicy';
 import { settleSponsorships, UNSENT_RELEASE_MS } from './jobs';
 import { OPEN_SELECTOR, RELOAD_COOLDOWN_MESSAGE, RELOAD_OPEN_MESSAGE, reloadGateDeps } from './reloadGate';
 import { PREP_TTL_S, prepareUserOp, SPONSOR_QUOTA_MESSAGE, setAccountsDeps, submitUserOp } from './service';
@@ -74,8 +75,13 @@ const client = {
   estimateFeesPerGas: async () => ({ maxFeePerGas: 1_000_000_000n, maxPriorityFeePerGas: 1_000_000n }),
 } as never;
 
-const CALL_TO = '0x00000000000000000000000000000000000000aa' as const;
-const CALL = [{ to: CALL_TO, value: 1n, data: '0x' as const }];
+// SR-M1: sponsored ops must match their purpose's call shapes; CALL is a USDC approve to the escrow (reload shape)
+const CALL_TO = '0x00000000000000000000000000000000000000aa' as const; // test USDC
+const TEST_ESCROW = '0x00000000000000000000000000000000000000ee' as const;
+const approveData = (spender: Hex): Hex =>
+  `0x095ea7b3${spender.slice(2).padStart(64, '0')}${'00'.repeat(31)}01`;
+const CALL = [{ to: CALL_TO, value: 0n, data: approveData(TEST_ESCROW) }];
+const savedPolicy = callPolicyDeps.addresses;
 
 async function newAccount(n: number) {
   const auth = softAuthenticator();
@@ -97,6 +103,7 @@ async function newAccount(n: number) {
 beforeAll(async () => {
   t = await setupTestDb();
   setAccountsDeps({ client, bundler, chainId: 99901 });
+  callPolicyDeps.addresses = () => ({ usdc: CALL_TO, escrow: TEST_ESCROW });
 });
 beforeEach(async () => {
   await t.db.delete(sponsorSpend);
@@ -108,6 +115,7 @@ beforeEach(async () => {
   setAccountsDeps({ client, bundler, chainId: 99901 });
 });
 afterAll(async () => {
+  callPolicyDeps.addresses = savedPolicy;
   setAccountsDeps(undefined);
   await t.close();
   await closeRedis();
@@ -149,9 +157,13 @@ describe('service', () => {
     });
     // a signature over another challenge is refused; the reservation is NOT released (ind1-M1: the client holds the
     // paymaster-signed op and may send it elsewhere), it stays bound to the hash for the settle job
-    const w = await prepareUserOp(a.id, [{ to: CALL_TO, value: 2n, data: '0x' as const }], {
-      purpose: 'reload',
-    });
+    const w = await prepareUserOp(
+      a.id,
+      [{ to: CALL_TO, value: 0n, data: approveData(TEST_ESCROW).replace(/01$/, '02') as Hex }],
+      {
+        purpose: 'reload',
+      },
+    );
     await expect(submitUserOp(a.id, w.id, a.auth.assert(q.challenge))).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
@@ -170,7 +182,7 @@ describe('service', () => {
   test('initCode only when undeployed', async () => {
     const a = await newAccount(0x2001);
     getCodeCalls = 0;
-    const first = await prepareUserOp(a.id, CALL, { purpose: 'deploy' });
+    const first = await prepareUserOp(a.id, CALL, { purpose: 'reload' });
     expect(first.userOp.factory).toBe('0x2577507b78c2008Ff367261CB6285d44ba5eF2E9');
     expect(first.userOp.factoryData?.length).toBeGreaterThan(10);
     const again = await prepareUserOp(a.id, CALL, { purpose: 'reload' });
@@ -188,7 +200,7 @@ describe('service', () => {
     const a = await newAccount(0x2501);
     chainMode = 'zeroHype';
     estimateCalls = 0;
-    const p = await prepareUserOp(a.id, CALL, { purpose: 'deploy' });
+    const p = await prepareUserOp(a.id, CALL, { purpose: 'reload' });
     expect(estimateCalls).toBe(1); // the plain estimate was tried and refused (AA21)
     expect(p.sponsored).toBe(true);
     expect(p.notice).toBeUndefined();
@@ -229,9 +241,9 @@ describe('service', () => {
       await t.db.insert(accounts).values({ id: a.id, address: addr });
       const RELOAD = [
         {
-          to: '0x00000000000000000000000000000000000000ab' as Hex,
+          to: CALL_TO as Hex,
           value: 0n,
-          data: `0x095ea7b3${'00'.repeat(64)}` as Hex,
+          data: approveData(ESCROW),
         },
         { to: ESCROW, value: 0n, data: `${OPEN_SELECTOR}${'00'.repeat(96)}` as Hex },
       ];
@@ -383,5 +395,43 @@ describe('service', () => {
     expect(again.sponsored).toBe(false);
     expect(again.notice?.code).toBe('SPONSOR_QUOTA');
     sponsorMode = 'ok';
+  });
+});
+
+describe('SR-M1: account.prepare sponsors only allowlisted call shapes', () => {
+  test('arbitrary calls are built unsponsored; the honest reload is still sponsored', async () => {
+    const atk = await newAccount(0x7101);
+    const honest = await newAccount(0x7102);
+    for (const purpose of ['pay', 'reload', 'deploy', 'withdraw'] as const) {
+      const r = await prepareUserOp(
+        atk.id,
+        [{ to: '0x000000000000000000000000000000000000dead', value: 0n, data: '0x12345678' }],
+        {
+          purpose,
+        },
+      );
+      expect(r.sponsored).toBe(false);
+      expect(r.notice?.code).toBe('SPONSOR_NOT_COVERED');
+    }
+    expect(await t.db.select().from(sponsorSpend)).toHaveLength(0); // nothing reserved for the attacker
+    const ok = await prepareUserOp(honest.id, CALL, { purpose: 'reload' });
+    expect(ok.sponsored).toBe(true);
+  });
+
+  test('an allowlisted call whose gas is over SPONSOR_MAX_OP_GAS is not sponsored', async () => {
+    const a = await newAccount(0x7201);
+    const big: Bundler = {
+      ...bundler,
+      estimate: async () => ({
+        callGasLimit: 50_000_000n,
+        verificationGasLimit: 400_000n,
+        preVerificationGas: 50_000n,
+      }),
+    };
+    setAccountsDeps({ client, bundler: big, chainId: 99901 });
+    const r = await prepareUserOp(a.id, CALL, { purpose: 'reload' });
+    expect(r.sponsored).toBe(false);
+    expect(r.notice?.code).toBe('SPONSOR_NOT_COVERED');
+    expect(await t.db.select().from(sponsorSpend)).toHaveLength(0);
   });
 });
