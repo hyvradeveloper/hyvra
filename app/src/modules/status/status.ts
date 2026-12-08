@@ -133,7 +133,9 @@ async function build(now: Date): Promise<PublicStatus> {
   const [run] = await db
     .select({ epoch: epochs.epoch, status: epochs.status })
     .from(epochs)
-    .where(inArray(epochs.status, ['posted', 'final']))
+    // BACKLOG 59 (20c finding 2): a finished run ends 'published' (runner/publish.ts); reading only posted/final showed
+    // lastRun null after every run. Draft and vetoed epochs are not a last run.
+    .where(inArray(epochs.status, ['posted', 'published', 'final']))
     .orderBy(desc(epochs.epoch))
     .limit(1);
   let postedTx: string | null = null;

@@ -126,4 +126,21 @@ describe('status', () => {
     expect(res.headers.get('cache-control')).toContain('max-age=15');
     expect((await t.db.select().from(accounts)).length).toBe(1);
   });
+
+  test('BACKLOG 59: a published run is the last run; a later draft or vetoed epoch is not', async () => {
+    await t.db.insert(epochs).values({ epoch: 3, status: 'posted' });
+    await t.db.insert(epochs).values({ epoch: 4, status: 'published' });
+    await t.db
+      .insert(epochRoutes)
+      .values({ epoch: 4, route: 'elysium:USDC', usd: '1', units: '1', tx: `0x${'ab'.repeat(32)}` });
+    await t.db.insert(epochs).values({ epoch: 5, status: 'vetoed' });
+    await t.db.insert(epochs).values({ epoch: 6, status: 'draft' });
+    const s = await getPublicStatus();
+    expect(s.lastRun).toEqual({
+      epoch: 4,
+      status: 'published',
+      postedTx: `0x${'ab'.repeat(32)}`,
+      leavesUrl: '/v1/epochs/4/leaves.json',
+    });
+  });
 });
