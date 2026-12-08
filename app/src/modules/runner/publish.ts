@@ -6,30 +6,11 @@ import type { Tx } from '../../db/types';
 import { AppError } from '../../lib/errors';
 import { canonicalJson, sha256Hex } from '../../shared/canonical';
 import type { LeavesFile } from '../rewards/leaves';
+import { setStatus } from './epochStatus';
 import type { RunState } from './run';
 import { runnerDeps } from './steps';
 
-/** R12: epochs.status only moves along these edges. */
-const TRANSITIONS: Record<string, readonly string[]> = {
-  '': ['draft'],
-  draft: ['posted'],
-  posted: ['published', 'vetoed'],
-  published: ['vetoed'],
-  vetoed: [],
-};
-export function assertTransition(from: string | null, to: string): void {
-  if (!(TRANSITIONS[from ?? ''] ?? []).includes(to))
-    throw new AppError('CONFLICT', `epoch status ${from ?? 'none'} -> ${to} is not allowed`);
-}
-export async function setStatus(q: Tx, epoch: number, to: string): Promise<void> {
-  const [row] = await q
-    .select({ status: epochs.status })
-    .from(epochs)
-    .where(eq(epochs.epoch, epoch))
-    .for('update');
-  assertTransition(row?.status ?? null, to);
-  await q.update(epochs).set({ status: to }).where(eq(epochs.epoch, epoch));
-}
+export { assertTransition, setStatus } from './epochStatus';
 
 /** The published leaves file: todo 13's canonical file plus where and how it went on chain (spec 6.5). */
 export type PublishedFile = LeavesFile & {

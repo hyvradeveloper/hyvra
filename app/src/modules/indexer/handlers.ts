@@ -4,7 +4,6 @@ import {
   accounts,
   auditLog,
   cards,
-  epochs,
   floats,
   hyperLinks,
   reloadOrders,
@@ -12,6 +11,7 @@ import {
   usdcInflows,
 } from '../../db/schema';
 import type { Tx } from '../../db/types';
+import { appEpochOf, lockStatus, ownerOf, setStatus } from '../runner/epochStatus';
 import type { IndexedLog, SourceKey } from './abis';
 import { snapshot, type Undo } from './pending';
 
@@ -95,10 +95,13 @@ async function setOrderStatus(tx: Tx, log: IndexedLog, status: 'filled' | 'refun
   return [u];
 }
 
-async function setEpochStatus(tx: Tx, epoch: number, status: 'posted' | 'vetoed'): Promise<Undo[]> {
+/** Guardian veto: the only epoch edge the indexer owns is published -> vetoed (runner/epochStatus.ts). */
+async function vetoEpoch(tx: Tx, chainEpoch: number): Promise<Undo[]> {
+  const epoch = await appEpochOf(tx, chainEpoch);
+  if (epoch === null) return []; // not published yet: the runner's checkVeto owns posted -> vetoed
+  if (ownerOf(await lockStatus(tx, epoch), 'vetoed') !== 'indexer') return []; // already vetoed
   const u = await snapshot(tx, 'epochs', { epoch });
-  if (u.before) await tx.update(epochs).set({ status }).where(eq(epochs.epoch, epoch));
-  else await tx.insert(epochs).values({ epoch, status });
+  await setStatus(tx, epoch, 'vetoed', 'indexer');
   return [u];
 }
 
@@ -166,20 +169,20 @@ export const HANDLERS: Partial<Record<`${SourceKey}:${string}`, Handler>> = {
   'escrow:Unpaused': (log, tx) => audit(tx, log),
 
   // ---------------- RewardDistributor
-  'distributor:EpochPosted': async (log, tx) => [
-    ...(await setEpochStatus(tx, Number(log.args.epoch), 'posted')),
-    ...(await audit(tx, log)),
-  ],
+  // BACKLOG 74: audit only. The runner owns draft -> posted (after its own receipt); a replayed Posted log must never
+  // move a published epoch back to posted.
+  'distributor:EpochPosted': (log, tx) => audit(tx, log),
   'distributor:EpochVetoed': async (log, tx) => [
-    ...(await setEpochStatus(tx, Number(log.args.epoch), 'vetoed')),
+    ...(await vetoEpoch(tx, Number(log.args.epoch))),
     ...(await audit(tx, log)),
   ],
   'distributor:Claimed': async (log, tx, ctx) => {
     const id = await accountId(tx, log.args.account);
-    const epoch = Number(log.args.epoch);
+    // log.args.epoch is the CHAIN epoch; reward_leaves are keyed by the app epoch
+    const epoch = await appEpochOf(tx, Number(log.args.epoch));
     const route = routeOfAsset(log.args.asset, ctx.tokens);
     const undo: Undo[] = [];
-    if (route) {
+    if (route && epoch !== null) {
       const key = { epoch, accountId: id, route };
       const u = await snapshot(tx, 'reward_leaves', key);
       if (u.before) {

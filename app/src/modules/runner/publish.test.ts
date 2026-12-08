@@ -1,15 +1,18 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { eq } from 'drizzle-orm';
+import { sql as dsql, eq } from 'drizzle-orm';
 import { setupTestDb, type TestDb } from '../../../test/db-setup';
 import { call, data, ORIGIN, signIn, testApp } from '../../api/testing';
 import { accounts, epochs } from '../../db/schema';
 import { getRedis } from '../../lib/redis';
 import { sha256Hex } from '../../shared/canonical';
+import { HANDLERS, type IndexedLog } from '../indexer/handlers';
 import { computeCore } from '../rewards/engine';
 import { acct, addrOf, idOf } from '../rewards/testkit';
 import { rewardSettings } from '../rewards/tiers';
 import type { EpochWindow, Mix } from '../rewards/types';
 import { claimDeps } from './claims';
+import { assertTransition, ownerOf } from './epochStatus';
+import { setStatus } from './publish';
 import { LOCK_KEY, runToEnd, startRun } from './run';
 import { runnerDeps } from './steps';
 import { fakeChain } from './testkit';
@@ -94,5 +97,92 @@ describe('leaves file', () => {
     expect(d.assets.length).toBe(3);
     expect(calls.length).toBe(1);
     expect(calls[0]?.data.slice(0, 10)).not.toBe('0x');
+  });
+});
+
+/** Replays one RewardDistributor log through the indexer handler, as the worker's indexer pass does. */
+async function replay(eventName: 'EpochPosted' | 'EpochVetoed', chainEpoch: number): Promise<void> {
+  const handler = HANDLERS[`distributor:${eventName}`];
+  if (!handler) throw new Error(`no ${eventName} handler`);
+  const log: IndexedLog = {
+    contract: 'distributor',
+    address: '0x00000000000000000000000000000000000000a2',
+    eventName,
+    args: { epoch: BigInt(chainEpoch) },
+    blockNumber: 9,
+    blockHash: `0x${'33'.repeat(32)}`, // not-a-key: fake block hash
+    logIndex: 0,
+    transactionHash: `0x${'44'.repeat(32)}`, // not-a-key: fake tx hash
+  };
+  const ctx = {
+    blockTime: () => NOW,
+    reads: new Map(),
+    tokens: { usdc: addrOf(9), khype: addrOf(8) },
+    chainId: 31337,
+  };
+  await t.db.transaction(async (tx) => {
+    await handler(log, tx as never, ctx);
+  });
+}
+const statusOf = async (epoch: number) =>
+  (await t.db.select({ s: epochs.status }).from(epochs).where(eq(epochs.epoch, epoch)))[0]?.s ?? null;
+
+describe('epoch status only moves forward (BACKLOG 74)', () => {
+  test('one writer per edge, never backwards', () => {
+    expect(ownerOf('posted', 'published')).toBe('runner');
+    expect(ownerOf('posted', 'vetoed')).toBe('runner');
+    expect(ownerOf('published', 'vetoed')).toBe('indexer');
+    for (const [from, to] of [
+      ['published', 'posted'],
+      ['vetoed', 'published'],
+      ['posted', 'posted'],
+      ['posted', 'draft'],
+    ] as const)
+      expect(ownerOf(from, to)).toBeNull();
+    expect(() => assertTransition('published', 'vetoed', 'runner')).toThrow('belongs to the indexer');
+    expect(() => assertTransition('posted', 'vetoed', 'indexer')).toThrow('belongs to the runner');
+    expect(() => assertTransition('published', 'posted', 'indexer')).toThrow('is not allowed');
+  });
+
+  test('indexer replays EpochPosted after the runner published: status stays published, claimBuild works', async () => {
+    const { epoch } = await startRun({ now: NOW });
+    await runToEnd(epoch);
+    expect(await statusOf(epoch)).toBe('published');
+    await replay('EpochPosted', 1);
+    expect(await statusOf(epoch)).toBe('published');
+    const { cookie } = await signIn(t.db, { address: addrOf(1), accountId: idOf(1) });
+    Object.assign(claimDeps, {
+      isClaimed: async () => false,
+      prepare: async () => ({ id: 'prep-2', userOp: {}, hash: '0x01', challenge: 'c', sponsored: true }),
+    });
+    const r = await call(testApp(), 'rewards.claimBuild', { epoch }, { cookie, origin: ORIGIN });
+    expect(data<{ prepId: string }>(r).prepId).toBe('prep-2');
+  });
+
+  test('indexer EpochPosted before the runner commit does not collide with draft -> posted', async () => {
+    await t.db.insert(epochs).values({ epoch: 3, status: 'draft' });
+    await replay('EpochPosted', 3);
+    expect(await statusOf(3)).toBe('draft');
+    await t.db.transaction((q) => setStatus(q as never, 3, 'posted'));
+    expect(await statusOf(3)).toBe('posted');
+    // a posted log for an epoch the runner never drafted creates no row
+    await replay('EpochPosted', 77);
+    expect(await statusOf(77)).toBeNull();
+  });
+
+  test('EpochVetoed after publish marks the app epoch (looked up by chain epoch) vetoed, once', async () => {
+    const { epoch } = await startRun({ now: NOW });
+    await runToEnd(epoch);
+    // chain epochs drift from app epochs after a no-root run: pretend this one went on chain as epoch 5
+    await t.db.execute(
+      dsql`update epoch_files set body = jsonb_set(body, '{onchain,chainEpoch}', '5') where epoch = ${epoch}`,
+    );
+    await replay('EpochVetoed', epoch);
+    expect(await statusOf(epoch)).toBe('published');
+    await replay('EpochVetoed', 5);
+    expect(await statusOf(epoch)).toBe('vetoed');
+    await replay('EpochVetoed', 5);
+    await replay('EpochPosted', 5);
+    expect(await statusOf(epoch)).toBe('vetoed');
   });
 });

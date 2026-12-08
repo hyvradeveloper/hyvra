@@ -13,6 +13,7 @@ import { finalWindow, lastClosedWindow } from '../rewards/engine';
 import { leavesFile, type RouteExecution, routeAsset, treeRows } from '../rewards/leaves';
 import { buildRewardTree } from '../rewards/merkle';
 import type { EngineResult, Route } from '../rewards/types';
+import { lockStatus } from './epochStatus';
 import { minOutFor } from './guard';
 import { INDEXER_BEHIND } from './indexer-gate';
 import { assertBuildSafe, isQuoteUnavailable } from './kyber';
@@ -656,7 +657,8 @@ async function checkVeto(s: RunState): Promise<boolean> {
   if (!s.post || s.post.chainEpoch === 0) return false;
   if (!(await runnerDeps.vetoed(s.post.chainEpoch))) return false;
   await db.transaction(async (q) => {
-    await setStatus(q, s.epoch, 'vetoed');
+    // posted -> vetoed is the runner's edge; after publish the indexer owns published -> vetoed (EPOCH_TRANSITIONS)
+    if ((await lockStatus(q, s.epoch)) === 'posted') await setStatus(q, s.epoch, 'vetoed');
     s.vetoed = true;
     await saveState(s, q);
   });

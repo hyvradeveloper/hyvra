@@ -212,8 +212,10 @@ describe('runner state machine', () => {
     const s = await loadState(epoch);
     chain.dist.vetoed.add(s?.post?.chainEpoch as number);
     await advanceRun(epoch);
+    // vetoed after publish: published -> vetoed is the indexer's edge (EPOCH_TRANSITIONS, publish.test.ts), the
+    // runner only stops; a veto before publish is the runner's posted -> vetoed
     const [e] = await t.db.select().from(epochs).where(eq(epochs.epoch, epoch));
-    expect(e?.status).toBe('vetoed');
+    expect(e?.status).toBe('published');
     await runToEnd(epoch);
     await advanceRun(epoch);
     expect(chain.counts.post).toBe(1);
