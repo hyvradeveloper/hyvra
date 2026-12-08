@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { S } from "@/content/new-strings";
 import { fromInput, renderNumber } from "@/lib/api/amounts";
@@ -41,16 +41,28 @@ function FundPanel({ notify }: PanelProps) {
     </div>; }}</Async></section>;
 }
 
+/** BACKLOG 77.4: after a claim, re-read the account until the indexer has recorded the number (about a minute). */
+export const NUMBER_POLL_MS = 3_000;
+export const NUMBER_POLL_TRIES = 60;
+
 /** An account with no number yet gets a button that claims one (account.claimNumber, signed like any other op). */
 function AccountNumber({ account, refresh, online }: PanelProps) {
   const { run, running } = useAction();
   const [error, setError] = useState("");
+  const [waiting, setWaiting] = useState(false);
+  const has = account.me.number !== null;
+  useEffect(() => {
+    if (!waiting || has) return;
+    let tries = 0;
+    const timer = setInterval(() => { refresh(); if (++tries >= NUMBER_POLL_TRIES) { clearInterval(timer); setWaiting(false); } }, NUMBER_POLL_MS);
+    return () => clearInterval(timer);
+  }, [waiting, has, refresh]);
   const claim = () => run(async key => {
     setError("");
-    try { const built = await api["account.claimNumber"](undefined, { key }); await signUserOp(built); refresh(); } catch (e) { setError(errText(e)); }
+    try { const built = await api["account.claimNumber"](undefined, { key }); await signUserOp(built); refresh(); setWaiting(true); } catch (e) { setError(errText(e)); }
   });
-  return <div className="detail-line"><span>Account number</span>{account.me.number === null
-    ? <><button type="button" className="action-secondary" disabled={!online || running} onClick={() => void claim()}>{S.claimNumber}</button>{error && <p className="form-error" role="alert">{error}</p>}</>
+  return <div className="detail-line"><span>Account number</span>{!has
+    ? waiting ? <span>{S.pending}</span> : <><button type="button" className="action-secondary" disabled={!online || running} onClick={() => void claim()}>{S.claimNumber}</button>{error && <p className="form-error" role="alert">{error}</p>}</>
     : <strong>{accountNumber(account.me.number)}</strong>}</div>;
 }
 
