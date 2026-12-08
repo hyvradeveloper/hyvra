@@ -3,6 +3,8 @@
  *   bun run scripts/fork/exercise.ts [--only <area>[,<area>]] [--resume] [--keep-state]
  *   areas (20b): account escrow policy splitter vault distributor registries dos
  *   areas (20c): reward-run delivery api-reload keeper risk pay statements status
+ *   area (23c): phase2 (--phase2 = --only phase2; not in the default list: it deploys phase 2 into the fork record
+ *   and warps the clock about a day, so it runs last and on its own)
  * Writes .fork/rows/<area>.json (report.ts, 20c, merges them). Each on-chain area runs inside an anvil snapshot and is
  * reverted afterwards (warps, day caps and epochs never leak into the next area or into 20c), unless --keep-state.
  * The worker (filler, refunder, keeper, indexer) is stopped for the run so it cannot race the rows; up.sh restarts it.
@@ -41,7 +43,7 @@ export const AREAS_20C = [
 ] as const;
 /** Areas that keep their chain state (their rows are read later, e.g. the passkey account 20c reuses). */
 // 20c areas keep their state: the indexer's cursor and the DB follow the chain, so an evm_revert would split them
-const KEEP = new Set<string>(['account', ...AREAS_20C]);
+const KEEP = new Set<string>(['account', 'phase2', ...AREAS_20C]);
 
 type Runner = (c: Ctx) => Promise<void>;
 async function runnerFor(area: string): Promise<Runner> {
@@ -78,6 +80,8 @@ async function runnerFor(area: string): Promise<Runner> {
       return (await import('./exercise/rewardrun')).rewardRun;
     case 'delivery':
       return (await import('./exercise/rewardrun')).delivery;
+    case 'phase2':
+      return (await import('./exercise/phase2')).run;
     default:
       throw new Error(`unknown area ${area}`);
   }
@@ -118,6 +122,7 @@ export async function main(argv: string[]): Promise<number> {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--only') only = (argv[++i] ?? '').split(',').filter(Boolean);
+    else if (a === '--phase2') only = ['phase2'];
     else if (a === '--resume') resume = true;
     else if (a === '--keep-state') keepState = true;
     else throw new Error(`bad argument ${a}`);
