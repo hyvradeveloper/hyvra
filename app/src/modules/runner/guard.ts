@@ -38,6 +38,8 @@ class Stale extends Error {}
 /** Chain and quote reads, swappable in tests. */
 export const guardDeps = {
   chainId: () => config.CHAIN_ID,
+  /** BACKLOG 62: a fork chain id uses its live chain's pools only outside production. */
+  production: () => config.NODE_ENV === 'production',
   nowSec: () => Math.floor(Date.now() / 1000),
   async headTimestamp(): Promise<number> {
     const b = await publicClient.getBlock({ blockTag: 'latest' });
@@ -154,7 +156,7 @@ export async function priceGuard(
 ): Promise<GuardResult> {
   if (!Number.isInteger(windowSec) || windowSec < 60 || windowSec > 300)
     throw new Error('window must be 60..300 s');
-  if (!poolsChain(guardDeps.chainId())) return { ok: false, reason: 'no_pool' };
+  if (!poolsChain(guardDeps.chainId(), guardDeps.production())) return { ok: false, reason: 'no_pool' };
   try {
     const head = await guardDeps.headTimestamp();
     if (guardDeps.nowSec() - head > windowSec) return { ok: false, reason: 'stale' };

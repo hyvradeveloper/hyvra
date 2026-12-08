@@ -8,6 +8,8 @@ import {
   pullLiveHypePrice,
   setLiveHypePrice,
 } from '../accounts/sponsor';
+import { guardDeps, priceGuard } from './guard';
+import { HYPE_POOLS } from './pools';
 import { decodePrice, HYPE_PRICE_KEY, priceDeps, priceJob, refreshHypePrice } from './price';
 
 const savedGuard = priceDeps.guard;
@@ -53,5 +55,35 @@ describe('runner:price job body (BACKLOG 51.1)', () => {
     expect(decodePrice(await getRedis().get(HYPE_PRICE_KEY))).toEqual({ usdMicros: 58_123_456n, at: now });
     priceDeps.guard = async () => ({ ok: false, reason: 'stale' }) as never;
     expect(await priceJob(now)).toBeNull();
+  });
+
+  test('BACKLOG 62: on the Elysium fork (31337) the worker price job publishes from the forked pools', async () => {
+    const savedDeps = { ...guardDeps };
+    const NOW = 1_800_000_000;
+    const TICK = 235_712;
+    Object.assign(guardDeps, {
+      chainId: () => 31337,
+      production: () => false,
+      nowSec: () => NOW,
+      headTimestamp: async () => NOW - 1,
+      observe: async (pool: string, w: number): Promise<[bigint, bigint]> => {
+        const tick = pool === HYPE_POOLS[0]?.address ? TICK : TICK + 10;
+        return [0n, BigInt(tick) * BigInt(w)];
+      },
+    });
+    priceDeps.guard = () => priceGuard('HYPE');
+    try {
+      const r = await priceJob(new Date(NOW * 1000));
+      expect(r).not.toBeNull();
+      expect(decodePrice(await getRedis().get(HYPE_PRICE_KEY))?.usdMicros.toString()).toBe(r?.usdMicros);
+      // the HyperEVM fork id has no pools: nothing is published (and the reason is logged)
+      await getRedis().del(HYPE_PRICE_KEY);
+      guardDeps.chainId = () => 31338;
+      expect(await priceJob(new Date(NOW * 1000))).toBeNull();
+      expect(await getRedis().get(HYPE_PRICE_KEY)).toBeNull();
+    } finally {
+      Object.assign(guardDeps, savedDeps);
+      priceDeps.guard = savedGuard;
+    }
   });
 });

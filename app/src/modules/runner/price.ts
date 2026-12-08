@@ -1,3 +1,4 @@
+import { logger } from '../../lib/logger';
 import { getRedis } from '../../lib/redis';
 import { type GuardResult, priceGuard } from './guard';
 
@@ -27,7 +28,11 @@ export const priceDeps = { guard: (): Promise<GuardResult> => priceGuard('HYPE')
 /** One refresh: only a passing guard (two pools agree, fresh) is published, stamped with the read time. */
 export async function refreshHypePrice(now = new Date()): Promise<LivePrice | null> {
   const g = await priceDeps.guard();
-  if (!g.ok) return null;
+  if (!g.ok) {
+    // BACKLOG 62: say why no price was published (the sponsor stops at 10 min stale); the fork showed nothing
+    logger.warn({ reason: g.reason }, 'runner:price guard failed, no live HYPE price published');
+    return null;
+  }
   const p = { usdMicros: g.twapUsdPerUnitE18, at: now };
   await getRedis().set(HYPE_PRICE_KEY, encodePrice(p), 'EX', 3600);
   return p;

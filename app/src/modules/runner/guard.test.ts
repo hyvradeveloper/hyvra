@@ -2,11 +2,14 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import fc from 'fast-check';
 import { guardDeps, MIN_SAMPLES, minOutFor, priceGuard, sampledTwap } from './guard';
 import {
+  FORK_POOL_CHAIN,
   HYPE_POOLS,
   KHYPE,
   KHYPE_POOL,
   khypeFromSqrt,
   meanTick,
+  poolConfigChain,
+  poolsChain,
   sqrtRatioAtTick,
   usdcPerWholeFromSqrt,
 } from './pools';
@@ -25,11 +28,13 @@ function mock(
     chain?: number;
     quoteRatioBps?: number;
     observeFails?: boolean;
+    production?: boolean;
   } = {},
 ) {
   const [t1, t2] = o.ticks ?? [HYPE_TICK, HYPE_TICK + 20];
   Object.assign(guardDeps, {
     chainId: () => o.chain ?? 99901,
+    production: () => o.production ?? false,
     nowSec: () => NOW,
     headTimestamp: async () => o.head ?? NOW - 1,
     observe: async (pool: string, w: number): Promise<[bigint, bigint]> => {
@@ -72,6 +77,24 @@ describe('price guard', () => {
     mock({ chain: 99801 });
     expect(await priceGuard('HYPE')).toEqual({ ok: false, reason: 'no_pool' });
     expect(await priceGuard('kHYPE')).toEqual({ ok: false, reason: 'no_pool' });
+  });
+  test('BACKLOG 62: fork chain ids use their live chain pool config, only outside production', async () => {
+    expect(FORK_POOL_CHAIN).toEqual({ 31337: 99901, 31338: 999 });
+    expect(poolConfigChain(31337, false)).toBe(99901);
+    expect(poolConfigChain(31338, false)).toBe(999);
+    expect(poolConfigChain(31337, true)).toBeNull();
+    expect(poolConfigChain(99901, true)).toBe(99901);
+    expect(poolsChain(99901, true)).toBe(true);
+    expect(poolsChain(999, false)).toBe(false);
+    // the Elysium fork prices from the forked Elysium pools: the worker's guard passes there
+    mock({ chain: 31337 });
+    expect((await priceGuard('HYPE')).ok).toBe(true);
+    expect((await priceGuard('kHYPE', 180, 1_000_000_000n)).ok).toBe(true);
+    // the HyperEVM fork has no guard pools; a fork id in production has none either
+    mock({ chain: 31338 });
+    expect(await priceGuard('HYPE')).toEqual({ ok: false, reason: 'no_pool' });
+    mock({ chain: 31337, production: true });
+    expect(await priceGuard('HYPE')).toEqual({ ok: false, reason: 'no_pool' });
   });
   test('thin depth blocks', async () => {
     mock({ quoteRatioBps: 9700 }); // 3% under the TWAP at 2x size

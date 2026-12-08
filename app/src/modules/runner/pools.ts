@@ -48,8 +48,23 @@ export const KHYPE_POOL: GuardPool = {
   observe: true,
 };
 
-/** Pools exist only on Elysium mainnet and its fork; every other chain has none (guard says no_pool). */
-export const poolsChain = (chainId: number) => chainId === 99901 || chainId === 31337;
+/**
+ * BACKLOG 62: local fork chain ids and the live chain whose pool config each one forks: 31337 is the Elysium fork
+ * (anvil forks Elysium state, so the Elysium pools above exist at the same addresses), 31338 the HyperEVM fork (no
+ * guard pools: they are Elysium pools).
+ */
+export const FORK_POOL_CHAIN: Readonly<Record<number, number>> = { 31337: 99901, 31338: 999 };
+
+/** The chain whose pool config applies: a fork id maps to its live chain outside production, never in production. */
+export function poolConfigChain(chainId: number, production: boolean): number | null {
+  const live = FORK_POOL_CHAIN[chainId];
+  if (live === undefined) return chainId;
+  return production ? null : live;
+}
+
+/** Pools exist only on Elysium mainnet (and, outside production, its fork); every other chain has none (no_pool). */
+export const poolsChain = (chainId: number, production = false) =>
+  poolConfigChain(chainId, production) === 99901;
 
 export const poolAbi = parseAbi([
   'function observe(uint32[] secondsAgos) view returns (int56[] tickCumulatives, uint160[] secondsPerLiquidityCumulativeX128s)',
