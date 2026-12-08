@@ -7,6 +7,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- HyperCore delivery (deep review SR-L3): a failed registry read refuses the send for this pass (retried later)
+  instead of paying the address in the indexer cache, which may not have seen a just-made unlink. The account page
+  still shows the cache when the chain read fails.
 - Runner (deep review SR-L2): when a later part of a split swap still fails its guard after the retry window, the
   parts that never ran fall back to USDC (spec 6.2) and the executed parts stay swapped (`partial_fallback`); each
   leaf's share of the unswapped USD moves to its elysium:USDC leaf. A final run can now finish instead of waiting

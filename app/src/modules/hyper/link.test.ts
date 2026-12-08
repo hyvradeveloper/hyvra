@@ -3,6 +3,7 @@ import { type Address, decodeFunctionData, type Hex, hexToBigInt, sliceHex, toHe
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { hyperAddressRegistryAbi } from '../../shared/abi';
 import type { UnsignedUserOp } from '../accounts/userop';
+import { deliveryDeps } from './delivery';
 import { buildLink, buildUnlink, HYPER_ADDRESS_SCREENED, linkChallenge, linkDeps, linkState } from './link';
 
 const saved = { ...linkDeps };
@@ -113,6 +114,15 @@ describe('link', () => {
     const s = await linkState('acct');
     expect(s.pending?.toLowerCase()).toBe(ACCOUNT);
     expect(s.pendingUntil?.getTime()).toBe(1_800_000_000_000);
+  });
+
+  test('SR-L3: a registry read failure refuses the money path (no cache); the delivery job waits', async () => {
+    linkDeps.linkOf = async () => {
+      throw new Error('rpc down');
+    };
+    await expect(linkState('acct', { cache: false })).rejects.toThrow('rpc down');
+    // the HyperCore delivery reads the link this way, so its pass returns 'wait' and retries
+    await expect(deliveryDeps.link('acct')).rejects.toThrow('rpc down');
   });
 
   test('BACKLOG 60: a screened HyperCore address is refused at challenge and link, nothing is built', async () => {

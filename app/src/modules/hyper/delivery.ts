@@ -44,7 +44,8 @@ export const deliveryDeps = {
     }
     return cachedHl;
   },
-  link: (accountId: string): Promise<LinkState> => linkState(accountId),
+  /** SR-L3: the registry only, never the indexer cache (a read failure waits for the next pass). */
+  link: (accountId: string): Promise<LinkState> => linkState(accountId, { cache: false }),
   /** Todo 16: a frozen account gets no HL send, and the destination is screened (a hit also freezes the account). */
   allowDestination: async (addr: Address, accountId?: string): Promise<boolean> =>
     (accountId ? await allowHyperSend(accountId, addr) : await allowHyperDestination(addr)).ok,

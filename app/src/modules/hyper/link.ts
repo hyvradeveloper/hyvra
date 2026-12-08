@@ -176,8 +176,12 @@ export type LinkState = {
 const orNull = (a: Address | null | undefined): Address | null =>
   a && !isAddressEqual(a, zeroAddress) ? getAddress(a) : null;
 
-/** The registry is the truth; the indexer's hyper_links row is the cache when the chain read fails. */
-export async function linkState(accountId: string): Promise<LinkState> {
+/**
+ * The registry is the truth; the indexer's hyper_links row is the cache when the chain read fails, for display only.
+ * SR-L3: a money send passes `{ cache: false }`, so a failed registry read throws (the caller waits and retries)
+ * instead of paying an address from a cache that may not have indexed a just-made unlink (fail closed).
+ */
+export async function linkState(accountId: string, opts: { cache?: boolean } = {}): Promise<LinkState> {
   const account = await linkDeps.accountAddress(accountId);
   try {
     const l = await linkDeps.linkOf(account);
@@ -189,6 +193,7 @@ export async function linkState(accountId: string): Promise<LinkState> {
       verified: !!orNull(l.current),
     };
   } catch (err) {
+    if (opts.cache === false) throw err;
     logger.warn({ err: (err as Error).message }, 'hyper: registry read failed, using the indexer cache');
     const [row] = await db.select().from(hyperLinks).where(eq(hyperLinks.accountId, accountId));
     const address = orNull(row?.hyperAddress as Address | undefined);
