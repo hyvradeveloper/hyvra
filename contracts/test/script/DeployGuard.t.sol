@@ -9,10 +9,17 @@ import {Config} from "../../script/DeployConfig.sol";
 
 contract GuardHarness {
     function decide(uint256 chainId, string memory fork, string memory b, string memory m) external pure {
-        DeployGuard.decide(chainId, fork, b, m);
+        DeployGuard.decide(chainId, fork, false, b, m);
     }
 
-    function check() external view {
+    function decideRpc(uint256 chainId, string memory fork, bool anvilRpc, string memory b, string memory m)
+        external
+        pure
+    {
+        DeployGuard.decide(chainId, fork, anvilRpc, b, m);
+    }
+
+    function check() external {
         DeployGuard.check(DeployGuardVm.vm());
     }
 }
@@ -60,8 +67,24 @@ contract DeployGuardTest is Test {
     }
 
     function test_AllowsFork() public view {
-        h.decide(99901, "1", "", "");
-        h.decide(99801, "1", "", "");
+        h.decideRpc(99901, "1", true, "", "");
+        h.decideRpc(99801, "1", true, "", "");
+        h.decideRpc(31337, "1", false, "", "");
+    }
+
+    /// Audit rescore-1 I-3: FORK=1 against an RPC that is not anvil is refused, also when armed, so a direct
+    /// `forge script` run with FORK=1 and a mainnet RPC can no longer skip ALLOW_MAINNET.
+    function test_I3_RefusesForkOnNonAnvilRpc() public {
+        uint256[3] memory ids = [uint256(99901), 999, 99801];
+        for (uint256 i; i < ids.length; ++i) {
+            vm.expectRevert(bytes("refused: FORK=1 needs chain 31337 or a local anvil RPC"));
+            h.decideRpc(ids[i], "1", false, "", "");
+            vm.expectRevert(bytes("refused: FORK=1 needs chain 31337 or a local anvil RPC"));
+            h.decideRpc(ids[i], "1", false, "1", "1");
+        }
+        // FORK other than exactly "1" is not fork mode: the normal arming rule applies
+        vm.expectRevert(bytes("refused: set ALLOW_BROADCAST=1 to deploy to a real chain"));
+        h.decideRpc(99901, "true", true, "", "");
     }
 
     /// @dev check() reads block.chainid and the process env.
@@ -82,7 +105,17 @@ contract DeployGuardTest is Test {
         vm.setEnv("ALLOW_BROADCAST", "");
         vm.setEnv("FORK", "1");
         vm.chainId(99901);
+        // I-3: this test has no RPC, so anvil_nodeInfo fails and FORK=1 on 99901 is refused
+        vm.expectRevert(bytes("refused: FORK=1 needs chain 31337 or a local anvil RPC"));
         h.check();
+        vm.setEnv("ALLOW_BROADCAST", "1");
+        vm.setEnv("ALLOW_MAINNET", "1");
+        vm.expectRevert(bytes("refused: FORK=1 needs chain 31337 or a local anvil RPC"));
+        h.check();
+        vm.setEnv("ALLOW_BROADCAST", "");
+        vm.setEnv("ALLOW_MAINNET", "");
+        vm.chainId(31337);
+        h.check(); // FORK=1 on 31337 needs no RPC check
         vm.setEnv("FORK", "");
     }
 

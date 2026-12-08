@@ -143,7 +143,9 @@ README list each wiring and its transaction.
   (`setStakingTarget`, `setBurnTarget`; the second left out with `--no-burn`). Signing it is the commit point: a wrong
   token CA is fixed by redeploying phase 2 before the batch.
 - **No timelock** (next section): caps and roles are constructor arguments; a change is a new deployment.
-- **Arming guard.** `script/lib/DeployGuard.sol` runs inside both scripts: chain 31337 and FORK=1 are free; any other
+- **Arming guard.** `script/lib/DeployGuard.sol` runs inside both scripts: chain 31337 is free, and FORK=1 is free only when
+  the RPC is a local anvil (it answers `anvil_nodeInfo`); FORK=1 against any other RPC is refused even when armed
+  (audit rescore-1 I-3, `test_I3_RefusesForkOnNonAnvilRpc`, `testFork_I3_ForkModeRefusedOnElysiumRpc`). Any other
   chain needs `ALLOW_BROADCAST=1`, and 99901 or 999 also `ALLOW_MAINNET=1`. The owner wrapper `script/owner/deploy.sh`
   also needs the flag file `~/.hyvra/ARMED` and the chain id typed at a prompt for mainnet, deletes the flag file when
   the run ends (success or failure), allows FORK=1 only against `http://127.0.0.1:*`, refuses a second phase 1 run

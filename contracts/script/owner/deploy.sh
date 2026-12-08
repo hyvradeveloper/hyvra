@@ -9,7 +9,8 @@
 # The password is typed at forge's hidden keystore prompt: never an argument or an env var.
 #
 # Guards, all checked before anything touches the network:
-#   - --fork-url (or env FORK=1) only with an RPC of http://127.0.0.1:<port>; nothing is armed on a fork.
+#   - --fork-url (or env FORK=1) only with an RPC of http://127.0.0.1:<port>; nothing is armed on a fork. The
+#     script (DeployGuard) also refuses FORK=1 unless the RPC answers anvil_nodeInfo.
 #   - --anvil-key-for-tests (anvil account 0, signed by anvil itself) only with a 127.0.0.1 RPC.
 #   - 99801 needs ALLOW_BROADCAST=1. 99901 needs ALLOW_BROADCAST=1, ALLOW_MAINNET=1, the flag file
 #     $HOME/.hyvra/ARMED and the chain id typed at a prompt. The flag file is deleted when the run ends, success or not.
