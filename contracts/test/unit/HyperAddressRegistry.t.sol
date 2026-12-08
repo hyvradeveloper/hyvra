@@ -79,11 +79,17 @@ contract HyperAddressRegistryTest is Test {
         assertEq(reg.digest(alice, hyper, 3), expected);
     }
 
-    function test_ConstructorDelayBounds() public {
+    function test_ConstructorDelayBounds_Case01() public {
         vm.expectRevert(IHyperAddressRegistry.BadDelay.selector);
         new HyperAddressRegistry(1 hours - 1);
+    }
+
+    function test_ConstructorDelayBounds_Case02() public {
         vm.expectRevert(IHyperAddressRegistry.BadDelay.selector);
         new HyperAddressRegistry(7 days + 1);
+    }
+
+    function test_ConstructorDelayBounds_Deploys() public {
         assertEq(new HyperAddressRegistry(1 hours).CHANGE_DELAY(), 1 hours);
         assertEq(new HyperAddressRegistry(7 days).CHANGE_DELAY(), 7 days);
     }

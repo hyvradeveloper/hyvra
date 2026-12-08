@@ -859,48 +859,98 @@ contract RewardDistributorTest is Test {
         assertEq(d.claimWindow(), 1 days + 1);
     }
 
-    function test_ConstructorRejectsBadConfig() public {
+    // One test per case (BACKLOG 30): after the first expected constructor revert the test ended as a pass, so the
+    // later cases in the old single test never ran.
+    function test_ConstructorRejectsBadConfig_ZeroPublisher() public {
         address[] memory a = _assets();
         uint256[] memory c = _caps();
-
         vm.expectRevert(IRewardDistributor.ZeroAddress.selector);
         _deploy(address(0), guardian, vault, VETO, CLAIM, a, c);
+    }
+
+    function test_ConstructorRejectsBadConfig_ZeroGuardian() public {
+        address[] memory a = _assets();
+        uint256[] memory c = _caps();
         vm.expectRevert(IRewardDistributor.ZeroAddress.selector);
         _deploy(publisher, address(0), vault, VETO, CLAIM, a, c);
+    }
+
+    function test_ConstructorRejectsBadConfig_ZeroVault() public {
+        address[] memory a = _assets();
+        uint256[] memory c = _caps();
         vm.expectRevert(IRewardDistributor.ZeroAddress.selector);
         _deploy(publisher, guardian, address(0), VETO, CLAIM, a, c);
+    }
 
+    function test_ConstructorRejectsBadConfig_VetoTooShort() public {
+        address[] memory a = _assets();
+        uint256[] memory c = _caps();
         vm.expectRevert(IRewardDistributor.BadConfig.selector);
         _deploy(publisher, guardian, vault, 59, CLAIM, a, c);
+    }
+
+    function test_ConstructorRejectsBadConfig_VetoTooLong() public {
+        address[] memory a = _assets();
+        uint256[] memory c = _caps();
         vm.expectRevert(IRewardDistributor.BadConfig.selector);
         _deploy(publisher, guardian, vault, 1 days + 1, CLAIM, a, c);
+    }
+
+    function test_ConstructorRejectsBadConfig_ClaimTooShort() public {
+        address[] memory a = _assets();
+        uint256[] memory c = _caps();
         vm.expectRevert(IRewardDistributor.BadConfig.selector);
         _deploy(publisher, guardian, vault, VETO, 1 days - 1, a, c);
-        _deploy(publisher, guardian, vault, 60, 1 days, a, c); // bounds are inclusive
+    }
 
+    function test_ConstructorRejectsBadConfig_NoAssets() public {
+        address[] memory a = _assets();
+        uint256[] memory c = _caps();
         vm.expectRevert(IRewardDistributor.BadConfig.selector);
         _deploy(publisher, guardian, vault, VETO, CLAIM, new address[](0), new uint256[](0));
+    }
+
+    function test_ConstructorRejectsBadConfig_TotalsLength() public {
+        address[] memory a = _assets();
+        uint256[] memory c = _caps();
         vm.expectRevert(IRewardDistributor.BadTotalsLength.selector);
         _deploy(publisher, guardian, vault, VETO, CLAIM, a, new uint256[](2));
+    }
 
-        address[] memory dup = _assets();
-        dup[2] = address(usdc);
+    function test_ConstructorRejectsBadConfig_DuplicateUsdc() public {
+        address[] memory a = _assets();
+        uint256[] memory c = _caps();
+        a[2] = address(usdc);
         vm.expectRevert(IRewardDistributor.BadConfig.selector);
-        _deploy(publisher, guardian, vault, VETO, CLAIM, dup, c);
-        dup[2] = NATIVE;
-        vm.expectRevert(IRewardDistributor.BadConfig.selector);
-        _deploy(publisher, guardian, vault, VETO, CLAIM, dup, c);
+        _deploy(publisher, guardian, vault, VETO, CLAIM, a, c);
+    }
 
-        address[] memory noCode = _assets();
-        noCode[2] = stranger;
+    function test_ConstructorRejectsBadConfig_DuplicateNative() public {
+        address[] memory a = _assets();
+        uint256[] memory c = _caps();
+        a[2] = NATIVE;
         vm.expectRevert(IRewardDistributor.BadConfig.selector);
-        _deploy(publisher, guardian, vault, VETO, CLAIM, noCode, c);
+        _deploy(publisher, guardian, vault, VETO, CLAIM, a, c);
+    }
 
-        uint256[] memory zeroCap = _caps();
-        zeroCap[1] = 0;
+    function test_ConstructorRejectsBadConfig_AssetNoCode() public {
+        address[] memory a = _assets();
+        uint256[] memory c = _caps();
+        a[2] = stranger;
         vm.expectRevert(IRewardDistributor.BadConfig.selector);
-        _deploy(publisher, guardian, vault, VETO, CLAIM, a, zeroCap);
+        _deploy(publisher, guardian, vault, VETO, CLAIM, a, c);
+    }
 
+    function test_ConstructorRejectsBadConfig_ZeroCap() public {
+        address[] memory a = _assets();
+        uint256[] memory c = _caps();
+        c[1] = 0;
+        vm.expectRevert(IRewardDistributor.BadConfig.selector);
+        _deploy(publisher, guardian, vault, VETO, CLAIM, a, c);
+    }
+
+    function test_ConstructorBoundsInclusiveAndViews() public {
+        _deploy(publisher, guardian, vault, 60, 1 days, _assets(), _caps()); // bounds are inclusive
         // views reflect the config
         assertEq(dist.NATIVE(), address(0));
         assertEq(dist.publisher(), publisher);

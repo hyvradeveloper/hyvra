@@ -213,62 +213,149 @@ contract FeeSplitterTest is FeeFlowBase {
 
     // ---------------------------------------------------------------- R11
 
-    function test_ConstructorsRejectBadConfig() public {
-        IERC20 u = IERC20(address(usdc));
-        IERC20 u18 = IERC20(address(new MockERC20("Bad", "BAD", 18)));
+    // One test per case (BACKLOG 30): after the first expected constructor revert the test ended as a pass, so the
+    // later cases in the old single test never ran.
+    function test_ConstructorsRejectBadConfig_PerksBucketZeroToken() public {
         address a = makeAddr("a");
-
-        // PerksBucket
         vm.expectRevert(IPerksBucket.ZeroAddress.selector);
         new PerksBucket(IERC20(address(0)), a, a);
+    }
+
+    function test_ConstructorsRejectBadConfig_PerksBucketZeroSplitter() public {
+        IERC20 u = IERC20(address(usdc));
+        address a = makeAddr("a");
         vm.expectRevert(IPerksBucket.ZeroAddress.selector);
         new PerksBucket(u, address(0), a);
+    }
+
+    function test_ConstructorsRejectBadConfig_PerksBucketZeroAdmin() public {
+        IERC20 u = IERC20(address(usdc));
+        address a = makeAddr("a");
         vm.expectRevert(IPerksBucket.ZeroAddress.selector);
         new PerksBucket(u, a, address(0));
+    }
+
+    function test_ConstructorsRejectBadConfig_PerksBucketBadDecimals() public {
+        IERC20 u18 = IERC20(address(new MockERC20("Bad", "BAD", 18)));
+        address a = makeAddr("a");
         vm.expectRevert(IPerksBucket.BadDecimals.selector);
         new PerksBucket(u18, a, a);
+    }
 
-        // FeeSplitter
+    function test_ConstructorsRejectBadConfig_SplitterZeroToken() public {
+        address a = makeAddr("a");
         vm.expectRevert(IFeeSplitter.ZeroAddress.selector);
         new FeeSplitter(IERC20(address(0)), a, a, bucket);
+    }
+
+    function test_ConstructorsRejectBadConfig_SplitterZeroFirst() public {
+        IERC20 u = IERC20(address(usdc));
+        address a = makeAddr("a");
         vm.expectRevert(IFeeSplitter.ZeroAddress.selector);
         new FeeSplitter(u, address(0), a, bucket);
+    }
+
+    function test_ConstructorsRejectBadConfig_SplitterZeroSecond() public {
+        IERC20 u = IERC20(address(usdc));
+        address a = makeAddr("a");
         vm.expectRevert(IFeeSplitter.ZeroAddress.selector);
         new FeeSplitter(u, a, address(0), bucket);
+    }
+
+    function test_ConstructorsRejectBadConfig_SplitterZeroBucket() public {
+        IERC20 u = IERC20(address(usdc));
+        address a = makeAddr("a");
         vm.expectRevert(IFeeSplitter.ZeroAddress.selector);
         new FeeSplitter(u, a, a, IPerksBucket(address(0)));
+    }
+
+    function test_ConstructorsRejectBadConfig_SplitterBadDecimals() public {
+        IERC20 u18 = IERC20(address(new MockERC20("Bad", "BAD", 18)));
+        address a = makeAddr("a");
         vm.expectRevert(IFeeSplitter.BadDecimals.selector);
         new FeeSplitter(u18, a, a, bucket);
+    }
+
+    function test_ConstructorsRejectBadConfig_SplitterBucketNamesOtherSplitter() public {
+        IERC20 u = IERC20(address(usdc));
+        address a = makeAddr("a");
         // the bucket names a different splitter
         vm.expectRevert(IFeeSplitter.BadWiring.selector);
         new FeeSplitter(u, a, a, bucket);
+    }
+
+    function test_ConstructorsRejectBadConfig_SplitterBucketOtherToken() public {
+        IERC20 u = IERC20(address(usdc));
+        address a = makeAddr("a");
         // the bucket holds a different token
         address next = vm.computeCreateAddress(address(this), vm.getNonce(address(this)) + 2);
         MockUSDC other = new MockUSDC();
         PerksBucket wrongToken = new PerksBucket(IERC20(address(other)), next, a);
         vm.expectRevert(IFeeSplitter.BadWiring.selector);
         new FeeSplitter(u, a, a, wrongToken);
+    }
 
-        // RewardVault
-        address[6] memory addrs = [address(usdc), runner, guardian, distributor, swapExecutor, reserveBridge];
-        for (uint256 i; i < 6; i++) {
-            address[6] memory c = addrs;
-            c[i] = address(0);
-            vm.expectRevert(IRewardVault.ZeroAddress.selector);
-            new RewardVault(IERC20(c[0]), c[1], c[2], c[3], c[4], c[5], DAY_CAP, BRIDGE_CAP);
-        }
+    function test_ConstructorsRejectBadConfig_VaultZeroToken() public {
+        _vaultWithZero(0);
+    }
+
+    function test_ConstructorsRejectBadConfig_VaultZeroRunner() public {
+        _vaultWithZero(1);
+    }
+
+    function test_ConstructorsRejectBadConfig_VaultZeroGuardian() public {
+        _vaultWithZero(2);
+    }
+
+    function test_ConstructorsRejectBadConfig_VaultZeroDistributor() public {
+        _vaultWithZero(3);
+    }
+
+    function test_ConstructorsRejectBadConfig_VaultZeroSwapExecutor() public {
+        _vaultWithZero(4);
+    }
+
+    function test_ConstructorsRejectBadConfig_VaultZeroReserveBridge() public {
+        _vaultWithZero(5);
+    }
+
+    function test_ConstructorsRejectBadConfig_VaultBadDecimals() public {
+        IERC20 u18 = IERC20(address(new MockERC20("Bad", "BAD", 18)));
         vm.expectRevert(IRewardVault.BadDecimals.selector);
         new RewardVault(u18, runner, guardian, distributor, swapExecutor, reserveBridge, DAY_CAP, BRIDGE_CAP);
+    }
+
+    function test_ConstructorsRejectBadConfig_VaultZeroCaps() public {
+        IERC20 u = IERC20(address(usdc));
         vm.expectRevert(IRewardVault.BadConfig.selector);
         new RewardVault(u, runner, guardian, distributor, swapExecutor, reserveBridge, 0, 0);
+    }
+
+    function test_ConstructorsRejectBadConfig_VaultBridgeOverDayCap() public {
+        IERC20 u = IERC20(address(usdc));
         vm.expectRevert(IRewardVault.BadConfig.selector);
         new RewardVault(u, runner, guardian, distributor, swapExecutor, reserveBridge, DAY_CAP, DAY_CAP + 1);
+    }
+
+    function test_ConstructorsRejectBadConfig_VaultDayCapOver128Bits() public {
+        IERC20 u = IERC20(address(usdc));
         vm.expectRevert(IRewardVault.BadConfig.selector);
         new RewardVault(
             u, runner, guardian, distributor, swapExecutor, reserveBridge, uint256(type(uint128).max) + 1, 0
         );
+    }
+
+    function test_ConstructorsRejectBadConfig_VaultZeroBridgeCapAllowed() public {
+        IERC20 u = IERC20(address(usdc));
         // a zero bridge sub-cap is allowed (it turns the HypercoreUsdc route off)
         new RewardVault(u, runner, guardian, distributor, swapExecutor, reserveBridge, DAY_CAP, 0);
+    }
+
+    function _vaultWithZero(uint256 i) internal {
+        address[6] memory c = [address(usdc), runner, guardian, distributor, swapExecutor, reserveBridge];
+        c[i] = address(0);
+        vm.expectRevert(IRewardVault.ZeroAddress.selector);
+        new RewardVault(IERC20(c[0]), c[1], c[2], c[3], c[4], c[5], DAY_CAP, BRIDGE_CAP);
     }
 
     // ---------------------------------------------------------------- R12

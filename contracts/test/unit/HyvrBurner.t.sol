@@ -45,26 +45,67 @@ contract HyvrBurnerTest is Test {
         assertEq(burner.DEAD(), DEAD);
     }
 
-    function test_ConstructorRejects() public {
-        IERC20 h = IERC20(address(hyvr));
+    function test_ConstructorRejects_Case01() public {
         IERC20 u = IERC20(address(usdc));
         address r = address(router);
         vm.expectRevert(IHyvrBurner.ZeroAddress.selector);
         new HyvrBurner(IERC20(address(0)), u, r, keeper, MAX);
+    }
+
+    function test_ConstructorRejects_Case02() public {
+        IERC20 h = IERC20(address(hyvr));
+        address r = address(router);
         vm.expectRevert(IHyvrBurner.ZeroAddress.selector);
         new HyvrBurner(h, IERC20(address(0)), r, keeper, MAX);
+    }
+
+    function test_ConstructorRejects_Case03() public {
+        IERC20 h = IERC20(address(hyvr));
+        IERC20 u = IERC20(address(usdc));
         vm.expectRevert(IHyvrBurner.ZeroAddress.selector);
         new HyvrBurner(h, u, address(0), keeper, MAX);
+    }
+
+    function test_ConstructorRejects_Case04() public {
+        IERC20 h = IERC20(address(hyvr));
+        IERC20 u = IERC20(address(usdc));
+        address r = address(router);
         vm.expectRevert(IHyvrBurner.ZeroAddress.selector);
         new HyvrBurner(h, u, r, address(0), MAX);
+    }
+
+    function test_ConstructorRejects_Case05() public {
+        IERC20 u = IERC20(address(usdc));
+        address r = address(router);
         vm.expectRevert(IHyvrBurner.NoCode.selector);
         new HyvrBurner(IERC20(stranger), u, r, keeper, MAX);
+    }
+
+    function test_ConstructorRejects_Case06() public {
+        IERC20 h = IERC20(address(hyvr));
+        address r = address(router);
         vm.expectRevert(IHyvrBurner.NoCode.selector);
         new HyvrBurner(h, IERC20(stranger), r, keeper, MAX);
+    }
+
+    function test_ConstructorRejects_Case07() public {
+        IERC20 h = IERC20(address(hyvr));
+        IERC20 u = IERC20(address(usdc));
         vm.expectRevert(IHyvrBurner.NoCode.selector);
         new HyvrBurner(h, u, stranger, keeper, MAX);
+    }
+
+    function test_ConstructorRejects_Case08() public {
+        IERC20 h = IERC20(address(hyvr));
+        IERC20 u = IERC20(address(usdc));
+        address r = address(router);
         vm.expectRevert(IHyvrBurner.BadConfig.selector);
         new HyvrBurner(h, u, r, keeper, 0);
+    }
+
+    function test_ConstructorRejects_Case09() public {
+        IERC20 u = IERC20(address(usdc));
+        address r = address(router);
         vm.expectRevert(IHyvrBurner.BadConfig.selector);
         new HyvrBurner(u, u, r, keeper, MAX);
     }

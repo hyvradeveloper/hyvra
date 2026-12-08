@@ -118,38 +118,73 @@ contract HYVRStakingTest is StakingBase {
         new HYVRStaking(IERC20(address(hyvr)), IERC20(address(usdc)), vault, DELAY, 1, 2, 3);
     }
 
-    function test_ConstructorRejectsBadAddresses() public {
-        IERC20 h = IERC20(address(hyvr));
+    function test_ConstructorRejectsBadAddresses_Case01() public {
         IERC20 u = IERC20(address(usdc));
         vm.expectRevert(IHYVRStaking.ZeroAddress.selector);
         new HYVRStaking(IERC20(address(0)), u, vault, DELAY, T1, T2, T3);
+    }
+
+    function test_ConstructorRejectsBadAddresses_Case02() public {
+        IERC20 h = IERC20(address(hyvr));
         vm.expectRevert(IHYVRStaking.ZeroAddress.selector);
         new HYVRStaking(h, IERC20(address(0)), vault, DELAY, T1, T2, T3);
+    }
+
+    function test_ConstructorRejectsBadAddresses_Case03() public {
+        IERC20 h = IERC20(address(hyvr));
+        IERC20 u = IERC20(address(usdc));
         vm.expectRevert(IHYVRStaking.ZeroAddress.selector);
         new HYVRStaking(h, u, address(0), DELAY, T1, T2, T3);
+    }
+
+    function test_ConstructorRejectsBadAddresses_Case04() public {
+        IERC20 u = IERC20(address(usdc));
         vm.expectRevert(IHYVRStaking.NoCode.selector);
         new HYVRStaking(IERC20(stranger), u, vault, DELAY, T1, T2, T3);
+    }
+
+    function test_ConstructorRejectsBadAddresses_Case05() public {
+        IERC20 h = IERC20(address(hyvr));
         vm.expectRevert(IHYVRStaking.NoCode.selector);
         new HYVRStaking(h, IERC20(stranger), vault, DELAY, T1, T2, T3);
+    }
+
+    function test_ConstructorRejectsBadAddresses_Case06() public {
+        IERC20 h = IERC20(address(hyvr));
+        IERC20 u = IERC20(address(usdc));
         vm.expectRevert(IHYVRStaking.NoCode.selector);
         new HYVRStaking(h, u, stranger, DELAY, T1, T2, T3);
+    }
+
+    function test_ConstructorRejectsBadAddresses_Case07() public {
+        IERC20 u = IERC20(address(usdc));
         vm.expectRevert(IHYVRStaking.SameToken.selector);
         new HYVRStaking(u, u, vault, DELAY, T1, T2, T3);
     }
 
     /// Audit rescore-1 I-4: unstakeDelay is bounded to [0, 7 days]; both edges deploy, 7 days + 1 s reverts.
-    function test_I4_UnstakeDelayBounded() public {
+    function test_I4_UnstakeDelayBounded_Case01() public {
+        IERC20 h = IERC20(address(hyvr));
+        IERC20 u = IERC20(address(usdc));
+        vm.expectRevert(IHYVRStaking.BadConfig.selector);
+        new HYVRStaking(h, u, vault, 7 days + 1, T1, T2, T3);
+    }
+
+    function test_I4_UnstakeDelayBounded_Case02() public {
+        IERC20 h = IERC20(address(hyvr));
+        IERC20 u = IERC20(address(usdc));
+        vm.expectRevert(IHYVRStaking.BadConfig.selector);
+        new HYVRStaking(h, u, vault, type(uint64).max, T1, T2, T3);
+    }
+
+    function test_I4_UnstakeDelayBounded_Deploys() public {
         IERC20 h = IERC20(address(hyvr));
         IERC20 u = IERC20(address(usdc));
         HYVRStaking s0 = new HYVRStaking(h, u, vault, 0, T1, T2, T3);
-        assertEq(s0.unstakeDelay(), 0);
         HYVRStaking s7 = new HYVRStaking(h, u, vault, 7 days, T1, T2, T3);
+        assertEq(s0.unstakeDelay(), 0);
         assertEq(s7.unstakeDelay(), 7 days);
         assertEq(s7.MAX_UNSTAKE_DELAY(), 7 days);
-        vm.expectRevert(IHYVRStaking.BadConfig.selector);
-        new HYVRStaking(h, u, vault, 7 days + 1, T1, T2, T3);
-        vm.expectRevert(IHYVRStaking.BadConfig.selector);
-        new HYVRStaking(h, u, vault, type(uint64).max, T1, T2, T3);
     }
 
     // ---------------------------------------------------------------- R2
