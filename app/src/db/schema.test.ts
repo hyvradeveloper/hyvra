@@ -122,7 +122,8 @@ test('numeric columns are integers', async () => {
   const checks = await t.sql<{ def: string }[]>`
     select pg_get_constraintdef(c.oid) as def from pg_constraint c
       join pg_namespace n on n.oid = c.connamespace where n.nspname = 'public' and c.contype = 'c'`;
-  expect(numeric.length).toBe(14 + 4); // todo 12: autoreload_rules floor, target, daily_cap, max_per_reload
+  // todo 12: autoreload_rules floor, target, daily_cap, max_per_reload; todo 15: hl_deliveries amount, remainder, activation_micros
+  expect(numeric.length).toBe(14 + 4 + 3);
   for (const { table_name, column_name } of numeric) {
     const found = checks.some((c) => c.def.includes(`(${column_name} = trunc(${column_name}))`));
     expect([table_name, column_name, found]).toEqual([table_name, column_name, true]);

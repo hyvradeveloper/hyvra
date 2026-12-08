@@ -494,3 +494,38 @@ export const autoreloadRules = pgTable(
     index('autoreload_rules_status_idx').on(t.status),
   ],
 );
+
+// Todo 15: HyperCore usdSend deliveries, one row per (epoch, account). The row (with nonce_ms) is written BEFORE the
+// send, so a retry reuses the same nonce and a second run sends nothing. Amounts are USDC micros.
+export const HL_DELIVERY_STATUS = ['pending', 'sent', 'confirmed', 'fallback'] as const;
+export const hlDeliveries = pgTable(
+  'hl_deliveries',
+  {
+    epoch: integer('epoch').notNull(),
+    accountId: uuid('account_id')
+      .notNull()
+      .references(() => accounts.id),
+    destination: bytea('destination'),
+    /** USDC micros of the leaf; the sent part is `amount - remainder`. */
+    amount: units('amount').notNull(),
+    /** Micros cut by the HyperCore amount format (HL_USD_DECIMALS), paid as USDC credit. */
+    remainder: units('remainder').notNull().default('0'),
+    /** New-account fee reserved against HL_ACTIVATION_BUDGET_MICROS (0 for an existing HyperCore account). */
+    activationMicros: units('activation_micros').notNull().default('0'),
+    nonceMs: bigint('nonce_ms', { mode: 'number' }).notNull(),
+    attempts: smallint('attempts').notNull().default(0),
+    status: text('status').notNull(),
+    hlHash: text('hl_hash'),
+    lastError: text('last_error'),
+    createdAt: createdAt(),
+    updatedAt: ts('updated_at').notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.epoch, t.accountId] }),
+    isInt('hl_deliveries_amount', t.amount),
+    isInt('hl_deliveries_remainder', t.remainder),
+    isInt('hl_deliveries_activation', t.activationMicros),
+    check('hl_deliveries_status_chk', sql`${t.status} in ('pending', 'sent', 'confirmed', 'fallback')`),
+    index('hl_deliveries_status_idx').on(t.status),
+  ],
+);

@@ -6,6 +6,8 @@ import autoreloadJobs from '../modules/autoreload/jobs';
 import cardWebhooks from '../modules/card-webhooks/routes';
 import cardJobs from '../modules/cards/jobs';
 import health from '../modules/health/routes';
+// todo 15
+import hyperJobs from '../modules/hyper/jobs';
 import indexerJobs from '../modules/indexer/jobs';
 import moneyJobs from '../modules/reload/jobs';
 import runnerJobs from '../modules/runner/jobs';
@@ -37,6 +39,8 @@ export const JOBS = {
   autoreload: autoreloadJobs,
   // todo 14
   runner: runnerJobs,
+  // todo 15: after runner (it delivers what the runner hands off)
+  hyper: hyperJobs,
 } as const satisfies Record<string, JobModule>;
 export type JobName = keyof typeof JOBS;
 export const JOB_NAMES = Object.keys(JOBS) as JobName[];

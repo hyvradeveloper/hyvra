@@ -199,6 +199,37 @@ const envSchema = z
     GUARD_WINDOW_SEC: z.coerce.number().int().min(60).max(300).default(180),
     /** Shutdown time (ISO 8601); the final run retries its guard until then. Empty: not scheduled. */
     SHUTDOWN_AT: z.union([z.iso.datetime({ offset: true }), z.literal('')]).default(''),
+
+    // Todo 15: HyperCore usdSend delivery (runbook 15). The route stays off until the owner sets the rewards account.
+    /** Turns the USDC-to-Hyperliquid route on (also turns HYPERCORE_ROUTE_ENABLED on). Needs HL_REWARDS_KEYSTORE. */
+    HL_ROUTE_ENABLED: boolean(false),
+    /** mainnet: api.hyperliquid.xyz, signatureChainId 0xa4b1; testnet: api.hyperliquid-testnet.xyz, 0x66eee. */
+    HL_NETWORK: z.enum(['mainnet', 'testnet']).default('mainnet'),
+    /** Encrypted keystore (v3 JSON) of the rewards account; its password comes from the owner's start script. */
+    HL_REWARDS_KEYSTORE: z.string().default(''),
+    /** Hidden-prompt password set in the process env by the start script; read once and removed from the env. */
+    HL_REWARDS_KEYSTORE_PASSWORD: z.string().default(''),
+    /** Public address of the rewards account (float reads, Relay recipient); must equal the keystore's address. */
+    HL_REWARDS_ADDRESS: optionalAddress,
+    /** Total USDC (micros) spent on HyperCore new-account fees for the whole life (plans/03: 50 USD). */
+    HL_ACTIVATION_BUDGET_MICROS: micros(50_000_000n),
+    /** Fee the sender pays on a usdSend to an address with no HyperCore account (chain-facts F30: 1 USDC). */
+    HL_ACTIVATION_FEE_MICROS: micros(1_000_000n),
+    /** Decimals kept in the usdSend amount string; the cut remainder goes to the USDC fallback credit. */
+    HL_USD_DECIMALS: z.coerce.number().int().min(2).max(6).default(6),
+    /** Hot key that receives HypercoreUsdc vault draws (the vault's immutable reserveBridge) and bridges them via Relay. */
+    RESERVE_BRIDGE_PRIVATE_KEY: optionalHexKey32,
+    RELAY_API_URL: z.string().default('https://api.relay.link'),
+    /** Relay contracts the reserve bridge may call on 99901 (chain-facts F31), lowercase, comma list. */
+    RELAY_ALLOWED_TARGETS: z
+      .string()
+      .default('0x4cd00e387622c35bddb9b4c962c136462338bc31')
+      .transform((v) =>
+        v
+          .split(',')
+          .map((x) => x.trim().toLowerCase())
+          .filter(Boolean),
+      ),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV !== 'production') return;
@@ -242,6 +273,9 @@ const SECRET_KEYS = [
   'RUNNER_PRIVATE_KEY',
   'PUBLISHER_PRIVATE_KEY',
   'SWAP_EXECUTOR_PRIVATE_KEY',
+  // todo 15
+  'HL_REWARDS_KEYSTORE_PASSWORD',
+  'RESERVE_BRIDGE_PRIVATE_KEY',
 ] as const;
 
 type SecretKey = (typeof SECRET_KEYS)[number];
@@ -261,6 +295,8 @@ export function loadConfig(env: Record<string, string | undefined>): { config: C
     throw new ConfigError([...new Set(result.error.issues.map((i) => String(i.path[0] ?? 'environment')))]);
   }
   const parsed = result.data;
+  // todo 15: HL_ROUTE_ENABLED (runbook 15) turns the route on for the menu, the engine and the delivery job.
+  if (parsed.HL_ROUTE_ENABLED) parsed.HYPERCORE_ROUTE_ENABLED = true;
   const secrets = {} as Record<string, unknown>;
   const rest: Record<string, unknown> = { ...parsed };
   for (const key of SECRET_KEYS) {

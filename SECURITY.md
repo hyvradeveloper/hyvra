@@ -113,6 +113,7 @@ Assets: escrowed USDC, the reward pool, reward assets held in the distributor, l
 | Runner key        | post a reward root; draw pool USDC to the route's fixed destination                   | exceed the epoch cap or the day draw caps, choose a draw recipient, or post during a veto window without delay |
 | Swap executor key | receive the USDC the runner draws on the ElysiumHype and ElysiumKhype routes and buy the reward asset with it | draw from the vault itself (it is a destination, not a caller), receive more than `maxDrawPerDay` a UTC day, or touch the escrow, the distributor or user funds |
 | Reserve bridge key | receive the USDC the runner draws on the HypercoreUsdc route and bridge it to the HyperCore reserve | draw from the vault itself, receive more than `maxBridgePerDay` (within `maxDrawPerDay`) a UTC day, or touch the escrow, the distributor or user funds |
+| HyperCore rewards account (todo 15) | sign `usdSend` from its own HyperCore USDC float to users' linked addresses (a user-signed action: an approved API wallet cannot sign it for another destination, chain-facts F29); key only in the encrypted keystore `HL_REWARDS_KEYSTORE`, password typed at the owner's start script prompt, never logged or returned | reach Elysium funds, send more than its float (refilled at most once per epoch with the route total, within `maxBridgePerDay`), or spend more than `HL_ACTIVATION_BUDGET_MICROS` (50 USDC) on new-account fees; a stolen key loses at most the float |
 | Burn keeper       | swap up to `maxPerCall` burn USDC through the fixed router, then burn all HYVR held   | send USDC or HYVR anywhere but the router (exact approval) and DEAD |
 | Guardian Safe     | pause and veto                                                                        | withdraw, upgrade or change caps                                 |
 | Session key (keeper) | sign UserOps that call `ReloadEscrow.open` for the user's own card, from `minReload` up to `min(maxPerReload, target)` each and `dailyCap` a day, until expiry, sponsored by the configured paymaster | call any other contract or selector, batch, delegatecall, send value, change modules, sign ERC-1271 messages, reload another card, act after uninstall, or make the account pay gas from its own HYPE (unsponsored or zero-amount ops fail validation) |
@@ -296,6 +297,20 @@ run (`GET /v1/epochs/:epoch/leaves.json`, its sha256 equals `epochs.published_ci
 Every signed runner transaction is persisted before broadcast, so a crash resumes with the same bytes: no second
 draw, swap or post (`run.test.ts: resume after crash at <step>`, 10 cases). The 0x fallback the spec names is not
 built (it needs an API key; Rule zero is free APIs only).
+
+## HyperCore delivery (todo 15): operated, not trustless
+
+- Signer: the rewards account's own key (usdSend is user-signed; F29). The worker refuses to start the `hyper` job with
+  `HL_ROUTE_ENABLED=true` and no loadable keystore; the password is dropped from the process env after start.
+- Each `(epoch, account)` row is written with its nonce before the send; an unclear result is checked on the ledger
+  (`userNonFundingLedgerUpdates`) before any retry, and a retry reuses the same nonce, so HyperCore refuses a double
+  send. Three refused sends, a pending link change, a screening refusal, the activation budget, or 6 h without a
+  readable float move the amount to the account's next Elysium USDC leaf (leaf status `fallback`).
+- The refill path runs the vault draw (runner key, HypercoreUsdc route, `Draw` event) then a Relay deposit signed by
+  the reserve bridge key, after a check of the quote (exact amount, recipient = rewards account, allowed targets, no
+  value, fee at most 3%). A drawn but unbridged amount stays on the reserve bridge key; it is never drawn twice.
+- Residual: a fallback after an unclear send relies on the ledger read; a send that lands after the 10 min ledger
+  window would be paid twice (once on HyperCore, once as USDC credit), bounded by one leaf.
 
 ## Accepted risks
 

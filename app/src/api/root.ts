@@ -11,6 +11,8 @@ import { loadSession, tokenFromCookie } from '../modules/auth/service';
 // Todo 12: auto-reload.
 import { autoreloadRouter } from '../modules/autoreload/router';
 import { cardRouter } from '../modules/cards/router';
+// todo 15
+import { hyperRouter } from '../modules/hyper/router';
 import { readStatus } from '../modules/indexer/cursor';
 import { reloadRouter } from '../modules/reload/router';
 // todo 13
@@ -42,6 +44,8 @@ export const appRouter = t.router({
   // todo 14
   epochs: epochsRouter,
   runner: runnerAdminRouter,
+  // todo 15
+  hyper: hyperRouter,
   admin: adminRouter,
 });
 export type AppRouter = typeof appRouter;
@@ -78,6 +82,12 @@ export const ROUTE_AUTH: Record<string, 'public' | 'authed' | 'fresh' | 'admin'>
   'runner.finalRun': 'admin',
   'runner.status': 'admin',
   'admin.indexerStatus': 'admin',
+  // todo 15
+  'hyper.linkChallenge': 'authed',
+  'hyper.link': 'fresh',
+  'hyper.unlink': 'fresh',
+  'hyper.state': 'authed',
+  'hyper.get': 'authed',
   // Todo 12
   'autoreload.set': 'fresh',
   'autoreload.clear': 'fresh',
