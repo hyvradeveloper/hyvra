@@ -1,0 +1,30 @@
+{
+  "_about": "Launch-day $HYVR address bot settings. Installed root-owned (0644, no secrets) at /etc/hyvra/token-ca.json. symbol is HYVR. decimals and totalSupply stay null until the launchpad facts are known: then they are read on chain at /token time (decimals 6 to 18, supply above 0). Set them (decimals a whole number, totalSupply the exact supply in base units as a string of digits) only if the team knows them before launch; then they must match exactly. Chain facts: Elysium mainnet 99901, public RPC https://rpc.elysium.kinetiq.xyz. sync.script and sync.state stay null until the public repo exists (the public copy is then skipped with a note).",
+  "chainId": 99901,
+  "chainName": "Elysium",
+  "rpcUrl": "https://rpc.elysium.kinetiq.xyz",
+  "symbol": "HYVR",
+  "decimals": null,
+  "totalSupply": null,
+  "explorerAddressUrl": "https://elysium.kinetiq.xyz/address/",
+  "ownAddresses": [],
+  "repoDir": "/var/lib/hyvra-release/backend",
+  "releaseUser": "hyvra-release",
+  "releaseHomeDir": "/var/lib/hyvra-release/state",
+  "releaseArmedFlag": "/etc/hyvra-release/ALLOW_REAL_RELEASE",
+  "roadmapUrl": null,
+  "teamTz": "Europe/Moscow",
+  "ownerTz": "America/New_York",
+  "allowFile": "/etc/hyvra-release/ALLOW_REAL_RELEASE",
+  "signingKey": null,
+  "workDir": "/var/lib/hyvra-release/token-ca-work",
+  "siteUrl": null,
+  "sync": { "script": null, "state": null, "envFile": null },
+  "apiEnv": {
+    "file": "/etc/hyvra/api.env",
+    "key": "HYVR_TOKEN_ADDRESS",
+    "laterFiles": [],
+    "unit": "hyvra-api.service",
+    "healthUrl": "http://127.0.0.1:8080/health"
+  }
+}

@@ -1,0 +1,9 @@
+[Unit]
+Description=Hyvra launch day: start the token launch steps when the listener spools a checked address
+
+[Path]
+PathExists=/var/lib/hyvra/token-listen/spool/request.json
+Unit=hyvra-token-ca.service
+
+[Install]
+WantedBy=paths.target

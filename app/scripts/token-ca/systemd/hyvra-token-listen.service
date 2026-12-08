@@ -1,0 +1,37 @@
+[Unit]
+Description=Hyvra launch day: listen in the team group for the token address (unprivileged, read-only checks)
+After=network-online.target
+Wants=network-online.target
+# without the two-line Telegram credential or the settings the listener does not start (install.sh writes both)
+ConditionPathExists=/etc/hyvra/token-listen.env
+ConditionPathExists=/etc/hyvra/token-ca.json
+
+[Service]
+Type=simple
+User=hyvra-tokenbot
+Group=hyvra-tokenbot
+Environment=TZ=UTC
+Environment=TL_SETTINGS=/etc/hyvra/token-ca.json
+Environment=TL_HOME=/var/lib/hyvra-token-ca
+Environment=TL_SPOOL=/var/lib/hyvra/token-listen/spool/request.json
+Environment=TL_LISTEN_STATE=/var/lib/hyvra/token-listen/listen.json
+# only the bot token and the team chat id (a root-made copy of two lines of release.env), never the other secrets
+LoadCredential=tg.env:/etc/hyvra/token-listen.env
+ExecStart=/usr/bin/python3 -I /usr/local/lib/hyvra-release/token_ca.py listen
+Restart=on-failure
+RestartSec=10
+# exit 78 = refused configuration (incomplete settings or credential): stay stopped instead of a restart loop;
+# a crash (exit 1) restarts
+RestartPreventExitStatus=78
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/var/lib/hyvra/token-listen
+MemoryMax=200M
+TasksMax=50
+CPUWeight=20
+
+[Install]
+WantedBy=multi-user.target

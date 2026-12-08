@@ -19,3 +19,7 @@ app/deployments/31337.json
 
 # todo 20: fork environment state, logs, keys and env files (local only)
 .fork/
+
+# Python bytecode (token-ca and CI script tests)
+__pycache__/
+.pytest_cache/

@@ -63,6 +63,7 @@ jobs:
         working-directory: contracts
       - run: bash test/script/owner-sh.test.sh
         working-directory: contracts
+      - run: python3 -I -m unittest discover -s app/scripts/token-ca/test
 
   app:
     name: app (install, typecheck, lint, tests)

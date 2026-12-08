@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Root-owned; root only (no sudo rule: the path unit runs it as root, and so does the lead by hand).
+#   hyvra-token-ca run [--dry-push]     the listener's spooled request: re-checked here, then the launch steps
+#                             (started by hyvra-token-ca.path when the spool file appears)
+#   hyvra-token-ca resume [--dry-push]  continue after a failed step (finished steps are not repeated)
+#   hyvra-token-ca status   what was accepted, which steps are done
+#   hyvra-token-ca reset    forget the accepted address (the old state is archived), so a new one can be accepted
+# The pipeline is /usr/local/lib/hyvra-release/token_ca.py (root-owned); settings /etc/hyvra/token-ca.json.
+# The bot token is read by the pipeline from /etc/hyvra/release.env and never printed.
+set -u
+LIB=/usr/local/lib/hyvra-release
+# a test sandbox may point at its own copy, never under sudo
+if [[ -z "${SUDO_UID:-}" && -n "${HYVRA_TOKEN_CA_LIB:-}" ]]; then LIB="$HYVRA_TOKEN_CA_LIB"; fi
+die() { echo "hyvra-token-ca: $*" >&2; exit 1; }
+U="usage: hyvra-token-ca run [--dry-push] | resume [--dry-push] | status | reset"
+[[ $# == 1 || ( $# == 2 && "${2:-}" == --dry-push && ( "$1" == run || "$1" == resume ) ) ]] || die "$U"
+case "$1" in run|resume|status|reset) ;; *) die "$U" ;; esac
+if [[ "$1" != status && "$(id -u)" != 0 && ( -n "${SUDO_UID:-}" || "${TL_ALLOW_NONROOT:-}" != 1 ) ]]; then
+  die "must run as root"
+fi
+TL_PY="$LIB/token_ca.py"
+[[ -r "$TL_PY" ]] || die "no $TL_PY"
+exec python3 -I "$TL_PY" "$@"

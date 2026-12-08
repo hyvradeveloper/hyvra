@@ -397,6 +397,21 @@ fallback), or a HyperEVM transaction the user signs in their own wallet.
 | Statement transfer indexer | USDC `Transfer` logs to or from Hyvra accounts up to head - `INDEXER_CONFIRMATIONS` (never reorged); a USDC arrival from outside Hyvra is `fund_in` and its sender is screened (16 `allowFundingSource`, a hit freezes) | RPC gap: the pass fails and retries from the same cursor | n/a |
 | Statement CSV | RFC 4180 quoting; a cell starting with `= + - @`, tab or CR gets a leading `'` unless it is a plain signed decimal (an amount such as `-12.5`) | n/a | n/a |
 
+## Launch-day token bot (todo 24): a privileged root job from a chat message
+
+$HYVR comes from a launchpad, so its address exists only at launch. `app/scripts/token-ca/` turns one `/token 0x...`
+from a team-group admin into the off-chain launch steps, once. Runbook 24 (owner steps) installs and enables it.
+
+| Part | Runs as | Can | Cannot |
+| --- | --- | --- | --- |
+| Listener (`hyvra-token-listen.service`) | own system user, no home, `NoNewPrivileges`, `ProtectSystem=strict` | read the team group (getUpdates), read the chain (chain id, code, symbol, decimals, supply), write one spool file | read any secret but the bot token and chat id (`LoadCredential`, two lines), commit, push, restart anything |
+| Pipeline (`hyvra-token-ca.service`, started by the path unit) | root | re-check the sender (admins read live), the chat, the address and every chain check; one signed commit, push, the public copy when the public repo exists, `HYVR_TOKEN_ADDRESS` in the API env, restart the API unit | broadcast, sign or send on chain, run phase 2 or the Safe batch (posted as commands), change the About box, run twice without a root `reset` |
+
+- Only a current admin of the configured chat counts; DMs, other chats and bots are ignored silently. A tampered
+  spool file is refused by the root re-check. One getUpdates consumer per bot token (the installer refuses a second).
+- No bot token, chat id or server address is in the repository; the settings file holds no secret.
+- Token address: not set yet (the token bot writes it here at launch).
+
 ## Accepted risks
 
 | Risk | Why accepted | Mitigation |

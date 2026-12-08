@@ -5,6 +5,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Launch-day $HYVR address bot (todo 24, `app/scripts/token-ca/`): a team-group admin sends `/token 0x...`; an
+  unprivileged listener checks it read-only on chain (chain 99901, code, symbol HYVR, decimals 6 to 18 and a supply
+  above 0 read at /token time, not one of Hyvra's own addresses) and spools it; a root path unit re-checks everything
+  and runs once: one signed commit (deployment record, README, SECURITY.md, gitleaks allowlist, CHANGELOG, the site
+  slot when present), push, the public copy when the public repo exists, `HYVR_TOKEN_ADDRESS` in the API env with a
+  health check. Phase 2 and the About box are posted as commands, never run. `run --dry-push` for fork rehearsals.
+
 ### Fixed
 
 - Rewards (deep review SR-L6): a merchant refund that its window cannot absorb (the purchase was paid cashback in

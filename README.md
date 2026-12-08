@@ -3,12 +3,15 @@
 A reloadable virtual card with a USDC balance on Elysium. Reloads go through an on-chain escrow that either fills
 or refunds; cashback is paid in HYPE, kHYPE or USDC. This repository holds the contracts and the backend.
 
+**Token address:** not set yet. The team sends it with /token on launch day and the token bot (`app/scripts/token-ca/`) writes it here.
+
 ## Layout
 
 ```
 contracts/   Foundry project: src/ (contracts), test/, script/ci/ (repo checks), lib/ (vendored libraries)
 app/         Backend (Bun, Hono): src/ (bin/, lib/, db/, shared/, modules/<name>/), test/, drizzle/ (migrations),
              deployments/ (one record per chain, <chain>.json, written by the deploy scripts)
+             scripts/token-ca/ (launch-day $HYVR address bot: /token listener, root pipeline, systemd units)
 .github/     CI workflow, scripts and scanner configuration
 scripts/     Thin entry points: fork/ (local Elysium fork up, down, reset, exercise) and shutdown/ (final run, exports)
 .githooks/   Pre-commit guard and commit-message check

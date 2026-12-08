@@ -38,7 +38,8 @@ job_contracts() {
       && forge test --match-test test_NoTimeOpcodesInValidation -vvv | grep 'R5 opcode recorder: ran' > /dev/null \
       && python3 script/ci/privileged-functions.py --check \
       && python3 script/ci/check-invariants.py \
-      && /bin/bash test/script/owner-sh.test.sh)
+      && /bin/bash test/script/owner-sh.test.sh) \
+    && python3 -I -m unittest discover -s app/scripts/token-ca/test
 }
 job_app() {
   need bun "curl -fsSL https://bun.sh/install | bash -s bun-v1.4.5" || return 1
