@@ -64,7 +64,7 @@ export const sessionOpDeps = {
   client: () =>
     publicClient as Pick<typeof publicClient, 'readContract' | 'estimateFeesPerGas' | 'getChainId'>,
   bundler: () => currentBundler(),
-  /** Test hook only (the fork has no paymaster): false lets an unsponsored session op through. */
+  /** Test hook only: false lets an unsponsored session op through (the policy must then refuse it on chain). */
   requireSponsor: true,
   paymaster: (): string => config.AUTORELOAD_PAYMASTER_ADDRESS,
 };
@@ -128,63 +128,78 @@ export async function sendSessionOp(input: {
     maxFeePerGas: fees.maxFeePerGas,
     maxPriorityFeePerGas: fees.maxPriorityFeePerGas,
   };
-  try {
-    const g = (await sessionOpDeps.rpc('eth_estimateUserOperationGas', [
-      toRpcUserOp({ ...op, signature: stub }),
-      ENTRYPOINT,
-    ])) as Record<string, string>;
-    op = {
-      ...op,
-      callGasLimit: big(g.callGasLimit),
-      verificationGasLimit: big(g.verificationGasLimit),
-      preVerificationGas: big(g.preVerificationGas),
-    };
-  } catch (err) {
-    return { status: 'refused', reason: `estimate: ${(err as Error).message}` };
-  }
-
+  // ind1-M2: the policy fails validation (Kernel PolicyFailed) for an op without its configured paymaster, even in
+  // simulation, so the gas is estimated by the sponsor with its paymaster attached (pm_sponsorUserOperation returns
+  // the gas limits), never by a bare eth_estimateUserOperationGas first. A sponsor that reverts in simulation means
+  // the policy or the escrow refused the op ('refused'); a sponsor that declines, a wrong paymaster or no budget
+  // means 'no_budget'.
   const prepId = randomUUID();
   let sponsored = false;
   const price = hypePrice(input.now);
   if (priceFresh(price.at, input.now)) {
-    const maxCost =
-      (op.callGasLimit + op.verificationGasLimit + op.preVerificationGas + PAYMASTER_GAS_ALLOWANCE) *
-      op.maxFeePerGas;
-    const r = await reserveSponsor({
-      prepId,
-      accountId: input.accountId,
-      purpose: 'reload',
-      estimatedCostWei: maxCost,
-      hypeUsdMicros: price.usdMicros,
-      now: input.now,
-    });
-    if (r.ok) {
-      try {
-        const pm = (await sessionOpDeps.rpc('pm_sponsorUserOperation', [
-          toRpcUserOp({ ...op, signature: stub }),
-          ENTRYPOINT,
-        ])) as Record<string, string> | null;
-        const want = sessionOpDeps.paymaster();
-        if (!pm?.paymaster || (want && getAddress(pm.paymaster) !== getAddress(want)))
-          throw new Error('paymaster missing or not the policy paymaster');
-        op = {
-          ...op,
-          paymaster: getAddress(pm.paymaster),
-          paymasterData: (pm.paymasterData ?? '0x') as Hex,
-          paymasterVerificationGasLimit: big(pm.paymasterVerificationGasLimit),
-          paymasterPostOpGasLimit: big(pm.paymasterPostOpGasLimit),
-          ...(pm.callGasLimit ? { callGasLimit: big(pm.callGasLimit) } : {}),
-          ...(pm.verificationGasLimit ? { verificationGasLimit: big(pm.verificationGasLimit) } : {}),
-          ...(pm.preVerificationGas ? { preVerificationGas: big(pm.preVerificationGas) } : {}),
-        };
+    let pm: Record<string, string> | null;
+    try {
+      pm = (await sessionOpDeps.rpc('pm_sponsorUserOperation', [
+        toRpcUserOp({ ...op, signature: stub }),
+        ENTRYPOINT,
+      ])) as Record<string, string> | null;
+    } catch (err) {
+      return { status: 'refused', reason: `estimate: ${(err as Error).message}` };
+    }
+    const want = sessionOpDeps.paymaster();
+    if (!pm?.paymaster || (want && getAddress(pm.paymaster) !== getAddress(want)))
+      logger.warn('autoreload: sponsor declined (paymaster missing or not the policy paymaster)');
+    else if (!pm.callGasLimit || !pm.verificationGasLimit || !pm.preVerificationGas)
+      logger.warn('autoreload: sponsor declined (no gas limits)');
+    else {
+      const candidate: UnsignedUserOp = {
+        ...op,
+        callGasLimit: big(pm.callGasLimit),
+        verificationGasLimit: big(pm.verificationGasLimit),
+        preVerificationGas: big(pm.preVerificationGas),
+        paymaster: getAddress(pm.paymaster),
+        paymasterData: (pm.paymasterData ?? '0x') as Hex,
+        paymasterVerificationGasLimit: big(pm.paymasterVerificationGasLimit),
+        paymasterPostOpGasLimit: big(pm.paymasterPostOpGasLimit),
+      };
+      const maxCost =
+        (candidate.callGasLimit +
+          candidate.verificationGasLimit +
+          candidate.preVerificationGas +
+          PAYMASTER_GAS_ALLOWANCE) *
+        candidate.maxFeePerGas;
+      const r = await reserveSponsor({
+        prepId,
+        accountId: input.accountId,
+        purpose: 'reload',
+        estimatedCostWei: maxCost,
+        hypeUsdMicros: price.usdMicros,
+        now: input.now,
+      });
+      if (r.ok) {
+        op = candidate;
         sponsored = true;
-      } catch (err) {
-        await releaseSponsor(prepId);
-        logger.warn({ err: (err as Error).message }, 'autoreload: sponsor declined');
       }
     }
   }
-  if (!sponsored && sessionOpDeps.requireSponsor) return { status: 'no_budget', reason: 'sponsor' };
+  if (!sponsored) {
+    if (sessionOpDeps.requireSponsor) return { status: 'no_budget', reason: 'sponsor' };
+    // test hook only: an unsponsored op (the policy refuses it on chain)
+    try {
+      const g = (await sessionOpDeps.rpc('eth_estimateUserOperationGas', [
+        toRpcUserOp({ ...op, signature: stub }),
+        ENTRYPOINT,
+      ])) as Record<string, string>;
+      op = {
+        ...op,
+        callGasLimit: big(g.callGasLimit),
+        verificationGasLimit: big(g.verificationGasLimit),
+        preVerificationGas: big(g.preVerificationGas),
+      };
+    } catch (err) {
+      return { status: 'refused', reason: `estimate: ${(err as Error).message}` };
+    }
+  }
 
   const hash = userOpHash(op, chainId);
   const signature = sessionSignature(input.day, await input.key.sign({ hash }));

@@ -3,7 +3,10 @@
 // Kernel v3.3 factory, WebAuthn validator v0.0.3 and ZeroDev ECDSA signer (chain-facts F11, F12, F19), real USDC, and
 // a local Alto bundler. The passkey installs the permission (buildInstall + account.submit); the keeper's session key
 // then sends UserOps. Fresh keys only; nothing is broadcast to a live chain. Skips without ELYSIUM_RPC_URL.
-// The fork has no paymaster, so sessionOpDeps.requireSponsor is off here (production never sends unsponsored, R10).
+// The fork has no sponsor service, so this file deploys a minimal paymaster (contracts/test/mocks/AcceptAllPaymaster)
+// with an EntryPoint deposit, configures it as the policy's paymaster (ind1-M2) and answers pm_sponsorUserOperation
+// with it. requireSponsor stays on (production never sends unsponsored, R10), and one test proves an unsponsored
+// session op is refused both by the app and by the policy on chain.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -15,12 +18,14 @@ import {
   encodeAbiParameters,
   encodeFunctionData,
   erc20Abi,
+  getAddress,
   type Hex,
   http,
   keccak256,
   padHex,
   toHex,
 } from 'viem';
+import { entryPoint07Abi } from 'viem/account-abstraction';
 import { generatePrivateKey, privateKeyToAccount, privateKeyToAddress } from 'viem/accounts';
 import { setupTestDb, type TestDb } from '../../../test/db-setup';
 import { accounts, autoreloadRules, cards } from '../../db/schema';
@@ -57,12 +62,18 @@ const rpc = async (method: string, params: unknown[], url = ely as string) => {
   return j.result;
 };
 const fund = (a: Address, wei = 10n ** 20n) => rpc('anvil_setBalance', [a, toHex(wei)]);
+const ENTRYPOINT: Address = '0x0000000071727De22E5E9d8BAf0edAc6f37da032'; // chain-facts F11 EntryPoint v0.7
+const PM_VERIFICATION_GAS = 100_000n;
+const PM_POST_OP_GAS = 50_000n;
 
 describe.skipIf(!ely)('auto-reload on an Elysium fork', () => {
   let t: TestDb;
   let client: ReturnType<typeof createPublicClient>;
   let e: Escrow;
   let policy: Address;
+  let paymaster: Address;
+  /** Whether the stand-in sponsor answers pm_sponsorUserOperation (false: it declines, as an out-of-budget sponsor). */
+  let sponsorOn = true;
   let accountId: string;
   let address: Address;
   let cardId: string;
@@ -96,7 +107,9 @@ describe.skipIf(!ely)('auto-reload on an Elysium fork', () => {
     const contractsDir = new URL('../../../../contracts/', import.meta.url).pathname;
     const artifact = `${contractsDir}out/${name}.sol/${name}.json`;
     if (!existsSync(artifact)) spawnSync('forge', ['build'], { cwd: contractsDir, stdio: 'ignore' });
-    const bytecode = JSON.parse(readFileSync(artifact, 'utf8')).bytecode.object as Hex;
+    const json = JSON.parse(readFileSync(artifact, 'utf8'));
+    const bytecode = json.bytecode.object as Hex;
+    abi = abi.length > 0 ? abi : json.abi;
     const wallet = createWalletClient({ account: privateKeyToAccount(key), transport: http(ely) });
     const hash = await wallet.deployContract({ abi, bytecode, chain: null, args } as never);
     return (await client.waitForTransactionReceipt({ hash })).contractAddress as Address;
@@ -128,6 +141,35 @@ describe.skipIf(!ely)('auto-reload on an Elysium fork', () => {
     }
     throw new Error('session op not mined');
   }
+  const deposit = (a: Address) =>
+    client.readContract({ address: ENTRYPOINT, abi: entryPoint07Abi, functionName: 'balanceOf', args: [a] });
+
+  /**
+   * The bundler RPC the keeper uses, plus a stand-in for the sponsor's pm_sponsorUserOperation: it names the fork's
+   * paymaster and re-estimates gas with it attached (the policy refuses the op without it).
+   */
+  async function bundlerRpc(method: string, params: unknown[]): Promise<unknown> {
+    if (method !== 'pm_sponsorUserOperation') return rpc(method, params, altoUrl);
+    if (!sponsorOn) return null;
+    const pm = {
+      paymaster,
+      paymasterData: '0x',
+      paymasterVerificationGasLimit: toHex(PM_VERIFICATION_GAS),
+      paymasterPostOpGasLimit: toHex(PM_POST_OP_GAS),
+    };
+    const op = { ...(params[0] as Record<string, unknown>), ...pm };
+    const g = (await rpc('eth_estimateUserOperationGas', [op, ENTRYPOINT], altoUrl)) as Record<
+      string,
+      string
+    >;
+    return {
+      ...pm,
+      callGasLimit: g.callGasLimit,
+      verificationGasLimit: g.verificationGasLimit,
+      preVerificationGas: g.preVerificationGas,
+    };
+  }
+
   const open = (amount: bigint, ref: Hex = cardRef) =>
     session(openCallData(e.address, ref, amount, orderRefOf(accountId, cardId)));
 
@@ -156,6 +198,21 @@ describe.skipIf(!ely)('auto-reload on an Elysium fork', () => {
       },
     ]);
     policy = await deploy(deployerKey, 'AutoReloadPolicy', autoReloadPolicyAbi, [escrowAddress]);
+    // the policy's configured paymaster: a minimal accept-all paymaster with an EntryPoint deposit
+    paymaster = getAddress(await deploy(deployerKey, 'AcceptAllPaymaster', [], [ENTRYPOINT]));
+    const depositHash = await createWalletClient({
+      account: privateKeyToAccount(deployerKey),
+      transport: http(ely),
+    }).writeContract({
+      address: ENTRYPOINT,
+      abi: entryPoint07Abi,
+      functionName: 'depositTo',
+      args: [paymaster],
+      value: 10n ** 19n,
+      chain: null,
+    });
+    await client.waitForTransactionReceipt({ hash: depositHash });
+    expect(await deposit(paymaster)).toBe(10n ** 19n);
     const sendFiller: Sender = async (input) => {
       const wallet = createWalletClient({ account: privateKeyToAccount(fillerKey), transport: http(ely) });
       const hash = await wallet.sendTransaction({ to: input.to, data: input.data as Hex, chain: null });
@@ -176,7 +233,7 @@ describe.skipIf(!ely)('auto-reload on an Elysium fork', () => {
         '--rpc-url',
         ely as string,
         '--entrypoints',
-        '0x0000000071727De22E5E9d8BAf0edAc6f37da032',
+        ENTRYPOINT,
         '--executor-private-keys',
         executor,
         '--utility-private-key',
@@ -203,14 +260,15 @@ describe.skipIf(!ely)('auto-reload on an Elysium fork', () => {
     Object.assign(installDeps, {
       policy: () => policy,
       signer: () => SIGNER,
-      paymaster: () => '',
+      paymaster: () => paymaster,
       client: () => client,
     });
     Object.assign(sessionOpDeps, {
-      rpc: (m: string, p: unknown[]) => rpc(m, p, altoUrl),
+      rpc: bundlerRpc,
       client: () => client,
       bundler: () => altoBundler(altoUrl),
-      requireSponsor: false,
+      requireSponsor: true,
+      paymaster: () => paymaster,
     });
 
     const auth = softAuthenticator();
@@ -253,6 +311,7 @@ describe.skipIf(!ely)('auto-reload on an Elysium fork', () => {
     });
     expect(cfg.dailyCap).toBe(60_000_000n);
     expect(cfg.cardRef).toBe(cardRef);
+    expect(cfg.paymaster).toBe(paymaster);
   }, 240_000);
 
   afterAll(async () => {
@@ -269,8 +328,12 @@ describe.skipIf(!ely)('auto-reload on an Elysium fork', () => {
 
   test('session key opens within limits', async () => {
     const before = await e.nextId();
+    const [gasBefore, depositBefore] = [await client.getBalance({ address }), await deposit(paymaster)];
     expect(await open(40_000_000n)).toBe('mined');
     expect(await e.nextId()).toBe(before + 1n);
+    // the paymaster paid the gas, the account's own native balance did not move (ind1-M2)
+    expect(await client.getBalance({ address })).toBe(gasBefore);
+    expect(await deposit(paymaster)).toBeLessThan(depositBefore);
     const o = await e.order(before);
     expect(o.account.toLowerCase()).toBe(address.toLowerCase());
     expect(o.amount).toBe(40_000_000n);
@@ -282,6 +345,35 @@ describe.skipIf(!ely)('auto-reload on an Elysium fork', () => {
         args: [PERMISSION_ID_32, address, await day()],
       }),
     ).toBe(40_000_000n);
+  }, 120_000);
+
+  test('unsponsored session op refused by the app and by the policy', async () => {
+    const before = await e.nextId();
+    const gasBefore = await client.getBalance({ address });
+    const input = async () => ({
+      accountId,
+      sender: address,
+      key: await key(),
+      callData: openCallData(e.address, cardRef, 1_000_000n, orderRefOf(accountId, cardId)),
+      day: await day(),
+      now: new Date(),
+    });
+    sponsorOn = false;
+    try {
+      // the app: no sponsor means no op (R10)
+      expect(await sendSessionOp(await input())).toEqual({ status: 'no_budget', reason: 'sponsor' });
+      // the chain: even if the app sent it, the policy fails validation without the configured paymaster
+      sessionOpDeps.requireSponsor = false;
+      const r = await sendSessionOp(await input());
+      expect(r.status).toBe('refused');
+      // Kernel PolicyFailed(0): the AutoReloadPolicy (permission policy 0) refused the op for its missing paymaster
+      expect((r as { reason: string }).reason).toContain('0x3e4983f6');
+    } finally {
+      sponsorOn = true;
+      sessionOpDeps.requireSponsor = true;
+    }
+    expect(await e.nextId()).toBe(before);
+    expect(await client.getBalance({ address })).toBe(gasBefore);
   }, 120_000);
 
   test('session key refused another cardRef', async () => {
