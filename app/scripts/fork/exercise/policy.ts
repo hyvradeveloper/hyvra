@@ -110,7 +110,7 @@ export async function run(c: Ctx): Promise<void> {
     session(u, openCallData(escrow, card, amount, orderRefOf(u.accountId, u.cardId)));
   const expectRefused = async (u: User, calldata: Hex | Promise<{ result: string; detail: string }>) => {
     const r = typeof calldata === 'string' ? await session(u, calldata) : await calldata;
-    return r.result === 'refused'
+    return r.result === 'refused' && r.detail.startsWith('refused: estimate:')
       ? { revert: 'policy FAIL (simulation)', note: r.detail }
       : { status: 'fail' as const, note: `expected refused, got ${r.result} ${r.detail}` };
   };
@@ -132,6 +132,7 @@ export async function run(c: Ctx): Promise<void> {
   }
   const A = u;
   const B = late;
+  const preB = await open(B, USDC(5));
 
   await c.check('policy.session-key-in-limits', 'success', async () => {
     const before = await c.read<bigint>(escrow, reloadEscrowAbi, 'nextId');
@@ -208,7 +209,7 @@ export async function run(c: Ctx): Promise<void> {
     return { ...res, note: `revoked by the passkey (${r.userOpHash}); next day open: ${res.note}` };
   });
   await c.check('policy.after-expiry', 'expected-failure', async () => {
-    const pre = await open(B, USDC(5));
+    const pre = preB; // sent before any warp (see setup)
     if (pre.result !== 'mined') return { status: 'fail', note: `before expiry: ${pre.result} ${pre.detail}` };
     await c.warp(90n * 86_400n + 1n);
     const res = await expectRefused(B, open(B, USDC(5)));

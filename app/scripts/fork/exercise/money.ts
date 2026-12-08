@@ -71,7 +71,7 @@ async function splitOnce(c: Ctx, from: Address, amount: bigint) {
     e.tx = r.hash;
     throw e;
   }
-  return r;
+  return { ...r, toVault: v };
 }
 
 /** One JSON-RPC batch (anvil runs the calls in order). */
@@ -116,10 +116,16 @@ async function fuzzSplits(c: Ctx, from: Address, xs: bigint[]): Promise<string> 
         { method: 'eth_sendTransaction', params: [{ from, to: FACTS.usdc, data: transfer, gas: '0x30000' }] },
         { method: 'eth_sendTransaction', params: [{ from, to: sp, data: splitData, gas: '0x40000' }] },
       ])) as Hex[];
-      const [r1, r2] = (await batch(c.url, [
-        { method: 'eth_getTransactionReceipt', params: [h1] },
-        { method: 'eth_getTransactionReceipt', params: [h2] },
-      ])) as ({ status: Hex; logs: { address: string; topics: Hex[]; data: Hex }[] } | null)[];
+      type Rc = { status: Hex; logs: { address: string; topics: Hex[]; data: Hex }[] } | null;
+      let r1: Rc = null;
+      let r2: Rc = null;
+      for (let n = 0; n < 200 && (!r1 || !r2); n++) {
+        if (n > 0) await Bun.sleep(50);
+        [r1, r2] = (await batch(c.url, [
+          { method: 'eth_getTransactionReceipt', params: [h1] },
+          { method: 'eth_getTransactionReceipt', params: [h2] },
+        ])) as [Rc, Rc];
+      }
       if (r1?.status !== '0x1' || r2?.status !== '0x1') {
         const e = new Error(`amount ${a}: transfer ${r1?.status} split ${r2?.status}`) as Error & {
           tx?: Hex;
@@ -217,14 +223,12 @@ export async function vault(c: Ctx): Promise<void> {
     const from = await bank(c, USDC(3000));
     const start = await c.usdc(v);
     const don = await c.transferUsdc(from, v, USDC(7));
-    for (const a of [1n, 1n, 2n, 3n, 7n]) await splitOnce(c, from, a);
-    await splitOnce(c, from, USDC(1000));
-    const want = start + USDC(7) + ((1n + 1n + 2n + 3n + 7n) * 8000n) / 10_000n + USDC(800);
-    // dust 1,1,2,3,7 each floor to 0 for the vault: the exact sum is per split
-    const exact =
-      start + USDC(7) + [1n, 1n, 2n, 3n, 7n].reduce((s, a) => s + (a * 8000n) / 10_000n, 0n) + USDC(800);
+    // each split is checked exact inside splitOnce; the vault must hold the donation plus exactly those shares
+    let shares = 0n;
+    for (const a of [1n, 1n, 2n, 3n, 7n, USDC(1000)]) shares += (await splitOnce(c, from, a)).toVault;
+    const exact = start + USDC(7) + shares;
     const bal = await c.usdc(v);
-    if (bal !== exact) throw new Error(`vault ${bal}, want ${exact} (naive ${want})`);
+    if (bal !== exact) throw new Error(`vault ${bal}, want ${exact}`);
     // biome-ignore lint/complexity/useMathMinMax: bigint (Math.min takes numbers)
     const first = bal > USDC(500) ? USDC(500) : bal;
     const d = await drawRow(c, 0, 1n, first, c.a.rewardDistributor as Address);
