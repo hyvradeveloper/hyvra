@@ -14,12 +14,16 @@
     "typecheck": "tsc --noEmit -p .",
     "lint": "biome check .",
     "contracts:test": "cd ../contracts && forge test",
-    "db:generate": "drizzle-kit generate"
+    "db:generate": "drizzle-kit generate",
+    "abi:export": "bun scripts/export-abis.ts",
+    "test:int": "bun test --path-ignore-patterns='node_modules/**' .int.test",
+    "migrate": "bun src/migrate.ts"
   },
   "dependencies": {
     "@noble/hashes": "2.4.0",
     "@openzeppelin/merkle-tree": "1.0.8",
     "@simplewebauthn/server": "14.1.0",
+    "@trpc/server": "11.36.2",
     "bullmq": "6.4.0",
     "drizzle-orm": "0.45.4",
     "hono": "4.13.13",

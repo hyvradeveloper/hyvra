@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import { ConfigError, loadConfig } from './config';
+import { JOB_NAMES, selectJobs } from './lib/modules';
 
 test('defaults load', () => {
   const { config } = loadConfig({});
@@ -50,6 +51,8 @@ test('production refuses alto and empty validator', () => {
     BUNDLER_MODE: 'pimlico',
     PIMLICO_API_KEY: 'k',
     WEBAUTHN_VALIDATOR_ADDRESS: '0x7ab16Ff354AcB328452F1D445b3Ddee9a91e9e69',
+    COOKIE_SECURE: 'true',
+    CORS_ORIGINS: 'https://hyvra.example',
   };
   expect(loadConfig(base).config.BUNDLER_MODE).toBe('pimlico');
   expect('PIMLICO_API_KEY' in loadConfig(base).config).toBe(false);
@@ -66,6 +69,17 @@ test('production refuses alto and empty validator', () => {
   fails({ BUNDLER_MODE: 'alto' }, 'BUNDLER_MODE');
   fails({ PIMLICO_API_KEY: '' }, 'PIMLICO_API_KEY');
   fails({ WEBAUTHN_VALIDATOR_ADDRESS: '' }, 'WEBAUTHN_VALIDATOR_ADDRESS');
+  fails({ COOKIE_SECURE: 'false' }, 'COOKIE_SECURE');
   // development keeps the local bundler and needs no key
   expect(loadConfig({ BUNDLER_MODE: 'alto' }).config.SPONSOR_TOTAL_BUDGET_USD_MICROS).toBe(50_000_000n);
+});
+
+test('unknown job name refused', () => {
+  expect(selectJobs([]).map((j) => j.name)).toEqual([...JOB_NAMES]);
+  expect(selectJobs(['indexer']).map((j) => j.name)).toEqual(['indexer']);
+  expect(() => selectJobs(['indexer', 'no-such-job'])).toThrow(/no-such-job/);
+  expect(loadConfig({ WORKER_JOBS: 'indexer, accounts' }).config.WORKER_JOBS).toEqual([
+    'indexer',
+    'accounts',
+  ]);
 });

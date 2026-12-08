@@ -1,8 +1,9 @@
 import { type Job, Worker } from 'bullmq';
 import type { Redis } from 'ioredis';
+import { config } from '../config';
 import { sql } from '../db/client';
 import { logger } from '../lib/logger';
-import { jobModules } from '../lib/modules';
+import { selectJobs } from '../lib/modules';
 import { closeQueues, getQueue, type QueueName, type WorkerCtx } from '../lib/queue';
 import { closeRedis, createRedis } from '../lib/redis';
 
@@ -27,8 +28,16 @@ const ctx: WorkerCtx = {
   },
 };
 
+let selected: ReturnType<typeof selectJobs>;
+try {
+  selected = selectJobs(config.WORKER_JOBS);
+} catch (err) {
+  logger.fatal({ err: (err as Error).message }, 'worker refused to start');
+  process.exit(1);
+}
+
 async function start(): Promise<void> {
-  for (const register of jobModules) await register(ctx);
+  for (const job of selected) await job.register(ctx);
   for (const [queueName, handlers] of processors) {
     const connection = createRedis();
     connections.push(connection);
@@ -48,7 +57,7 @@ async function start(): Promise<void> {
     workers.push(worker);
   }
   await Promise.all(workers.map((w) => w.waitUntilReady()));
-  logger.info({ queues: [...processors.keys()] }, 'worker started');
+  logger.info({ jobs: selected.map((j) => j.name), queues: [...processors.keys()] }, 'worker started');
 }
 
 let shuttingDown = false;

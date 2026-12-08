@@ -15,6 +15,13 @@
       "when": 1796694516102,
       "tag": "0001_accounts_sponsor",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796698387078,
+      "tag": "0002_spec_schema",
+      "breakpoints": true
     }
   ]
 }

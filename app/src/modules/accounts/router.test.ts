@@ -1,33 +1,24 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { eq } from 'drizzle-orm';
 import { setupTestDb, type TestDb } from '../../../test/db-setup';
-import { buildApp } from '../../app';
+import { call, data, signIn, testApp } from '../../api/testing';
+import { accounts } from '../../db/schema';
 import { closeRedis } from '../../lib/redis';
-import mountAccountRoutes from './router';
 import { setAccountsDeps } from './service';
 import { softAuthenticator } from './testkit';
 
 let t: TestDb;
 const ADDR = '0x00000000000000000000000000000000000a11ce';
-// test app: the real routes plus a stand-in for todo 10's session middleware
-const app = buildApp([
-  (a) =>
-    a.use('/trpc/*', async (c, next) => {
-      const u = c.req.header('x-test-user');
-      if (u) c.set('user', { address: u });
-      await next();
-    }),
-  mountAccountRoutes,
-]);
+const app = testApp();
 const rand = () => Math.floor(Math.random() * 0xffff).toString(16);
-const post = (path: string, body: unknown, headers: Record<string, string>) =>
-  app.request(`/trpc/${path}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', ...headers },
-    body: JSON.stringify(body),
-  });
+const post = async (path: string, body: unknown, headers: Record<string, string>) => {
+  const c = await call(app, path, body, { ip: headers['x-forwarded-for'], cookie: headers.cookie });
+  return { status: c.status, json: async () => (c.status === 200 ? data(c) : c.body) };
+};
 
 beforeAll(async () => {
   t = await setupTestDb();
+  await t.reset();
   setAccountsDeps({ client: { readContract: async () => ADDR } as never, chainId: 99901 });
 });
 afterAll(async () => {
@@ -53,6 +44,9 @@ describe('account router', () => {
     expect(reg.status).toBe(200);
     const body = (await reg.json()) as { accountId: string; address: string };
     expect(body.address.toLowerCase()).toBe(ADDR);
+    // the spec accounts row shares the passkey row's id
+    const [acct] = await t.db.select().from(accounts).where(eq(accounts.id, body.accountId));
+    expect(acct?.address).toBe(ADDR);
     const again = await post('account.register', resp, ip);
     expect(again.status).toBe(400);
     // prepare needs a session
@@ -71,7 +65,7 @@ describe('account router', () => {
     expect(codes.slice(0, 10).every((c) => c === 200)).toBe(true);
     expect(codes[10]).toBe(429);
     // prepare: 30/min per account
-    const user = { 'x-test-user': `0x${rand()}${'0'.repeat(36)}` };
+    const user = await signIn(t.db);
     const pc: number[] = [];
     for (let i = 0; i < 31; i++)
       pc.push(
@@ -79,17 +73,22 @@ describe('account router', () => {
           await post(
             'account.prepare',
             {},
-            { ...user, 'x-forwarded-for': `2001:db8:${rand()}:${rand()}::${i}` },
+            { cookie: user.cookie, 'x-forwarded-for': `2001:db8:${rand()}:${rand()}::${i}` },
           )
         ).status,
       );
     expect(pc.slice(0, 30).every((c) => c === 400)).toBe(true);
     expect(pc[30]).toBe(429);
-    // prepare: 60/min per IP /64
+    // prepare: 60/min per IP /64 (61 different accounts)
     const net2 = `2001:db8:${rand()}:${rand()}`;
     const ic: number[] = [];
-    for (let i = 0; i < 61; i++)
-      ic.push((await post('account.prepare', {}, { 'x-forwarded-for': `${net2}::${i + 1}` })).status);
+    for (let i = 0; i < 61; i++) {
+      const u = await signIn(t.db);
+      ic.push(
+        (await post('account.prepare', {}, { cookie: u.cookie, 'x-forwarded-for': `${net2}::${i + 1}` }))
+          .status,
+      );
+    }
     expect(ic.slice(0, 60).every((c) => c === 400)).toBe(true);
     expect(ic[60]).toBe(429);
   });

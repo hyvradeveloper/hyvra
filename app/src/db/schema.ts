@@ -1,11 +1,20 @@
 import { sql } from 'drizzle-orm';
 import {
   bigint,
+  bigserial,
+  boolean,
+  char,
+  check,
+  customType,
   date,
   index,
   integer,
+  jsonb,
   numeric,
+  type PgColumn,
   pgTable,
+  primaryKey,
+  smallint,
   text,
   timestamp,
   uniqueIndex,
@@ -13,17 +22,248 @@ import {
 } from 'drizzle-orm/pg-core';
 
 /**
- * Todo 01 keeps one table so the migration and test-database plumbing is exercised.
- * Todo 10 writes the spec section 8 tables.
+ * Hyvra data model: spec section 8 tables with the spec's exact names and types, then the additions.
+ *
+ * AMOUNT CONVENTION: every spec `numeric` column holds RAW INTEGER BASE UNITS, never a decimal:
+ * USD values and USDC in micros (6 dp), HYPE and kHYPE in wei (18 dp), `epochs.scale` in 1e18 fixed point.
+ * Each one carries `CHECK (col = trunc(col))` so a fraction can never be stored. Decimals are read on chain at boot
+ * (`decimals()` for USDC and kHYPE) and the worker refuses to start if they are not 6 and 18.
+ * Drizzle maps these columns to strings: convert with BigInt(), never Number().
+ *
+ * `bytea` columns are 0x-prefixed lowercase hex strings in TypeScript.
  */
+
+const ts = (name: string) => timestamp(name, { withTimezone: true });
+const createdAt = () => ts('created_at').notNull().defaultNow();
+/** Raw integer base units (see the header). */
+const units = (name: string) => numeric(name);
+const isInt = (name: string, col: PgColumn) => check(`${name}_int_chk`, sql`${col} = trunc(${col})`);
+
+/** 0x-hex in TypeScript, bytea in Postgres. */
+export const bytea = customType<{ data: `0x${string}`; driverData: Buffer }>({
+  dataType: () => 'bytea',
+  toDriver: (v) => Buffer.from(v.slice(2), 'hex'),
+  fromDriver: (v) => `0x${Buffer.from(v).toString('hex')}` as `0x${string}`,
+});
+
+/** Todo 01: one key-value row per schema fact. */
 export const schemaMeta = pgTable('schema_meta', {
   key: text('key').primaryKey(),
   value: text('value').notNull(),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: ts('updated_at').notNull().defaultNow(),
 });
 
-// Todo 09: passkey accounts and the sponsor budget. The spec section 8 `accounts` table is todo 10's; until it lands a
-// passkey row IS the account (its id is the accountId and it carries the device key the spec puts on accounts).
+// ------------------------------------------------------------- spec section 8
+
+export const accounts = pgTable('accounts', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  address: bytea('address').notNull().unique(),
+  number: char('number', { length: 8 }).unique(),
+  devicePubkey: bytea('device_pubkey'),
+  tier: smallint('tier').notNull().default(0),
+  frozen: boolean('frozen').notNull().default(false),
+  createdAt: createdAt(),
+});
+
+export const cards = pgTable('cards', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  accountId: uuid('account_id')
+    .notNull()
+    .references(() => accounts.id),
+  provider: text('provider').notNull(),
+  providerCardId: text('provider_card_id').unique(),
+  cardRef: bytea('card_ref').unique(),
+  status: text('status').notNull(),
+  last4: char('last4', { length: 4 }),
+});
+
+export const RELOAD_STATUS = ['open', 'filled', 'refunded'] as const;
+export const reloadOrders = pgTable(
+  'reload_orders',
+  {
+    /** The escrow's on-chain order id. */
+    id: bigint('id', { mode: 'bigint' }).primaryKey(),
+    accountId: uuid('account_id')
+      .notNull()
+      .references(() => accounts.id),
+    cardId: uuid('card_id').references(() => cards.id),
+    /** USDC micros. */
+    amount: units('amount').notNull(),
+    /** USDC micros. */
+    fee: units('fee').notNull(),
+    status: text('status').notNull(),
+    providerRef: text('provider_ref'),
+    auto: boolean('auto').notNull().default(false),
+    openedTx: bytea('opened_tx'),
+    settledTx: bytea('settled_tx'),
+    deadline: ts('deadline').notNull(),
+  },
+  (t) => [
+    isInt('reload_orders_amount', t.amount),
+    isInt('reload_orders_fee', t.fee),
+    index('reload_orders_account_idx').on(t.accountId),
+    index('reload_orders_status_idx').on(t.status),
+  ],
+);
+
+export const cardTxns = pgTable(
+  'card_txns',
+  {
+    id: text('id').primaryKey(),
+    cardId: uuid('card_id')
+      .notNull()
+      .references(() => cards.id),
+    at: ts('at').notNull(),
+    /** Micros of `currency`. */
+    amount: units('amount').notNull(),
+    currency: char('currency', { length: 3 }).notNull(),
+    mcc: char('mcc', { length: 4 }),
+    merchant: text('merchant'),
+    status: text('status').notNull(),
+    eligible: boolean('eligible').notNull().default(false),
+  },
+  (t) => [isInt('card_txns_amount', t.amount), index('card_txns_card_at_idx').on(t.cardId, t.at)],
+);
+
+export const cardBalances = pgTable(
+  'card_balances',
+  {
+    cardId: uuid('card_id')
+      .notNull()
+      .references(() => cards.id),
+    at: ts('at').notNull(),
+    /** USD micros. */
+    balance: units('balance').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.cardId, t.at] }), isInt('card_balances_balance', t.balance)],
+);
+
+export const rewardPrefs = pgTable('reward_prefs', {
+  accountId: uuid('account_id')
+    .primaryKey()
+    .references(() => accounts.id),
+  /** {"HYPE":50,"USDC":50}: whole percentages summing to 100. */
+  mix: jsonb('mix').notNull(),
+  updatedAt: ts('updated_at').notNull().defaultNow(),
+});
+
+export const hyperLinks = pgTable('hyper_links', {
+  accountId: uuid('account_id')
+    .primaryKey()
+    .references(() => accounts.id),
+  hyperAddress: bytea('hyper_address'),
+  sig: bytea('sig'),
+  linkedAt: ts('linked_at'),
+  pendingAddress: bytea('pending_address'),
+  pendingUntil: ts('pending_until'),
+});
+
+export const eligibility = pgTable('eligibility', {
+  accountId: uuid('account_id')
+    .primaryKey()
+    .references(() => accounts.id),
+  stockOk: boolean('stock_ok').notNull().default(false),
+  countryIp: char('country_ip', { length: 2 }),
+  residenceSig: bytea('residence_sig'),
+  checkedAt: ts('checked_at'),
+});
+
+export const EPOCH_STATUS = ['draft', 'posted', 'vetoed', 'final'] as const;
+export const epochs = pgTable(
+  'epochs',
+  {
+    epoch: integer('epoch').primaryKey(),
+    /** USD micros. */
+    poolUsd: units('pool_usd'),
+    /** USD micros. */
+    demandUsd: units('demand_usd'),
+    /** 1e18 fixed point. */
+    scale: units('scale'),
+    status: text('status').notNull(),
+    /** `sha256:<hex>` of the epoch file in `epoch_files` (Rule zero: no IPFS). */
+    publishedCid: text('published_cid'),
+  },
+  (t) => [
+    isInt('epochs_pool_usd', t.poolUsd),
+    isInt('epochs_demand_usd', t.demandUsd),
+    isInt('epochs_scale', t.scale),
+  ],
+);
+
+export const epochRoutes = pgTable(
+  'epoch_routes',
+  {
+    epoch: integer('epoch').notNull(),
+    /** elysium:HYPE | elysium:kHYPE | elysium:USDC | hypercore:USDC | hyperevm:<token> */
+    route: text('route').notNull(),
+    /** USD micros. */
+    usd: units('usd').notNull(),
+    /** Base units of the route's asset (wei for HYPE/kHYPE, micros for USDC). */
+    units: units('units').notNull(),
+    /** USD micros per one whole asset unit. */
+    execPrice: units('exec_price'),
+    tx: bytea('tx'),
+    root: bytea('root'),
+  },
+  (t) => [
+    primaryKey({ columns: [t.epoch, t.route] }),
+    isInt('epoch_routes_usd', t.usd),
+    isInt('epoch_routes_units', t.units),
+    isInt('epoch_routes_exec_price', t.execPrice),
+  ],
+);
+
+export const LEAF_STATUS = ['posted', 'claimed', 'delivered', 'fallback'] as const;
+export const rewardLeaves = pgTable(
+  'reward_leaves',
+  {
+    epoch: integer('epoch').notNull(),
+    accountId: uuid('account_id')
+      .notNull()
+      .references(() => accounts.id),
+    route: text('route').notNull(),
+    /** USD micros. */
+    usd: units('usd').notNull(),
+    /** Base units of the route's asset. */
+    units: units('units').notNull(),
+    status: text('status').notNull(),
+    ref: text('ref'),
+  },
+  (t) => [
+    primaryKey({ columns: [t.epoch, t.accountId, t.route] }),
+    isInt('reward_leaves_usd', t.usd),
+    isInt('reward_leaves_units', t.units),
+  ],
+);
+
+export const floats = pgTable(
+  'floats',
+  {
+    chain: text('chain').notNull(),
+    asset: text('asset').notNull(),
+    /** Base units of `asset`. */
+    balance: units('balance').notNull(),
+    at: ts('at').notNull(),
+  },
+  (t) => [isInt('floats_balance', t.balance), index('floats_chain_asset_at_idx').on(t.chain, t.asset, t.at)],
+);
+
+export const riskEvents = pgTable(
+  'risk_events',
+  {
+    id: bigserial('id', { mode: 'bigint' }).primaryKey(),
+    accountId: uuid('account_id'),
+    kind: text('kind').notNull(),
+    detail: jsonb('detail'),
+    action: text('action'),
+    at: ts('at').notNull().defaultNow(),
+  },
+  (t) => [index('risk_events_kind_at_idx').on(t.kind, t.at)],
+);
+
+// ------------------------------------------------------------- additions (new tables only)
+
+// Todo 09: passkeys and the sponsor budget. passkeys.id equals accounts.id for the same account (todo 10 links them).
 export const passkeys = pgTable(
   'passkeys',
   {
@@ -38,8 +278,8 @@ export const passkeys = pgTable(
     /** Kernel account address from factory.getAddress (eth_call), lowercase. */
     address: text('address').notNull(),
     salt: numeric('salt', { precision: 78, scale: 0 }).notNull().default('0'),
-    deployedAt: timestamp('deployed_at', { withTimezone: true }),
-    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    deployedAt: ts('deployed_at'),
+    createdAt: createdAt(),
   },
   (t) => [
     uniqueIndex('passkeys_credential_id_uq').on(t.credentialId),
@@ -61,8 +301,8 @@ export const sponsorSpend = pgTable(
     reservedMicros: bigint('reserved_micros', { mode: 'bigint' }).notNull(),
     actualMicros: bigint('actual_micros', { mode: 'bigint' }),
     hypeUsdMicros: bigint('hype_usd_micros', { mode: 'bigint' }).notNull(),
-    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    createdAt: createdAt(),
+    updatedAt: ts('updated_at').notNull().defaultNow(),
   },
   (t) => [
     uniqueIndex('sponsor_spend_prep_uq').on(t.prepId),
@@ -77,5 +317,138 @@ export const sponsorBudget = pgTable('sponsor_budget', {
   key: text('key').primaryKey(),
   spentMicros: bigint('spent_micros', { mode: 'bigint' }).notNull().default(sql`0`),
   reservedMicros: bigint('reserved_micros', { mode: 'bigint' }).notNull().default(sql`0`),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: ts('updated_at').notNull().defaultNow(),
+});
+
+/** Server-side sessions. The cookie holds a random token; only its sha256 is stored. */
+export const sessions = pgTable(
+  'sessions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    /** Null for an admin SIWE session (an EOA, not a Hyvra account). */
+    accountId: uuid('account_id').references(() => accounts.id, { onDelete: 'cascade' }),
+    kind: text('kind').notNull(),
+    /** Lowercase 0x address: the account's, or the admin EOA's. */
+    address: text('address').notNull(),
+    tokenHash: text('token_hash').notNull().unique(),
+    createdAt: createdAt(),
+    expiresAt: ts('expires_at').notNull(),
+    /** Last passkey assertion + 5 min (freshProcedure). */
+    freshUntil: ts('fresh_until'),
+    userAgent: text('user_agent'),
+    ipHash: text('ip_hash'),
+  },
+  (t) => [
+    check('sessions_kind_chk', sql`${t.kind} in ('user', 'admin')`),
+    index('sessions_account_idx').on(t.accountId),
+  ],
+);
+
+export const kv = pgTable('kv', {
+  key: text('key').primaryKey(),
+  value: jsonb('value').notNull(),
+  updatedAt: ts('updated_at').notNull().defaultNow(),
+});
+
+export const auditLog = pgTable(
+  'audit_log',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    actor: text('actor'),
+    action: text('action').notNull(),
+    subject: text('subject'),
+    details: jsonb('details'),
+    createdAt: createdAt(),
+  },
+  (t) => [index('audit_log_action_idx').on(t.action)],
+);
+
+/** Card supplier webhooks, deduplicated by provider event id (used by todo 11). */
+export const cardWebhookEvents = pgTable(
+  'card_webhook_events',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    providerScope: text('provider_scope').notNull().default(''),
+    providerEventId: text('provider_event_id').notNull(),
+    eventAt: ts('event_at'),
+    payloadHash: text('payload_hash').notNull(),
+    type: text('type'),
+    payload: jsonb('payload'),
+    processedAt: ts('processed_at'),
+    error: text('error'),
+  },
+  (t) => [uniqueIndex('card_webhook_events_uq').on(t.providerScope, t.providerEventId)],
+);
+
+/** Card supplier operations with a lease, so a crashed worker's operation is retried once (used by todo 11). */
+export const cardOperations = pgTable(
+  'card_operations',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    cardId: uuid('card_id').references(() => cards.id),
+    accountId: uuid('account_id')
+      .notNull()
+      .references(() => accounts.id),
+    reloadOrderId: bigint('reload_order_id', { mode: 'bigint' }),
+    kind: text('kind').notNull(),
+    /** USD micros. */
+    amount: units('amount'),
+    providerTxnId: text('provider_txn_id'),
+    status: text('status').notNull(),
+    leaseUntil: ts('lease_until'),
+    attempts: integer('attempts').notNull().default(0),
+    error: text('error'),
+    createdAt: createdAt(),
+    updatedAt: ts('updated_at').notNull().defaultNow(),
+  },
+  (t) => [
+    isInt('card_operations_amount', t.amount),
+    index('card_operations_status_lease_idx').on(t.status, t.leaseUntil),
+  ],
+);
+
+/**
+ * Every log the indexer applied. The unique key makes a second apply a no-op; `undo` is the journal that rolls the
+ * row changes back when a reorg removes the block (cleared once the block is far behind the head).
+ */
+export const indexedLogs = pgTable(
+  'indexed_logs',
+  {
+    chainId: integer('chain_id').notNull(),
+    blockNumber: bigint('block_number', { mode: 'number' }).notNull(),
+    blockHash: text('block_hash').notNull(),
+    logIndex: integer('log_index').notNull(),
+    txHash: text('tx_hash').notNull(),
+    contract: text('contract').notNull(),
+    event: text('event').notNull(),
+    appliedAt: ts('applied_at').notNull().defaultNow(),
+    undo: jsonb('undo'),
+  },
+  (t) => [
+    uniqueIndex('indexed_logs_uq').on(t.chainId, t.txHash, t.logIndex),
+    index('indexed_logs_block_idx').on(t.chainId, t.blockNumber),
+  ],
+);
+
+export const notifications = pgTable(
+  'notifications',
+  {
+    id: bigserial('id', { mode: 'bigint' }).primaryKey(),
+    accountId: uuid('account_id')
+      .notNull()
+      .references(() => accounts.id),
+    kind: text('kind').notNull(),
+    body: jsonb('body').notNull(),
+    readAt: ts('read_at'),
+    at: ts('at').notNull().defaultNow(),
+  },
+  (t) => [index('notifications_account_at_idx').on(t.accountId, t.at)],
+);
+
+/** The leaves file of each epoch (Rule zero: kept in Postgres, served by the API; root hash on chain). */
+export const epochFiles = pgTable('epoch_files', {
+  epoch: integer('epoch').primaryKey(),
+  sha256: text('sha256').notNull(),
+  body: jsonb('body').notNull(),
+  createdAt: createdAt(),
 });

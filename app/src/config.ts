@@ -42,7 +42,16 @@ const envSchema = z
     DATABASE_URL: z.string().min(1).default('postgres://localhost/hyvra_dev'),
     TEST_DATABASE_URL: z.string().default(''),
     REDIS_URL: z.string().min(1).default('redis://127.0.0.1:6379'),
-    CORS_ORIGINS: csv,
+    /** Browser origins allowed for CORS and for /trpc mutations (CSRF). Production must set it. */
+    CORS_ORIGINS: z
+      .string()
+      .default('http://localhost:7000,http://localhost:3000')
+      .transform((value) =>
+        value
+          .split(',')
+          .map((part) => part.trim())
+          .filter(Boolean),
+      ),
     APP_VERSION: z.string().default('0.0.0'),
 
     /** Chain the app talks to: Elysium 99901, testnet 99801, or the local fork 31337. */
@@ -78,6 +87,35 @@ const envSchema = z
     SPONSOR_PER_ACCOUNT_DAILY_OPS: z.coerce.number().int().nonnegative().default(20),
     /** HYPE price used for sponsor cost until todo 14's guarded price source lands (startup warning). */
     SPONSOR_HYPE_USD_MICROS: micros(60_000_000n),
+
+    // Todo 10: API auth, sessions, indexer, worker jobs.
+    /** Admin EOAs (SIWE login); compared lowercase. Empty: no admin can sign in. */
+    ADMIN_ADDRESSES: csv,
+    /** SIWE domains accepted for admin login (the site's host). */
+    SIWE_ALLOWED_DOMAINS: csv,
+    /** Secure flag on the session cookie. Must be true in production. */
+    COOKIE_SECURE: boolean(false),
+    /** Deployed Hyvra contracts on CHAIN_ID (deployments record of todo 08). Empty: that contract is not indexed. */
+    RELOAD_ESCROW_ADDRESS: optionalAddress,
+    REWARD_DISTRIBUTOR_ADDRESS: optionalAddress,
+    REWARD_VAULT_ADDRESS: optionalAddress,
+    FEE_SPLITTER_ADDRESS: optionalAddress,
+    HYPER_REGISTRY_ADDRESS: optionalAddress,
+    NUMBER_REGISTRY_ADDRESS: optionalAddress,
+    AUTORELOAD_POLICY_ADDRESS: optionalAddress,
+    /** Phase 2: the staking handler is registered only when this is set. */
+    STAKING_ADDRESS: optionalAddress,
+    /** USDC and kHYPE on Elysium: docs chain-facts (checked 2026-12-07). */
+    USDC_ADDRESS: address.default('0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65'),
+    KHYPE_ADDRESS: address.default('0x248888d396a546a69a188f3deb476964e581e9d0'),
+    /** First block to index (the deployment block of the first Hyvra contract). */
+    DEPLOY_BLOCK: z.coerce.number().int().nonnegative().default(0),
+    /** Blocks behind head before a log is final; newer logs are applied provisionally with an undo journal. */
+    INDEXER_CONFIRMATIONS: z.coerce.number().int().min(0).max(64).default(2),
+    /** Largest getLogs block range; halves down to MIN_CHUNK on a range error. */
+    LOG_CHUNK: z.coerce.number().int().min(1).max(100_000).default(2000),
+    /** Worker jobs to run (comma list). Empty: every job in the code. An unknown name refuses to start. */
+    WORKER_JOBS: csv,
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV !== 'production') return;
@@ -85,6 +123,10 @@ const envSchema = z
       ctx.addIssue({ code: 'custom', path: ['BUNDLER_MODE'], message: 'alto is test only' });
     if (env.PIMLICO_API_KEY === '')
       ctx.addIssue({ code: 'custom', path: ['PIMLICO_API_KEY'], message: 'required' });
+    if (env.CORS_ORIGINS.some((o) => !o.startsWith('https://')))
+      ctx.addIssue({ code: 'custom', path: ['CORS_ORIGINS'], message: 'https origins only' });
+    if (!env.COOKIE_SECURE)
+      ctx.addIssue({ code: 'custom', path: ['COOKIE_SECURE'], message: 'must be true' });
     if (env.ROLE === 'api' && env.WEBAUTHN_VALIDATOR_ADDRESS === '') {
       ctx.addIssue({ code: 'custom', path: ['WEBAUTHN_VALIDATOR_ADDRESS'], message: 'required' });
     }

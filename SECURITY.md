@@ -128,6 +128,35 @@ This deployment lives for two days. A 48-hour timelock on cap changes could neve
 contracts have no owner-changeable caps and no upgrade path: limits are constructor arguments, fixed at deploy.
 A change means a new deployment.
 
+## API auth table
+
+The app API is tRPC at `/trpc` (`app/src/api/root.ts`). Every procedure has one row in `ROUTE_AUTH`; a test walks the
+router and fails on a procedure without a row (default deny), checks that anonymous calls to non-public procedures
+return 401 and that non-admin sessions get 403 on admin procedures.
+
+| Procedure | Auth | Extra limit |
+|---|---|---|
+| `auth.loginOptions`, `auth.login`, `auth.siweNonce`, `auth.adminSiwe` | public | 10/min per IP /64 |
+| `auth.logout` | public (revokes the cookie's session if any) | |
+| `auth.me` | authed | |
+| `account.registerOptions`, `account.register` | public | 10/min per IP /64 |
+| `account.prepare` | authed | 60/min per IP /64, 30/min per account |
+| `account.submit`, `account.opStatus` | authed | 60/min per IP /64 |
+| `reload.status` | authed (falls back to the escrow's `orders(id)` when the index lags) | |
+| `admin.indexerStatus` | admin | |
+
+- Levels: `public`; `authed` (a passkey session); `fresh` (a passkey assertion in the last 5 min, none yet);
+  `admin` (a SIWE session from an EOA listed in `ADMIN_ADDRESSES`, re-checked on every request).
+- Sessions: random 32-byte token in an httpOnly, `SameSite=Lax` cookie (`Secure` in production, enforced by config),
+  12 h life, only its sha256 is stored in `sessions`; rotated on login, deleted on logout.
+- Passkey login: single-use challenge (300 s, consumed before verification), assertion verified against `passkeys`, the
+  signature counter must increase when either counter is non-zero (conditional update, so two racing logins cannot
+  both pass).
+- Limits: 300/min per IP /64 on every request; 30 mutations/min per account; the per-procedure limits above.
+- CSRF: a mutation (POST) must carry an `Origin` listed in `CORS_ORIGINS` (https only in production); batching is off.
+- Errors: AppError codes and their fixed messages only; anything else is `Internal server error` with no stack, SQL or
+  RPC URL.
+
 ## Accepted risks
 
 | Risk | Why accepted | Mitigation |

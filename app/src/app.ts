@@ -4,7 +4,10 @@ import { cors } from 'hono/cors';
 import { config } from './config';
 import { type Env, jsonError, notFound, requestId } from './lib/http';
 import { MAX_BODY_BYTES, MAX_REQUEST_BODY_BYTES, MAX_WS_PAYLOAD_BYTES } from './lib/limits';
+import { ipKey, rateLimit } from './lib/ratelimit';
 import { websocket } from './lib/ws';
+
+export const GLOBAL_LIMIT = { points: 300, windowSec: 60 } as const;
 
 /** The app with its middleware. Modules are passed in because importing them has side effects (payment providers). */
 export function buildApp(mounts: readonly ((app: Hono<Env>) => void)[]): Hono<Env> {
@@ -30,6 +33,11 @@ export function buildApp(mounts: readonly ((app: Hono<Env>) => void)[]): Hono<En
           413,
         ),
     }),
+  );
+  // R13: 300 requests a minute per IP /64 across the whole API (procedures add stricter limits)
+  app.use(
+    '*',
+    rateLimit({ name: 'global', key: ipKey, points: GLOBAL_LIMIT.points, windowSec: GLOBAL_LIMIT.windowSec }),
   );
   app.onError(jsonError);
   app.notFound(notFound);
