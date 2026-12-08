@@ -89,6 +89,8 @@ export type ApiShapes = {
   "autoreload.set": Q<{ cardId: string; floor: string; target: string; dailyCap: string; maxPerReload: string }, BuiltUserOp>;
   "autoreload.clear": Q<undefined, BuiltUserOp>;
   "rewards.menu": Q<undefined, MenuItem[]>;
+  /** BACKLOG 71.8: the saved mix (`saved` false: none stored, the server default applies); `slots` for the tier. */
+  "rewards.getMix": Q<undefined, { mix: Record<string, number>; saved: boolean; slots: number }>;
   "rewards.setMix": Q<{ mix: Record<string, number> }, { mix: Record<string, number>; appliesFromEpoch: number }>;
   "rewards.history": Q<undefined, HistoryRow[]>;
   "fund.routes": Q<undefined, FundRoute[]>;

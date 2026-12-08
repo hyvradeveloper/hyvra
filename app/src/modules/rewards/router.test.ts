@@ -109,3 +109,20 @@ test('rewards.preview moves a saved Hyperliquid share to USDC with the route off
   expect(on.byRoute['hypercore:USDC']).toBe('600000');
   expect(on.byRoute['elysium:USDC']).toBe('400000');
 });
+
+test('BACKLOG 71.8: rewards.getMix returns the saved mix for the session account only', async () => {
+  expect((await call(app, 'rewards.getMix', undefined, { type: 'query' })).status).toBe(401);
+  const u = await signIn(t.db);
+  const other = await signIn(t.db);
+  const get = async (cookie: string) =>
+    data(await call(app, 'rewards.getMix', undefined, { type: 'query', cookie }));
+  expect(await get(u.cookie)).toEqual({ mix: { USDC: 100 }, saved: false, slots: 2 });
+  expect(
+    (await call(app, 'rewards.setMix', { mix: { HYPE: 50, USDC: 50 } }, { cookie: u.cookie })).status,
+  ).toBe(200);
+  expect(await get(u.cookie)).toEqual({ mix: { HYPE: 50, USDC: 50 }, saved: true, slots: 2 });
+  // a later save replaces it; another account still sees the default
+  expect((await call(app, 'rewards.setMix', { mix: { kHYPE: 100 } }, { cookie: u.cookie })).status).toBe(200);
+  expect(((await get(u.cookie)) as { mix: unknown }).mix).toEqual({ kHYPE: 100 });
+  expect(await get(other.cookie)).toEqual({ mix: { USDC: 100 }, saved: false, slots: 2 });
+});

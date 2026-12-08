@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { S } from "@/content/new-strings";
 import { renderNumber } from "@/lib/api/amounts";
@@ -21,6 +21,18 @@ function Picker({ menu, linked, notify, online }: { menu: MenuItem[]; linked: bo
   const [mix, setMix] = useState<Record<string, number>>({ HYPE: 100 });
   const [route, setRoute] = useState<"elysium:USDC" | "hypercore:USDC">("elysium:USDC");
   const [error, setError] = useState("");
+  // BACKLOG 71.8: open on the saved mix (todo 21 finding 8: the picker always showed HYPE 100 after a reload).
+  // USDC_HL is the USDC field with the HyperCore route. If the read fails the picker keeps its default.
+  useEffect(() => {
+    let live = true;
+    api["rewards.getMix"]().then(r => {
+      if (!live) return;
+      const { USDC_HL: hl = 0, ...rest } = r.mix;
+      setMix(hl > 0 ? { ...rest, USDC: (rest.USDC ?? 0) + hl } : rest);
+      if (hl > 0 && !(rest.USDC > 0)) setRoute("hypercore:USDC");
+    }, () => {});
+    return () => { live = false; };
+  }, []);
   const usdcKey = route === "hypercore:USDC" ? "USDC_HL" : "USDC";
   const offered = menu.filter(m => m.offered && m.asset !== "USDC" && m.asset !== "USDC_HL").map(m => m.asset).concat("USDC");
   const hl = menu.find(m => m.asset === "USDC_HL");

@@ -2,13 +2,13 @@ import { and, desc, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { accountLimitKey, authedProcedure, limit, t } from '../../api/trpc';
 import { db } from '../../db/client';
-import { accounts, epochs, rewardLeaves } from '../../db/schema';
+import { accounts, epochs, rewardLeaves, rewardPrefs } from '../../db/schema';
 import { AppError } from '../../lib/errors';
 import { linkedAccounts, openEpoch, windowFor } from './engine';
 import { menuFor } from './menu';
-import { mixesAt, splitByMix, storeMix, validateMix } from './mix';
+import { DEFAULT_MIX, mixesAt, parseStoredMix, splitByMix, storeMix, validateMix } from './mix';
 import { eligibleSpend } from './spend';
-import { asTier, owedFor, rewardSettings } from './tiers';
+import { asTier, mixSlots, owedFor, rewardSettings } from './tiers';
 
 export const rewardsSetMixLimit = limit('rewards.setMix', 10, 60, accountLimitKey);
 
@@ -25,6 +25,22 @@ export const rewardsRouter = t.router({
   menu: authedProcedure.query(async ({ ctx }) => {
     const linked = (await linkedAccounts([ctx.session.accountId])).has(ctx.session.accountId);
     return menuFor(linked);
+  }),
+  /**
+   * BACKLOG 71.8: the saved mix, so the site's picker opens on it (todo 21 finding 8: it always showed HYPE 100).
+   * `saved` false = nothing stored yet, the default applies. `slots` = how many assets this tier may mix.
+   */
+  getMix: authedProcedure.query(async ({ ctx }) => {
+    const tier = await tierOf(ctx.session.accountId);
+    const [row] = await db
+      .select({ mix: rewardPrefs.mix })
+      .from(rewardPrefs)
+      .where(eq(rewardPrefs.accountId, ctx.session.accountId));
+    return {
+      mix: row ? parseStoredMix(row.mix) : { ...DEFAULT_MIX },
+      saved: !!row,
+      slots: mixSlots(tier),
+    };
   }),
   /** R6: the mix is snapshotted at each epoch end, so a change applies from the open epoch. */
   setMix: authedProcedure

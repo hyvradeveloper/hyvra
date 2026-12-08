@@ -6,6 +6,22 @@ import { S } from "@/content/new-strings";
 import { click, fakeApi, renderTab, screen, type, waitFor } from "./helpers";
 
 describe("rewards", () => {
+  it("BACKLOG 71.8: the picker opens on the saved mix after a reload", async () => {
+    fakeApi({ "rewards.getMix": () => ({ mix: { HYPE: 50, kHYPE: 20, USDC: 30 }, saved: true, slots: 4 }) });
+    renderTab("rewards");
+    await waitFor(() => expect((screen.getByLabelText(/^HYPE/) as HTMLInputElement).value).toBe("50"));
+    expect((screen.getByLabelText(/^kHYPE/) as HTMLInputElement).value).toBe("20");
+    expect((screen.getByLabelText(/^USDC · %/) as HTMLInputElement).value).toBe("30");
+  });
+  it("BACKLOG 71.8: a saved USDC_HL share shows as USDC on the HyperCore route", async () => {
+    fakeApi({ "hyper.get": () => ({ linked: "0x" + "33".repeat(20), verified: true, pending: null }),
+      "rewards.menu": () => [{ asset: "HYPE", route: "elysium:HYPE", offered: true }, { asset: "USDC", route: "elysium:USDC", offered: true }, { asset: "USDC_HL", route: "hypercore:USDC", offered: true }],
+      "rewards.getMix": () => ({ mix: { HYPE: 40, USDC_HL: 60 }, saved: true, slots: 2 }) });
+    renderTab("rewards");
+    await waitFor(() => expect((screen.getByLabelText(/^USDC · %/) as HTMLInputElement).value).toBe("60"));
+    expect((screen.getByLabelText(/^HYPE/) as HTMLInputElement).value).toBe("40");
+    expect((screen.getByLabelText("USDC delivery route") as HTMLSelectElement).value).toBe("hypercore:USDC");
+  });
   it("renders the server menu; off assets are disabled with the not-offered string", async () => {
     fakeApi({});
     renderTab("rewards");

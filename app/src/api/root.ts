@@ -100,6 +100,7 @@ export const ROUTE_AUTH: Record<string, 'public' | 'authed' | 'fresh' | 'admin'>
   'reload.status': 'authed',
   // todo 13
   'rewards.menu': 'authed',
+  'rewards.getMix': 'authed',
   'rewards.setMix': 'authed',
   'rewards.history': 'authed',
   'rewards.preview': 'authed',
