@@ -24,7 +24,8 @@ export type CallOptions = { key?: string; noStore?: boolean };
 async function call<T>(path: string, kind: Kind, input: unknown, opt: CallOptions = {}): Promise<T> {
   if (typeof navigator !== "undefined" && navigator.onLine === false) throw new ApiError("OFFLINE", 0, "offline");
   const headers: Record<string, string> = { "content-type": "application/json" };
-  if (opt.key) headers["idempotency-key"] = opt.key;
+  // BACKLOG 71.1: no idempotency-key header. The API never read it (a reload's own idempotency key is the orderRef the
+  // server builds), and a cross-origin preflight refused it. `key` still marks one user action (the run() lock).
   const init: RequestInit = { credentials: "include", headers, ...(opt.noStore ? { cache: "no-store" as const } : {}) };
   let url = `${TRPC_BASE}/${path}`;
   if (kind === "query") {

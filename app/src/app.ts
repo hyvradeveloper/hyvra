@@ -18,7 +18,9 @@ export function buildApp(mounts: readonly ((app: Hono<Env>) => void)[]): Hono<En
     cors({
       origin: (origin) => (config.CORS_ORIGINS.includes(origin) ? origin : null),
       credentials: true,
-      allowHeaders: ['content-type', 'authorization', 'x-hyvra-session'],
+      // BACKLOG 71.1: idempotency-key is allowed so a cached older site bundle (it sent the header on every mutation)
+      // still passes a cross-origin preflight. The server does not read it; the site no longer sends it.
+      allowHeaders: ['content-type', 'authorization', 'x-hyvra-session', 'idempotency-key'],
       allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
       exposeHeaders: ['x-request-id'],
     }),
