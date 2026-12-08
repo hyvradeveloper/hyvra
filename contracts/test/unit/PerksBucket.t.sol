@@ -124,11 +124,13 @@ contract PerksBucketTest is FeeFlowBase {
         _fill(100e6);
         vm.expectRevert(IPerksBucket.TargetUnset.selector);
         bucket.forwardPerks();
+        vm.prank(admin);
         vm.expectRevert(IPerksBucket.TargetUnset.selector);
         bucket.forwardBurn();
         // only one target set: the other still reverts and its slice stays held
         vm.prank(admin);
         bucket.setStakingTarget(stakingT);
+        vm.prank(admin);
         vm.expectRevert(IPerksBucket.TargetUnset.selector);
         bucket.forwardBurn();
         assertEq(bucket.forwardPerks(), 5e6);
@@ -162,13 +164,34 @@ contract PerksBucketTest is FeeFlowBase {
         _setTargets();
         uint256 held = bucket.burnHeld();
         assertGt(held, bucket.perksHeld());
-        vm.prank(stranger);
+        vm.prank(admin);
         vm.expectEmit(address(bucket));
         emit IPerksBucket.Forwarded(burnT, held, true);
         assertEq(bucket.forwardBurn(), held);
         assertEq(bucket.burnHeld(), 0);
         assertEq(usdc.balanceOf(burnT), held);
         assertEq(bucket.perksHeld(), usdc.balanceOf(address(bucket)), "perks slice moved with burn");
+        vm.prank(admin);
         assertEq(bucket.forwardBurn(), 0);
+    }
+
+    /// Audit rescore-1 L-7 (PoC AuditR1Poc.test_L7_StolenBurnKeeperForwardsAndDrains, inverted): with the burn target
+    /// set and the slice held, nobody but the admin Safe can forward it, so a stolen burn keeper (or any stranger)
+    /// cannot move the slice to the burner and swap it at a bad price; the counter and balance stay put.
+    function test_L7_StrangerCannotForwardBurn() public {
+        _fill(100e6);
+        _setTargets();
+        uint256 held = bucket.burnHeld();
+        assertGt(held, 0);
+        address[5] memory notAdmin = [guardian, runner, address(splitter), stranger, burnT];
+        for (uint256 i; i < notAdmin.length; ++i) {
+            vm.prank(notAdmin[i]);
+            vm.expectRevert(IPerksBucket.NotAdmin.selector);
+            bucket.forwardBurn();
+        }
+        assertEq(bucket.burnHeld(), held, "burn counter keeps holding");
+        assertEq(usdc.balanceOf(burnT), 0, "nothing reached the burner");
+        vm.prank(admin);
+        assertEq(bucket.forwardBurn(), held);
     }
 }

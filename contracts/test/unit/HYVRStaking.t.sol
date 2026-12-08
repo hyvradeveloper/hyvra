@@ -438,6 +438,7 @@ contract PhaseTwoFeeFlowTest is FeeFlowBase {
         assertEq(usdc.balanceOf(address(vault)), 850e6);
         assertEq(usdc.balanceOf(address(staking)), 0);
 
+        vm.prank(admin); // the burn slice is forwarded by the admin Safe only (L-7)
         assertEq(bucket.forwardBurn(), 50e6);
         assertEq(usdc.balanceOf(address(burner)), 50e6);
         router.setPayOut(2_900e18);

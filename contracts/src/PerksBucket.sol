@@ -10,7 +10,8 @@ import {IPerksBucket} from "./interfaces/IPerksBucket.sol";
 /// @title PerksBucket
 /// @notice Holds the FeeSplitter's two 5% slices in two counters: staking tier perks and burn. $HYVR only exists on
 /// launch day, so each target (HYVRStaking, the burner) is set once by the admin Safe in phase 2; after that anyone
-/// can forward a whole counter to its target. Until a target is set its slice stays here and is reported.
+/// can forward the perks counter to its target, and only the admin Safe can forward the burn counter (so a stolen
+/// burn keeper is stopped by the Safe no longer forwarding). Until a target is set its slice stays here and is reported.
 /// @dev No owner, no upgrade. `splitter` and `admin` are immutable; each target is write-once. USDC sent here outside
 /// `credit` is not counted and stays here (no function sends it anywhere).
 contract PerksBucket is IPerksBucket, ReentrancyGuardTransient {
@@ -87,7 +88,11 @@ contract PerksBucket is IPerksBucket, ReentrancyGuardTransient {
     }
 
     /// @inheritdoc IPerksBucket
+    /// @custom:privileged can: send the whole burn counter to the burn target set once in phase 2 | cannot: send it anywhere else, send part of it, touch the perks counter, or move USDC that `credit` did not count
     function forwardBurn() external nonReentrant returns (uint256 amount) {
+        // Admin only (audit rescore-1 L-7): the burn keeper's key is hot, so the stop for a stolen keeper is the Safe
+        // not forwarding; if anyone could forward, the key holder would forward and swap the slice at any price.
+        if (msg.sender != admin) revert NotAdmin();
         address to = burnTarget;
         if (to == address(0)) revert TargetUnset();
         amount = burnHeld;

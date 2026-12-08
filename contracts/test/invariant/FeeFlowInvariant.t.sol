@@ -76,10 +76,12 @@ contract FeeFlowHandler is Test {
     function forwardBurn() external {
         calls[this.forwardBurn.selector]++;
         if (bucket.burnTarget() == address(0)) {
+            vm.prank(admin);
             vm.expectRevert();
             bucket.forwardBurn();
             return;
         }
+        vm.prank(admin); // the burn slice is forwarded by the admin Safe only (L-7)
         burnForwarded += bucket.forwardBurn();
     }
 

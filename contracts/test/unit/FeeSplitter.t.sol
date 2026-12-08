@@ -313,6 +313,7 @@ contract FeeSplitterTest is FeeFlowBase {
 
         _setTargets();
         bucket.forwardPerks();
+        vm.prank(admin); // the burn slice is forwarded by the admin Safe only (L-7)
         bucket.forwardBurn();
         assertEq(usdc.balanceOf(stakingT), 100_000);
         assertEq(usdc.balanceOf(burnT), 100_000);

@@ -190,12 +190,14 @@ abstract contract RehearsalBase is Test {
         assertEq(IERC20(d.usdc).balanceOf(d.rewardVault) - vaultBefore, perks, "perks back in the reward pool");
 
         if (!withBurn) {
+            vm.prank(c.roles.admin);
             vm.expectRevert(IPerksBucket.TargetUnset.selector);
             b.forwardBurn();
             assertEq(b.burnHeld(), burnSlice, "burn slice stays held and readable");
             assertGe(IERC20(d.usdc).balanceOf(d.perksBucket), burnSlice);
             return;
         }
+        vm.prank(c.roles.admin); // the burn slice is forwarded by the admin Safe only (L-7)
         assertEq(b.forwardBurn(), burnSlice);
         uint256 out = 1000 * 10 ** uint256(decimals);
         burnRouter.setPayOut(out);

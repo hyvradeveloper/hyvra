@@ -18,6 +18,12 @@
    "access": [
     "admin"
    ],
+   "function": "forwardBurn"
+  },
+  {
+   "access": [
+    "admin"
+   ],
    "function": "setBurnTarget"
   },
   {

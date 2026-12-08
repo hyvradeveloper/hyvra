@@ -3,7 +3,7 @@ pragma solidity 0.8.28;
 
 /// @title IPerksBucket
 /// @notice Holds the two 5% fee slices (staking tier perks and burn) from the FeeSplitter until each phase-2 target
-/// is set once by the admin Safe, then lets anyone forward the whole counter to its target.
+/// is set once by the admin Safe. Then anyone can forward the perks counter; only the admin Safe forwards the burn counter.
 interface IPerksBucket {
     /// @notice The splitter credited `perks` to the perks counter and `burn` to the burn counter.
     event Credited(uint256 perks, uint256 burn);
@@ -48,6 +48,7 @@ interface IPerksBucket {
     function setBurnTarget(address burner) external;
     /// @notice Anyone, after the staking target is set: sends all of `perksHeld` to it. Returns the amount.
     function forwardPerks() external returns (uint256);
-    /// @notice Anyone, after the burn target is set: sends all of `burnHeld` to it. Returns the amount.
+    /// @notice Admin only, after the burn target is set: sends all of `burnHeld` to it. Returns the amount. Admin only so
+    /// a stolen burn keeper is stopped by the Safe no longer forwarding (audit rescore-1 L-7).
     function forwardBurn() external returns (uint256);
 }
