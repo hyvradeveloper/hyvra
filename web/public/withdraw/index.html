@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src *; img-src 'self'">
+<title>Hyvra withdraw</title>
+<link rel="icon" href="/favicon.ico">
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 40rem; margin: 2rem auto; padding: 0 1rem; color: #111; }
+  section { border-top: 1px solid #ddd; padding: 1rem 0; }
+  input { width: 100%; padding: .5rem; font: inherit; box-sizing: border-box; }
+  button { font: inherit; padding: .4rem .9rem; margin-top: .5rem; }
+  #status { min-height: 1.5rem; font-weight: 600; }
+  .strings { display: none; }
+</style>
+</head>
+<body id="withdraw-root">
+<!--
+  Todo 23 R10/R11. Static page, no framework, no outside hosts; served from the dashboard's origin so the passkey works.
+  withdraw.js is built from web/scripts/withdraw/withdraw.ts (bun run withdraw:build); config.json is generated from
+  the deployment record (web/scripts/withdraw/config.ts); leaves/ from app/scripts/shutdown/export-leaves.ts.
+  COPY BLOCK: pending owner OK (every visible string is below).
+-->
+<div data-copy="pending owner OK">
+  <h1>Withdraw from Hyvra</h1>
+  <p>This page works even when the Hyvra servers are off. It talks only to the Elysium network, using your passkey on this device.</p>
+  <section>
+    <label for="account">Your Hyvra account address (shown on your dashboard)</label>
+    <input id="account" autocomplete="off" spellcheck="false" placeholder="0x...">
+    <button id="open" type="button">Open account</button>
+  </section>
+  <div id="panel" hidden>
+    <section>
+      <h2>USDC balance</h2>
+      <p><span id="usdc">0.00</span> USDC</p>
+      <p id="sponsor-off" hidden>Free gas has ended. Each action is paid in HYPE on Elysium from this account.</p>
+      <p id="gas-note" hidden>This account has no HYPE for gas. Send a little HYPE on Elysium to it first: <a id="fund-routes" href="#">ways to fund your account</a>.</p>
+      <label for="to">Send all USDC to this address</label>
+      <input id="to" autocomplete="off" spellcheck="false" placeholder="0x...">
+      <button id="send-all" type="button">Send all USDC</button>
+    </section>
+    <section>
+      <h2>Open reload orders</h2>
+      <p>An order that was never filled can be refunded to this account after its 15 minute deadline.</p>
+      <ul id="orders"></ul>
+    </section>
+    <section>
+      <h2>Unclaimed rewards</h2>
+      <ul id="leaves"></ul>
+    </section>
+  </div>
+  <p id="status" role="status" aria-live="polite"></p>
+  <div class="strings">
+    <span id="t-refund">Refund</span>
+    <span id="t-claim">Claim</span>
+    <span id="t-epoch">Reward run</span>
+    <span id="t-signing">Confirm with your passkey...</span>
+    <span id="t-done">Done. Transaction {tx}</span>
+    <span id="t-failed">The transaction failed. Transaction {tx}</span>
+    <span id="t-error">Something went wrong: {msg}</span>
+    <span id="t-bad-account">That is not an account address.</span>
+    <span id="t-bad-to">That is not a valid address to send to.</span>
+    <span id="t-nothing">There is no USDC to send.</span>
+  </div>
+</div>
+<script type="module" src="./withdraw.js"></script>
+</body>
+</html>

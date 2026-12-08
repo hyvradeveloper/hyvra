@@ -7,10 +7,11 @@
     "dev": "next dev --webpack",
     "build": "next build --webpack",
     "lint": "eslint",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p e2e/tsconfig.json",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p e2e/tsconfig.json && tsc --noEmit -p scripts/withdraw/tsconfig.json",
     "test": "vitest run",
     "dev:fork": "sh -c 'set -a; . ./.env.fork; set +a; next dev --webpack -p ${WEB:-8860}'",
-    "e2e": "playwright test"
+    "e2e": "playwright test",
+    "withdraw:build": "bun build scripts/withdraw/withdraw.ts --target browser --format esm --minify --outfile public/withdraw/withdraw.js"
   },
   "dependencies": {
     "@react-spring/web": "10.1.2",

@@ -86,6 +86,15 @@ export const ROUTES = [
     priority: 0.2,
   },
   {
+    // Todo 23 R10: static page (public/withdraw/index.html), same origin as the dashboard so the passkey works.
+    path: "/withdraw",
+    label: "Withdraw",
+    summary: "Withdraw USDC, refund open reloads and claim rewards with the Hyvra servers off.",
+    indexable: false,
+    changeFrequency: "yearly",
+    priority: 0.1,
+  },
+  {
     path: "/status",
     label: "Status",
     summary: "Card program state, float, last reward run and the caps in force.",

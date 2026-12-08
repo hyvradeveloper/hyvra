@@ -108,49 +108,66 @@ async function sponsor(op: RpcOp, entryPoint: string) {
   };
 }
 
+/**
+ * Todo 23 R10: the static withdraw page calls the bundler and the sponsor straight from the browser (the API is
+ * stopped), as it calls the public bundler on mainnet; the hosted bundler answers CORS, so this stand-in does too.
+ */
+const CORS = {
+  'access-control-allow-origin': '*',
+  'access-control-allow-methods': 'POST, OPTIONS',
+  'access-control-allow-headers': 'content-type',
+};
+
 const server = Bun.serve({
   hostname: '127.0.0.1',
   port: Number(env('SPONSOR')),
   async fetch(req) {
-    const url = new URL(req.url);
-    if (url.pathname === '/__mock/decline' && req.method === 'POST') {
-      declineNext = Number(((await req.json()) as { n?: number }).n ?? 1);
-      return Response.json({ declineNext });
-    }
-    if (url.pathname === '/__mock/state') return Response.json({ paymaster, signed, declineNext });
-    const body = (await req.json()) as { id: unknown; method: string; params: unknown[] };
-    if (body.method === 'pm_sponsorUserOperation') {
-      if (declineNext > 0) {
-        declineNext--;
-        return Response.json({
-          jsonrpc: '2.0',
-          id: body.id,
-          error: { code: -32603, message: 'sponsor declined' },
-        });
-      }
-      try {
-        const result = await sponsor(body.params[0] as RpcOp, String(body.params[1]));
-        return Response.json({ jsonrpc: '2.0', id: body.id, result });
-      } catch (err) {
-        console.error('sponsor refused:', (err as Error).message);
-        return Response.json({
-          jsonrpc: '2.0',
-          id: body.id,
-          error: { code: -32602, message: (err as Error).message },
-        });
-      }
-    }
-    const res = await fetch(alto, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    return new Response(await res.text(), {
-      status: res.status,
-      headers: { 'content-type': 'application/json' },
-    });
+    if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
+    const res = await handle(req);
+    for (const [k, v] of Object.entries(CORS)) res.headers.set(k, v);
+    return res;
   },
 });
+
+async function handle(req: Request): Promise<Response> {
+  const url = new URL(req.url);
+  if (url.pathname === '/__mock/decline' && req.method === 'POST') {
+    declineNext = Number(((await req.json()) as { n?: number }).n ?? 1);
+    return Response.json({ declineNext });
+  }
+  if (url.pathname === '/__mock/state') return Response.json({ paymaster, signed, declineNext });
+  const body = (await req.json()) as { id: unknown; method: string; params: unknown[] };
+  if (body.method === 'pm_sponsorUserOperation') {
+    if (declineNext > 0) {
+      declineNext--;
+      return Response.json({
+        jsonrpc: '2.0',
+        id: body.id,
+        error: { code: -32603, message: 'sponsor declined' },
+      });
+    }
+    try {
+      const result = await sponsor(body.params[0] as RpcOp, String(body.params[1]));
+      return Response.json({ jsonrpc: '2.0', id: body.id, result });
+    } catch (err) {
+      console.error('sponsor refused:', (err as Error).message);
+      return Response.json({
+        jsonrpc: '2.0',
+        id: body.id,
+        error: { code: -32602, message: (err as Error).message },
+      });
+    }
+  }
+  const res = await fetch(alto, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  return new Response(await res.text(), {
+    status: res.status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
 console.log(
   `sponsor proxy on ${server.port}: paymaster ${paymaster}, signer ${signer.address}, upstream ${alto}`,
 );
