@@ -43,8 +43,8 @@ else {
     CORS_ORIGINS: `http://localhost:${env('WEB')},http://127.0.0.1:${env('WEB')}`,
     CHAIN_ID: 31337,
     ELYSIUM_CHAIN_ID: 31337,
-    // 31338 (the HyperEVM fork) is not in ALLOWED_HYPEREVM_CHAIN_IDS: finding in docs/handoffs/20a.md
-    HYPEREVM_CHAIN_ID: 31337,
+    // the HyperEVM fork up.sh starts (31338, allowed outside production since BACKLOG 54-62)
+    HYPEREVM_CHAIN_ID: 31338,
     RPC_URLS: ely,
     PUBLIC_RPC_URL: ely,
     KEEPER_PRIVATE_KEY: ek.keeper,

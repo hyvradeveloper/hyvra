@@ -102,6 +102,9 @@ export async function apiReload(c: Ctx): Promise<void> {
   });
 
   await c.check('api.quote-equals-execution', 'success', async () => {
+    // its own fresh user: the lifecycle user's order was just refunded, and the BACKLOG 56 reload gate refuses to
+    // sponsor that account's next open for the refund cooldown, by design
+    const u = await h.newUser('fork-r23', { usdc: 200 });
     const amounts = [USDC(1), USDC('33.33'), USDC('99.999999')];
     const seen: string[] = [];
     for (const amount of amounts) {

@@ -19,6 +19,21 @@ import { bank, type Ctx, USDC } from './ctx';
 /** Empty since BACKLOG 54/55 merged (the rows no longer need a workaround). */
 export const WORKAROUND = '';
 
+let lastPrice = 0;
+/**
+ * The worker's runner:price job (shipped refreshHypePrice: the guarded HYPE TWAP from the fork's real pools, published
+ * to Redis) run in-process at most every 2 min while the worker is stopped; the sponsor adopts it as the API does.
+ */
+export async function runPriceJob(): Promise<void> {
+  if (Date.now() - lastPrice < 120_000) return;
+  const { refreshHypePrice } = await import('../../../src/modules/runner/price');
+  const { setLiveHypePrice } = await import('../../../src/modules/accounts/sponsor');
+  const p = await refreshHypePrice();
+  if (!p) throw new Error('runner:price guard published no HYPE price (see the logged reason)');
+  setLiveHypePrice(p);
+  lastPrice = Date.now();
+}
+
 export async function harness(c: Ctx) {
   const base = await services(c);
   const { svc, newAccount, waitOp, sponsorUrl } = base;
@@ -30,16 +45,14 @@ export async function harness(c: Ctx) {
     rpc(sponsorUrl, method, params, 1)) as never;
   sessionOpDeps.client = (() => c.client) as never;
   const testing = await import('../../../src/api/testing');
-  const { setLiveHypePrice } = await import('../../../src/modules/accounts/sponsor');
   const app = testing.testApp();
   const origin = (process.env.CORS_ORIGINS ?? '').split(',')[0] || testing.ORIGIN;
   const apiUrl = `http://127.0.0.1:${env('API')}`;
 
   /** In-process tRPC call (writes). Throws with the tRPC error on a non-200. */
   async function write<T>(path: string, input: unknown, cookie: string, ip?: string): Promise<T> {
-    // the worker's runner:price job is stopped for the run and its guard has no pools on chain 31337, so the sponsor's
-    // HYPE price (10 min max age) is refreshed here; a stale price makes every op unsponsored (price_stale)
-    setLiveHypePrice({ usdMicros: 30_000_000n, at: new Date() } as never);
+    // the worker is stopped for the run, so its runner:price job runs here, in-process, as the worker would
+    await runPriceJob();
     const r = await testing.call(app, path, input, { cookie, origin, ...(ip ? { ip } : {}) });
     if (r.status !== 200) {
       const e = new Error(`${path} ${r.status}: ${JSON.stringify(r.body).slice(0, 300)}`) as Error & {

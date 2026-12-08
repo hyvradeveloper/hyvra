@@ -231,6 +231,9 @@ export async function vault(c: Ctx): Promise<void> {
     if (bal !== exact) throw new Error(`vault ${bal}, want ${exact}`);
     // biome-ignore lint/complexity/useMathMinMax: bigint (Math.min takes numbers)
     const first = bal > USDC(500) ? USDC(500) : bal;
+    // fresh UTC day: the 20c reward runs (state kept) may have used today's vault day cap on this fork
+    const now = await c.now();
+    await c.warp(86_400n - (now % 86_400n) + 60n);
     const d = await drawRow(c, 0, 1n, first, c.a.rewardDistributor as Address);
     return {
       tx: don,

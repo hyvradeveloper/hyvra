@@ -26,14 +26,14 @@ export async function services(c: Ctx) {
   loadForkEnv();
   const svc = await import('../../../src/modules/accounts/service');
   const { pimlicoBundler } = await import('../../../src/modules/accounts/bundler');
-  const { setLiveHypePrice } = await import('../../../src/modules/accounts/sponsor');
   const { softAuthenticator } = await import('../../../src/modules/accounts/testkit');
   const { registrationOptions } = await import('../../../src/modules/accounts/webauthn');
   const sponsorUrl = `http://127.0.0.1:${env('SPONSOR')}`;
   const bundler = pimlicoBundler(sponsorUrl);
   svc.setAccountsDeps({ client: c.client as never, bundler, chainId: await c.client.getChainId() });
-  // the worker's runner:price job is down for the run (and has the BigInt crash, 20a finding 1): a fresh fork price
-  setLiveHypePrice({ usdMicros: 30_000_000n, at: new Date() } as never);
+  // the worker is stopped for the run: its runner:price job runs in-process (app.ts runPriceJob)
+  const { runPriceJob } = await import('./app');
+  await runPriceJob();
   const rpId = process.env.WEBAUTHN_RP_ID ?? 'localhost';
   const origin = (process.env.WEBAUTHN_ORIGINS ?? 'http://localhost:3000').split(',')[0] as string;
   const newAccount = async (name: string) => {
