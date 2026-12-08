@@ -115,3 +115,10 @@ test('BACKLOG 56: reload refund cooldown is validated, default 60 minutes', () =
   for (const bad of ['-1', '1441', '1.5', 'abc'])
     expect(() => loadConfig({ SPONSOR_RELOAD_REFUND_COOLDOWN_MIN: bad })).toThrow(ConfigError);
 });
+
+test('HYVR_TOKEN_ADDRESS is optional and validated', () => {
+  expect(loadConfig({}).config.HYVR_TOKEN_ADDRESS).toBe('');
+  const addr = `0x${'ab12'.repeat(10)}`;
+  expect(loadConfig({ HYVR_TOKEN_ADDRESS: addr }).config.HYVR_TOKEN_ADDRESS).toBe(addr);
+  expect(() => loadConfig({ HYVR_TOKEN_ADDRESS: '0x123' })).toThrow(ConfigError);
+});

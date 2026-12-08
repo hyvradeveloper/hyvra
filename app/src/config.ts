@@ -120,6 +120,8 @@ const envSchema = z
     AUTORELOAD_POLICY_ADDRESS: optionalAddress,
     /** Phase 2: the staking handler is registered only when this is set. */
     STAKING_ADDRESS: optionalAddress,
+    /** The $HYVR token. Optional and never required: the token bot writes it on launch day; status.public shows it. */
+    HYVR_TOKEN_ADDRESS: optionalAddress,
     /** USDC and kHYPE on Elysium: docs chain-facts (checked 2026-12-07). */
     USDC_ADDRESS: address.default('0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65'),
     KHYPE_ADDRESS: address.default('0x248888d396a546a69a188f3deb476964e581e9d0'),

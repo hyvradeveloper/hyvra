@@ -29,6 +29,7 @@ beforeEach(async () => {
       return v;
     };
   Object.assign(statusDeps, {
+    tokenAddress: saved.tokenAddress,
     now: () => clock,
     vaultUsdc: wrap(1_500_000_000n),
     escrowUsdc: wrap(40_000_000n),
@@ -54,6 +55,16 @@ afterAll(async () => {
 });
 
 describe('status', () => {
+  test('token.address is null while HYVR_TOKEN_ADDRESS is unset, the address once set', async () => {
+    expect((await getPublicStatus()).token).toEqual({ address: null });
+    resetStatusCache();
+    const addr = `0x${'ab12'.repeat(10)}`;
+    statusDeps.tokenAddress = () => addr;
+    expect((await getPublicStatus()).token).toEqual({ address: addr });
+    const res = await call(app, 'status.public', undefined, { type: 'query' });
+    expect((data(res) as PublicStatus).token.address).toBe(addr);
+  });
+
   test('bounded rpc calls and stale marker', async () => {
     const s = await getPublicStatus();
     expect(rpc).toBeLessThanOrEqual(6);
@@ -120,7 +131,7 @@ describe('status', () => {
     const body = JSON.stringify(res.body);
     expect(body).not.toContain(a.id);
     expect(body.toLowerCase()).not.toContain(a.address.toLowerCase());
-    expect(body).not.toMatch(/accountId|account_id|"address"/);
+    expect(body).not.toMatch(/accountId|account_id|"address":"/);
     // the only 0x strings are the posted tx hash
     expect((body.match(/0x[0-9a-fA-F]+/g) ?? []).every((x) => x.length === 66)).toBe(true);
     expect(res.headers.get('cache-control')).toContain('max-age=15');

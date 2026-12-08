@@ -53,6 +53,8 @@ export type StatusPublic = {
   escrow: { openOrders: number; openUsdc: string; at: string; stale?: true };
   caps: { perReload: string; perAccountDay: string; globalDay: string; globalDayLeft: string; stale?: true };
   sponsor: { leftToday: string };
+  /** The $HYVR token address once the team has set it; null before. */
+  token: { address: string | null };
   /** Seconds since the indexer's last pass; -1 when it has never run. */
   indexerLagSec: number;
   generatedAt: string;

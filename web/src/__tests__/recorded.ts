@@ -47,6 +47,7 @@ export const recordedStatus = {
   escrow: { openOrders: 3, openUsdc: "60000000", at: "2026-12-08T12:00:00.000Z" },
   caps: { perReload: "250000000", perAccountDay: "250000000", globalDay: "5000000000", globalDayLeft: "4500000000" },
   sponsor: { leftToday: "4000000" },
+  token: { address: null },
   indexerLagSec: 2,
   generatedAt: "2026-12-08T12:00:05.000Z",
 } satisfies StatusPublic;

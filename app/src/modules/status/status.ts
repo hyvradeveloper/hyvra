@@ -18,6 +18,8 @@ export type PublicStatus = {
   escrow: { openOrders: number; openUsdc: string; at: string; stale?: true };
   caps: { perReload: string; perAccountDay: string; globalDay: string; globalDayLeft: string; stale?: true };
   sponsor: { leftToday: string };
+  /** The $HYVR token address once the team has set HYVR_TOKEN_ADDRESS; null before. */
+  token: { address: string | null };
   /** Seconds since the indexer's last pass; -1 when it has never run. */
   indexerLagSec: number;
   generatedAt: string;
@@ -28,6 +30,7 @@ export const statusDeps = {
   now: () => new Date(),
   cacheMs: config.STATUS_CACHE_SEC * 1000,
   maxRpcPerRefresh: 6,
+  tokenAddress: (): string | null => config.HYVR_TOKEN_ADDRESS || null,
   async vaultUsdc(): Promise<bigint> {
     const vault = contractAddresses().vault;
     if (!vault) throw new Error('vault not configured');
@@ -202,12 +205,13 @@ async function build(now: Date): Promise<PublicStatus> {
       ...(stale.caps ? { stale: true as const } : {}),
     },
     sponsor: { leftToday: (sponsorLeft > 0n ? sponsorLeft : 0n).toString() },
+    token: { address: statusDeps.tokenAddress() },
     indexerLagSec: ix.lagMs === null ? -1 : Math.round(ix.lagMs / 1000),
     generatedAt: iso(now),
   };
 }
 
-/** R12/R13: cached 15 s; aggregate numbers only, never an address or an account id. */
+/** R12/R13: cached 15 s; aggregate numbers only, never an account id (the one address is the public $HYVR token). */
 export async function getPublicStatus(): Promise<PublicStatus> {
   const now = statusDeps.now();
   if (cache && now.getTime() - cache.at < statusDeps.cacheMs) return cache.value;
