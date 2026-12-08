@@ -4,7 +4,7 @@
  *
  * After phase 1 (up.sh's ForkDeploy): a mock $HYVR with 9 decimals is deployed on the fork, phase 2 runs through the
  * shipped owner wrapper (script/owner/deploy.sh --phase 2 --fork-url, its CA checks included), the admin (impersonated)
- * wires PerksBucket once (setStakingTarget, setBurnTarget), four accounts stake to tiers 0..3, the shipped indexer
+ * wires PerksBucket once (make-wiring-batch.sh records the batch, the admin executes setStakingTarget, setBurnTarget), four accounts stake to tiers 0..3, the shipped indexer
  * applies the Staked events (handlers.ts setTier, audit rows with the block time), the chain clock moves past a reward
  * window that starts after the stakes, and the shipped runner (startRun/runToEnd) pays it.
  *
@@ -21,7 +21,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { type Address, getAddress, type Hex, parseAbi, parseEventLogs } from 'viem';
 import { rewardVaultAbi } from '../../../src/shared/abi';
-import { BACKEND, readRecord, rpc } from '../lib';
+import { BACKEND, FORK_DIR, readRecord, rpc } from '../lib';
 import { bank, type Ctx, USDC } from './ctx';
 
 const DAY = 86_400;
@@ -142,7 +142,20 @@ export async function run(c: Ctx): Promise<void> {
     if (config.STAKING_ADDRESS?.toLowerCase() !== p.staking.toLowerCase())
       throw new Error('config loaded before phase 2: run --phase2 on its own (--only phase2)');
 
-    // one wiring batch, set once (PerksBucket admin, impersonated)
+    // one wiring batch, set once: the shipped make-wiring-batch.sh writes the Safe batch and the record's "wiring"
+    // block (verify-deploy.ts checks the chain against it), then the admin (impersonated) executes the two calls
+    sh(
+      '/bin/bash',
+      [
+        'script/owner/make-wiring-batch.sh',
+        '--chain',
+        '31337',
+        '--fork',
+        '--out',
+        join(FORK_DIR, 'wiring-batch.json'),
+      ],
+      join(BACKEND, 'contracts'),
+    );
     const perks = c.a.perksBucket as Address;
     const admin = c.role('admin');
     const zero = '0x0000000000000000000000000000000000000000';
