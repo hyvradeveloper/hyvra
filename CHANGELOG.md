@@ -7,6 +7,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Reload: `reload.quote` says unsponsored when the build would hit the reload gate (an open order or the refund
+  cooldown), and `reload.build` returns the sponsor `notice` (`SPONSOR_RELOAD_OPEN`, `SPONSOR_RELOAD_COOLDOWN`, quota,
+  paused). The fork's unsponsored 0-HYPE build was this gate on an account whose order had just been refunded
+  (BACKLOG 61).
+- Runner: BullMQ job ids for the `hypercore:deliver` hand-off and `runner.finalRun`'s `runner:tick` no longer contain
+  ":" (BullMQ 6 refused them, so both threw every time); the id stays deterministic, so a retried step queues one job
+  (BACKLOG 58).
+- Status: `status.public` counts published epochs as the last run (runs end `published`) (BACKLOG 59).
+- Hyperliquid link: `hyper.linkChallenge` and `hyper.link` refuse a screened (sanctioned or exploit-listed) HyperCore
+  address with FORBIDDEN 403, details reason `HYPER_ADDRESS_SCREENED`, using delivery's destination screen; the
+  per-send screen stays (BACKLOG 60).
+- Price guard: fork chain ids use their live chain's pool config outside production (31337 the Elysium pools, 31338
+  the HyperEVM config, which has none); a fork id in production has no pools. A failed guard logs its reason in the
+  worker's `runner:price` (BACKLOG 62).
 - Accounts: a new passkey account with no HYPE can send its first sponsored UserOp. When the plain gas estimate
   refuses (AA21, no prefund), the sponsor estimates with its paymaster attached (`pm_sponsorUserOperation` limits); an
   op that really reverts is still refused with "would fail on chain" (BACKLOG 54).
