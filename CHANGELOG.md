@@ -7,6 +7,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Accounts: a new passkey account with no HYPE can send its first sponsored UserOp. When the plain gas estimate
+  refuses (AA21, no prefund), the sponsor estimates with its paymaster attached (`pm_sponsorUserOperation` limits); an
+  op that really reverts is still refused with "would fail on chain" (BACKLOG 54).
+- Cards: the live izipay client accepts a plain-http `127.0.0.1` / `localhost` base URL only outside production on a
+  fork chain id (31337, 31338), so the fork's izipay mock is reachable; everywhere else https stays required
+  (BACKLOG 55).
+- Sponsor: no sponsored `ReloadEscrow.open` while the account has an open order, or within
+  `SPONSOR_RELOAD_REFUND_COOLDOWN_MIN` minutes (new, 0-1440, default 60) of a refund of its own; the op is returned
+  unsponsored with notice `SPONSOR_RELOAD_OPEN` or `SPONSOR_RELOAD_COOLDOWN`, and auto-reload skips with `order_open`
+  or `refund_cooldown`. The refund time is read from the indexed Refunded log (no schema change). The remaining
+  self-paid sybil case is an accepted risk in SECURITY.md (BACKLOG 56).
+- Keeper: when the remembered last nonce is ahead of the chain's pending nonce and its tx is unknown to the node
+  (reorg, rollback, another process on the key), the keeper logs a resync and uses the pending nonce instead of
+  queueing a future nonce (BACKLOG 57).
 - Worker: the `runner:price` job no longer fails every run. Its result held a bigint, which BullMQ cannot
   JSON-serialise; the job now returns the price as a decimal string (the Redis value and `decodePrice` are unchanged).
   New config for the local fork: `PIMLICO_BASE_URL` (default `https://api.pimlico.io`) and `HL_API_URL` (default the
