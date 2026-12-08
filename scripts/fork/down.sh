@@ -3,5 +3,5 @@
 # dumps its state to .fork/state.json on exit, so up.sh brings the same deployments back. bash 3.2.
 set -uo pipefail
 . "$(cd "$(dirname "$0")" && pwd)/lib/common.sh"
-for name in worker api relay hypercore izipay sponsor alto anvil-hevm anvil-ely; do stop_one "$name"; done
+for name in web worker api relay hypercore izipay sponsor alto anvil-hevm anvil-ely; do stop_one "$name"; done
 say "down"

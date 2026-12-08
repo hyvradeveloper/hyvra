@@ -44,3 +44,6 @@ next-env.d.ts
 /reports/
 .figma-ref/
 
+
+/test-results/
+/playwright-report/

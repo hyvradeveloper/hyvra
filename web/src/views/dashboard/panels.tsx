@@ -41,6 +41,19 @@ function FundPanel({ notify }: PanelProps) {
     </div>; }}</Async></section>;
 }
 
+/** An account with no number yet gets a button that claims one (account.claimNumber, signed like any other op). */
+function AccountNumber({ account, refresh, online }: PanelProps) {
+  const { run, running } = useAction();
+  const [error, setError] = useState("");
+  const claim = () => run(async key => {
+    setError("");
+    try { const built = await api["account.claimNumber"](undefined, { key }); await signUserOp(built); refresh(); } catch (e) { setError(errText(e)); }
+  });
+  return <div className="detail-line"><span>Account number</span>{account.me.number === null
+    ? <><button type="button" className="action-secondary" disabled={!online || running} onClick={() => void claim()}>{S.claimNumber}</button>{error && <p className="form-error" role="alert">{error}</p>}</>
+    : <strong>{accountNumber(account.me.number)}</strong>}</div>;
+}
+
 function PayPanel({ account, refresh, notify, online }: PanelProps) {
   const { run, running } = useAction();
   const [recipient, setRecipient] = useState("");
@@ -99,7 +112,7 @@ function ActivityPanel({ notify, online }: PanelProps) {
     <Async state={rows}>{d => <ActivityTable rows={d} filter={filter} />}</Async></section>;
 }
 
-function SettingsPanel({ account, notify, online }: PanelProps) {
+function SettingsPanel({ account, refresh, notify, online }: PanelProps) {
   const [name, setName] = useState("");
   const [alerts, setAlerts] = useState(true);
   const { run, running } = useAction();
@@ -112,6 +125,7 @@ function SettingsPanel({ account, notify, online }: PanelProps) {
       <div className="detail-line"><span>Account</span><strong>{accountNumber(account.me.number)}</strong></div>
       <div className="detail-line"><span>Network</span><strong>Elysium</strong></div>
       <div className="detail-line"><span>{S.accountAddress}</span><strong>{account.me.address}</strong></div>
+      <button type="button" className="action-secondary" disabled={!online || running} onClick={() => void run(async () => { try { await api["auth.logout"](); refresh(); } catch (err) { notify(errText(err)); } })}>{S.signOut}</button>
       <Link className="text-link" href="/perspective/">Read about account controls →</Link></section></div>;
 }
 
@@ -120,7 +134,7 @@ export function WorkspacePanel({ tab, ...p }: PanelProps & { tab: WorkspaceTab }
   if (tab === "balance") return <div className="workspace-grid">
     <section className="panel balance-panel"><span className="eyebrow">Elysium account</span><h2>Available balance</h2>
       <p className="account-amount"><>{money(renderNumber(account.balance.balances.USDC.raw, account.balance.balances.USDC.decimals))} <small>USDC</small></></p>
-      <p>Your spending account, separate from your card.</p><div className="detail-line"><span>Account number</span><strong>{accountNumber(account.me.number)}</strong></div></section>
+      <p>Your spending account, separate from your card.</p><AccountNumber {...p} /></section>
     <FundPanel {...p} /><PayPanel {...p} /><RecentActivity /></div>;
   if (tab === "cards") return <CardPanels {...p} />;
   if (tab === "rewards") return <RewardsPanels {...p} />;

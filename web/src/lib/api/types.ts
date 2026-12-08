@@ -70,6 +70,8 @@ export type ApiShapes = {
   "account.submit": Q<{ id: string; assertion: unknown }, { userOpHash: Hex } & Record<string, unknown>>;
   "account.opStatus": Q<{ userOpHash: Hex }, { status: string }>;
   "account.get": Q<undefined, AccountGet>;
+  /** pay: claims the next free HYVRA number for the account (a passkey-signed UserOp, like pay.build). */
+  "account.claimNumber": Q<undefined, BuiltUserOp & { number: string }>;
   /** No spec and no procedure: always answers "not found". The site keeps its stated unavailable state. */
   "account.settings": Q<{ name: string; notifications: boolean }, { ok: true }>;
   "card.create": Q<undefined, CardView>;

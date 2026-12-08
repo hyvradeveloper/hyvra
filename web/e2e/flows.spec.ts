@@ -1,0 +1,416 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { pageText } from "./fixtures/copy";
+import { dbValue, fund, providerCardId, rewardRun, setSupplierBalance, supplier, supplierCard, warp } from "./fixtures/fork";
+import { injectWallet, walletAccount } from "./fixtures/wallet";
+import { expect, test, type Session } from "./fixtures/site";
+
+const usdc = (micros: string | bigint) => Number(BigInt(micros)) / 1e6;
+
+async function getCard(s: Session): Promise<void> {
+  await s.openTab("Virtual card");
+  await s.page.getByRole("button", { name: "Get your card" }).click();
+  await expect(s.page.getByRole("button", { name: "Freeze card" })).toBeVisible();
+}
+
+/** Reload through the real page: quote, sign, then returns the quote lines. */
+async function reload(s: Session, amount: string): Promise<{ amount: number; fee: number; total: number }> {
+  const p = s.panel("Reload your card");
+  await p.getByLabel("Amount · USDC").fill(amount);
+  await p.getByRole("button", { name: "Get a quote" }).click();
+  const q = p.locator("[data-quote]");
+  await expect(q).toBeVisible();
+  const lines = await q.locator(".detail-line strong").allInnerTexts();
+  const [a, f, t] = lines.map((l) => Number(l.replace(" USDC", "")));
+  await p.getByRole("button", { name: "Confirm reload" }).click();
+  return { amount: a, fee: f, total: t };
+}
+
+test("R1 register-and-sign-in", async ({ s }) => {
+  await s.register();
+  await expect(s.page.getByText("Welcome back.")).toBeVisible();
+  await expect(s.page.locator(".big b")).toHaveText("0.00");
+  await s.shot("overview");
+  await s.page.reload();
+  await expect(s.page.getByRole("heading", { level: 1, name: "Hyvra Dashboard" })).toBeVisible();
+  await s.shot("still-signed-in-after-reload");
+  await s.openTab("Settings");
+  await s.page.getByRole("button", { name: "Sign out" }).click();
+  await expect(s.page.getByRole("heading", { name: "Sign in to your account" })).toBeVisible();
+  await s.shot("signed-out");
+  await s.page.getByRole("button", { name: "Sign in with passkey" }).click();
+  await expect(s.page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+  await s.shot("signed-in-again");
+});
+
+test("R2 fund-shows-routes", async ({ s }) => {
+  await s.register();
+  const acct = await s.account();
+  await s.openTab("Account balance");
+  const own = s.page.locator(".detail-line", { hasText: "Your Elysium address" }).locator("strong");
+  await expect(own).toBeVisible();
+  expect((await own.innerText()).toLowerCase()).toBe(acct.address.toLowerCase());
+  await s.shot("routes");
+  fund(acct.address, 300);
+  const t0 = Date.now();
+  await expect(async () => {
+    await s.refocus();
+    await expect(s.page.locator(".account-amount")).toContainText("300.00", { timeout: 1000 });
+  }).toPass({ timeout: 20_000, intervals: [500] });
+  test.info().annotations.push({ type: "note", description: `balance showed 300.00 ${Date.now() - t0} ms after fund returned` });
+  await s.shot("funded-300");
+});
+
+/** The UI status poll (reload.status) cannot work: it needs the escrow's numeric order id, the site only has the orderRef (docs/handoffs/21.md finding 2). Soft so the money checks still run. */
+const phase = (s: Session) => s.page.locator("[data-phase]");
+
+test("R3 reload-filled", async ({ s }) => {
+  await s.register();
+  const acct = await s.account();
+  fund(acct.address, 300);
+  await getCard(s);
+  const cardId = providerCardId(acct.address);
+  const before = { acct: BigInt((await s.account()).usdc), card: BigInt(supplierCard(cardId).balance) };
+  await s.shot("card");
+  const q = await reload(s, "100.00");
+  expect(q.amount).toBe(100);
+  expect(q.fee).toBeGreaterThan(0);
+  expect(q.total).toBeCloseTo(q.amount + q.fee, 6);
+  await s.shot("quote-confirmed");
+  await expect(phase(s)).toHaveAttribute("data-phase", /pending|filled/, { timeout: 60_000 });
+  await s.shot("pending");
+  // money: the supplier card is credited by the filler and the account is debited by amount + fee, exactly the quote
+  await expect.poll(() => BigInt(supplierCard(cardId).balance) - before.card, { timeout: 120_000 }).toBe(BigInt(Math.round(q.amount * 1e6)));
+  const after = { acct: BigInt((await s.account()).usdc), card: BigInt(supplierCard(cardId).balance) };
+  expect(usdc(before.acct - after.acct)).toBeCloseTo(q.total, 6);
+  expect(usdc(after.card - before.card)).toBeCloseTo(q.amount, 6);
+  await s.shot("money-moved");
+  expect.soft(await phase(s).getAttribute("data-phase"), "page shows filled (reload.status takes a numeric order id; the site sends the orderRef)").toBe("filled");
+});
+
+test("R4 reload-refunded @warp", async ({ s }) => {
+  await s.register();
+  const acct = await s.account();
+  fund(acct.address, 300);
+  await getCard(s);
+  const cardId = providerCardId(acct.address);
+  supplier("fail", cardId);
+  const start = BigInt((await s.account()).usdc);
+  const q = await reload(s, "20.00");
+  await expect(phase(s)).toHaveAttribute("data-phase", /pending|refunded/, { timeout: 60_000 });
+  await s.shot("pending");
+  await expect.poll(async () => BigInt((await s.account()).usdc), { timeout: 30_000 }).toBeLessThan(start);
+  expect(usdc(start - BigInt((await s.account()).usdc))).toBeCloseTo(q.total, 6);
+  await warp(15 * 60 + 1);
+  await expect.poll(async () => BigInt((await s.account()).usdc), { timeout: 150_000, intervals: [3000] }).toBe(start);
+  await s.shot("balance-restored");
+  expect(BigInt(supplierCard(cardId).balance)).toBe(0n);
+  supplier("ok", cardId);
+  expect.soft(await phase(s).getAttribute("data-phase"), "page shows refunded (same reload.status order id gap)").toBe("refunded");
+});
+
+/** After "Get a quote": wait for a quote or a refusal; a quote is then confirmed so the build is refused too. */
+async function settle(p: ReturnType<Session["panel"]>): Promise<void> {
+  await expect(p.locator("[data-quote], [role=alert]").first()).toBeVisible();
+  if (await p.locator("[data-quote]").isVisible()) await p.getByRole("button", { name: "Confirm reload" }).click();
+}
+
+const REFUSED = /status of 4\d\d .*\/trpc\/reload\.(quote|build)/;
+
+test("R5 reload-at-cap", async ({ s }) => {
+  s.allowed.push(REFUSED);
+  await s.register();
+  const acct = await s.account();
+  fund(acct.address, 600);
+  await getCard(s);
+  const cardId = providerCardId(acct.address);
+  const q = await reload(s, "250.00");
+  expect(q.amount).toBe(250);
+  await expect(phase(s)).toHaveAttribute("data-phase", /pending|filled/, { timeout: 60_000 });
+  await expect.poll(() => BigInt(supplierCard(cardId).balance), { timeout: 120_000 }).toBe(250_000_000n);
+  await s.shot("250-accepted");
+  const p = s.panel("Reload your card");
+  await p.getByLabel("Amount · USDC").fill("0.01");
+  await p.getByRole("button", { name: "Get a quote" }).click();
+  await settle(p);
+  const alert = p.getByRole("alert");
+  await expect(alert).toBeVisible();
+  await s.shot("refused");
+  expect((await alert.innerText()).length).toBeGreaterThan(10);
+  test.info().annotations.push({ type: "note", description: `server message: ${await alert.innerText()}` });
+});
+
+test("R6 freeze", async ({ s }) => {
+  s.allowed.push(REFUSED);
+  await s.register();
+  const acct = await s.account();
+  fund(acct.address, 300);
+  await getCard(s);
+  await s.page.getByRole("button", { name: "Freeze card" }).click();
+  await expect(s.page.getByRole("button", { name: "Unfreeze card" })).toBeVisible();
+  await expect(s.page.getByText("Your card is frozen.")).toBeVisible();
+  await s.shot("frozen");
+  const p = s.panel("Reload your card");
+  await p.getByLabel("Amount · USDC").fill("10.00");
+  await p.getByRole("button", { name: "Get a quote" }).click();
+  await settle(p);
+  await expect(p.getByRole("alert")).toContainText("Reloads are paused for this card.");  // the server's FROZEN_MESSAGE (the todo text "Unfreeze your card before reloading." exists nowhere in app or site)
+  await s.shot("reload-refused");
+  await s.page.getByRole("button", { name: "Unfreeze card" }).click();
+  await expect(s.page.getByRole("button", { name: "Freeze card" })).toBeVisible();
+  await s.shot("unfrozen");
+});
+
+test("R7 card-details", async ({ s }) => {
+  await s.register();
+  await getCard(s);
+  const resp = s.page.waitForResponse((r) => r.url().includes("card.secrets"));
+  await s.page.getByRole("button", { name: "Show card details" }).click();
+  const r = await resp;
+  expect(r.headers()["cache-control"] ?? "").toContain("no-store");
+  await expect(s.page.getByRole("link", { name: "Open card details" })).toBeVisible();
+  await expect(s.page.getByRole("button", { name: "Hide card details" })).toBeVisible();
+  await s.shot("details-shown");
+  await s.openTab("Activity");
+  await s.openTab("Virtual card");
+  await expect(s.page.getByRole("button", { name: "Show card details" })).toBeVisible();
+  await expect(s.page.getByRole("link", { name: "Open card details" })).toHaveCount(0);
+  await s.shot("details-gone-after-tab-change");
+});
+
+test("R8 auto-reload", async ({ s }) => {
+  await s.register();
+  const acct = await s.account();
+  fund(acct.address, 300);
+  await getCard(s);
+  const cardId = providerCardId(acct.address);
+  setSupplierBalance(cardId, 5_000_000n);
+  const p = s.panel("Auto-reload policy");
+  await p.getByLabel("Floor · USDC").fill("25.00");
+  await p.getByLabel("Target · USDC").fill("100.00");
+  await p.getByLabel("Daily cap · USDC").fill("250.00");
+  await p.getByLabel("Maximum per reload · USDC").fill("100.00");
+  await p.getByRole("button", { name: "Save policy" }).click();
+  await expect(s.page.getByRole("status").filter({ hasText: "auto-reload policy has been saved" })).toBeVisible({ timeout: 60_000 });
+  await s.shot("policy-saved");
+  // the keeper (worker job autoreload:pass) tops the card up from 5 USDC (< floor 25)
+  await expect.poll(() => BigInt(supplierCard(cardId).balance), { timeout: 240_000, intervals: [3000] }).toBeGreaterThan(5_000_000n);
+  await s.shot("keeper-topped-up");
+  const bal = BigInt(supplierCard(cardId).balance);
+  expect(bal).toBeLessThanOrEqual(105_000_000n);
+  await s.page.getByRole("button", { name: "Turn off auto-reload" }).click();
+  await expect(s.page.getByRole("button", { name: "Turn off auto-reload" })).toHaveCount(0, { timeout: 60_000 });
+  await s.shot("policy-cleared");
+});
+
+async function claimNumber(s: Session): Promise<string> {
+  await s.openTab("Account balance");
+  await s.page.getByRole("button", { name: "Get your account number" }).click();
+  const num = s.page.locator(".detail-line", { hasText: "Account number" }).locator("strong");
+  await expect(num).toHaveText(/^HYVRA-\d{8}$/, { timeout: 60_000 });
+  return (await num.innerText()).trim();
+}
+
+test("R9 pay-a-user", async ({ s, newSession }) => {
+  const b = await newSession("b-");
+  await b.register();
+  const numB = await claimNumber(b);
+  await b.shot("b-number");
+  await s.register();
+  const a = await s.account();
+  fund(a.address, 50);
+  await s.openTab("Account balance");
+  await expect(s.page.locator(".account-amount")).toContainText("50.00", { timeout: 30_000 });
+  const pay = s.panel("Pay a Hyvra user");
+  await pay.getByLabel("Recipient").fill(numB);
+  await pay.getByRole("button", { name: "Look up" }).click();
+  await expect(pay.getByText(`Recipient found: ${numB}`)).toBeVisible();
+  await pay.getByLabel("Amount · USDC").fill("5.00");
+  await pay.getByRole("button", { name: "Send payment" }).click();
+  await expect(s.page.getByRole("status").filter({ hasText: `Payment to ${numB} completed.` })).toBeVisible({ timeout: 60_000 });
+  await s.shot("paid");
+  const idOf = async (x: Session, sign: string) => {
+    await x.openTab("Activity");
+    let id = "";
+    await expect(async () => {
+      await x.refocus();
+      const row = x.page.locator(".activity-table tbody tr", { hasText: "Payment" }).filter({ hasText: `${sign}5.00` }).first();
+      id = (await row.locator("small").first().innerText({ timeout: 1000 })).trim();
+    }).toPass({ timeout: 120_000, intervals: [8000] });
+    return id;
+  };
+  const idA = await idOf(s, "−");
+  await s.shot("a-activity");
+  const idB = await idOf(b, "+");
+  await b.shot("b-activity");
+  expect(idB).toBe(idA);
+});
+
+test("R10 rewards-mix", async ({ s }) => {
+  await s.register();
+  await s.openTab("Cashback rewards");
+  const menu = s.page.locator(".asset-options");
+  await expect(menu).toBeVisible();
+  const items = await menu.locator("button").evaluateAll((els) => els.map((e) => ({ text: (e as HTMLElement).innerText.replace(/\s+/g, " "), disabled: (e as HTMLButtonElement).disabled })));
+  const find = (a: string) => items.find((i) => i.text.startsWith(a));
+  for (const a of ["HYPE", "kHYPE", "USDC"]) expect(find(a), `${a} offered`).toBeTruthy();
+  const stock = items.filter((i) => /Not offered/.test(i.text));
+  expect(stock.length, "stock tokens shown as not offered").toBeGreaterThan(0);
+  for (const i of stock) expect(i.text).not.toMatch(/^(HYPE|kHYPE|USDC) /);
+  await s.shot("menu");
+  const pk = s.panel("Reward allocation");
+  // the todo asks for 50/30/20; a tier 0 account may hold at most two assets, so the server refuses three (finding 7)
+  await pk.getByLabel("HYPE · %", { exact: true }).fill("50");
+  await pk.getByLabel("kHYPE · %", { exact: true }).fill("30");
+  await pk.getByLabel("USDC · %", { exact: true }).fill("20");
+  await pk.getByRole("button", { name: "Save allocation" }).click();
+  await expect(pk.getByRole("alert")).toContainText("tier 0 allows at most 2 assets in the mix");
+  await s.shot("three-assets-refused");
+  await pk.getByLabel("kHYPE · %", { exact: true }).fill("0");
+  await pk.getByLabel("USDC · %", { exact: true }).fill("50");
+  await pk.getByRole("button", { name: "Save allocation" }).click();
+  await expect(s.page.getByRole("status").filter({ hasText: "Reward mix saved" })).toBeVisible({ timeout: 30_000 });
+  await s.shot("saved");
+  await s.page.reload();
+  const me = await s.account();
+  const mix = dbValue(`select p.mix::text from reward_prefs p join accounts a on a.id = p.account_id where a.address = decode('${me.address.toLowerCase().slice(2)}','hex')`);
+  expect(JSON.parse(mix)).toEqual({ HYPE: 50, USDC: 50 });
+  await s.openTab("Cashback rewards");
+  await s.shot("after-reload");
+});
+
+test("R11 hyperliquid-link", async ({ s }) => {
+  const addr7 = await injectWallet(s.page);
+  await s.register();
+  await s.openTab("Cashback rewards");
+  const hl = s.panel("HyperCore destination");
+  await hl.getByLabel("HyperCore address").fill(addr7);
+  await hl.getByRole("button", { name: "Sign with your wallet" }).click();
+  await expect(hl.locator(".detail-line", { hasText: addr7 })).toBeVisible({ timeout: 60_000 });
+  await s.shot("linked");
+  const addr6 = walletAccount(6).address;
+  await hl.getByLabel("HyperCore address").fill(addr6);
+  await hl.getByRole("button", { name: "Sign with your wallet" }).click();
+  const pending = hl.locator("p.field-note", { hasText: "Change takes effect at" });
+  await expect(pending).toBeVisible({ timeout: 60_000 });
+  const shown = (await pending.innerText()).split("Change takes effect at")[1].trim();
+  const api = (await (await s.page.request.get(`${(await import("./fixtures/fork")).API}/trpc/hyper.get`)).json()) as { result: { data: { pending: { address: string; availableAt: string } } } };
+  expect(shown).toBe(api.result.data.pending.availableAt);
+  const hours = (Date.parse(api.result.data.pending.availableAt) - Date.now()) / 3_600_000;
+  expect(hours, "plan: a changed address waits 6 h").toBeGreaterThan(5.5);
+  expect(hours).toBeLessThan(6.5);
+  await s.shot("pending-change");
+  await hl.getByRole("button", { name: "Unlink" }).click();
+  await expect(hl.getByRole("button", { name: "Unlink" })).toHaveCount(0, { timeout: 60_000 });
+  const after = (await (await s.page.request.get(`${(await import("./fixtures/fork")).API}/trpc/hyper.get`)).json()) as { result: { data: { linked: string | null; pending: unknown } } };
+  expect(after.result.data.linked).toBeNull();
+  await s.shot("unlinked");
+});
+
+test("R13 statement-csv", async ({ s }) => {
+  await s.register();
+  const acct = await s.account();
+  fund(acct.address, 300);
+  await getCard(s);
+  const cardId = providerCardId(acct.address);
+  await reload(s, "20.00");
+  await expect.poll(() => BigInt(supplierCard(cardId).balance), { timeout: 120_000 }).toBe(20_000_000n);
+  await s.openTab("Activity");
+  const rows = s.page.locator(".activity-table tbody tr");
+  await expect(async () => {
+    await s.refocus();
+    expect(await rows.count()).toBeGreaterThanOrEqual(2);
+  }).toPass({ timeout: 120_000, intervals: [8000] });
+  await s.shot("activity");
+  const table = await rows.evaluateAll((trs) => trs.map((tr) => { const td = tr.querySelectorAll("td"); return { id: td[0]?.querySelector("small")?.textContent?.trim() ?? "", title: td[0]?.querySelector("strong")?.textContent?.trim() ?? "", amount: td[3]?.textContent?.trim() ?? "" }; }));
+  const dl = s.page.waitForEvent("download");
+  await s.page.getByRole("button", { name: "Export statement" }).click();
+  const file = await dl;
+  const path = await file.path();
+  const csv = (await (await import("node:fs/promises")).readFile(path, "utf8")).trim().split(/\r?\n/);
+  const body = csv.slice(1);
+  test.info().annotations.push({ type: "note", description: `csv header: ${csv[0]}; ${body.length} rows vs ${table.length} table rows` });
+  expect(body.length).toBe(table.length);
+  for (const r of table) {
+    const line = body.find((l) => l.includes(r.id));
+    expect(line, `csv has a row for ${r.id}`).toBeTruthy();
+    const num = r.amount.match(/[\d,]+\.\d+/)?.[0].replace(/,/g, "") ?? "";
+    expect(line).toContain(num);
+  }
+});
+
+test("R14 status-page", async ({ s }) => {
+  await s.page.goto("/status/");
+  await expect(s.page.getByRole("heading", { name: "Program status" })).toBeVisible();
+  for (const t of ["Last reward run", "Pool size", "Float balances", "Caps in force"]) await expect(s.page.getByText(t).first()).toBeVisible();
+  await expect(s.page.locator("[data-loadable=error]")).toHaveCount(0);
+  await s.shot("status");
+});
+
+test("R15 no-console-errors-no-hscroll", async ({ s }) => {
+  const tabs = ["Overview", "Account balance", "Virtual card", "Cashback rewards", "Activity", "Technology", "Settings"];
+  for (const t of ["/", "/perspective/", "/status/", "/dashboard/"]) {
+    await s.page.goto(t);
+    await s.page.waitForLoadState("networkidle");
+    await s.shot(`page${t.replaceAll("/", "-")}`);
+  }
+  await s.register();
+  for (const t of tabs) {
+    if (t === "Overview") continue;
+    await s.openTab(t);
+    await s.shot(`tab-${t.toLowerCase().replaceAll(" ", "-")}`);
+  }
+  test.info().annotations.push({ type: "note", description: `${s.views} views checked for horizontal scroll` });
+});
+
+test("R12 reward-run-visible @warp", async ({ s }) => {
+  test.setTimeout(480_000);
+  await s.register();
+  const acct = await s.account();
+  fund(acct.address, 300);
+  await getCard(s);
+  await s.openTab("Cashback rewards");
+  const pk = s.panel("Reward allocation");
+  await pk.getByLabel("HYPE · %", { exact: true }).fill("50");
+  await pk.getByLabel("USDC · %", { exact: true }).fill("50");
+  await pk.getByRole("button", { name: "Save allocation" }).click();
+  await expect(s.page.getByRole("status").filter({ hasText: "Reward mix saved" })).toBeVisible({ timeout: 30_000 });
+  // the shipped reward run (in-process, as the runner would) over a 400 USDC card purchase, then the 1 h veto window
+  const run = rewardRun(acct.address, 400);
+  test.info().annotations.push({ type: "note", description: `run: epoch ${run.epoch}, last step ${run.last}` });
+  expect(run.last).toBeTruthy();
+  await s.page.reload();
+  await s.openTab("Cashback rewards");
+  const hist = s.panel("Reward activity");
+  await expect(hist.locator("tbody tr")).not.toHaveCount(0, { timeout: 30_000 });
+  await s.shot("run-visible");
+  await warp(3600 + 5);
+  // the claim rides the next UserOp: a small reload
+  await s.openTab("Virtual card");
+  await reload(s, "5.00");
+  await expect(phase(s)).toHaveAttribute("data-phase", /pending|filled/, { timeout: 60_000 });
+  const routes = ["elysium:HYPE", "elysium:USDC"];
+  await expect(async () => {
+    await s.openTab("Cashback rewards");
+    const rows = await s.panel("Reward activity").locator("tbody tr").evaluateAll((trs) => trs.map((tr) => Array.from(tr.querySelectorAll("td")).map((td) => td.textContent?.trim() ?? "")));
+    for (const r of routes) {
+      const row = rows.find((c) => c[1] === r);
+      expect(row, `row for ${r}`).toBeTruthy();
+      expect(row?.[4], `${r} shows its transaction`).toMatch(/^0x[0-9a-fA-F]{64}$/);
+      if (r !== "elysium:USDC") expect(row?.[3], `${r} shows the executed price`).not.toBe("–");
+    }
+  }).toPass({ timeout: 150_000, intervals: [10_000] });
+  await s.shot("claimed");
+  await s.openTab("Overview");
+  await expect(s.page.locator(".cb")).not.toContainText("0.00 USDC");
+  await s.shot("overview-accrued");
+});
+
+test("R16 copy-unchanged", async ({ s }) => {
+  const base = (JSON.parse(readFileSync(path.join(__dirname, "fixtures/copy-baseline.json"), "utf8")) as { viewports: Record<string, Record<string, string>> }).viewports[test.info().project.name] as Record<string, string>;
+  for (const p of ["/", "/perspective/"]) {
+    const now = await pageText(s.page, p);
+    await s.shot(`page${p.replaceAll("/", "-")}`);
+    expect(now, `text of ${p} equals the todo 18 import`).toBe(base[p]);
+  }
+});

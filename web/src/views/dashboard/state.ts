@@ -51,7 +51,9 @@ export async function loadAccount(): Promise<AccountView> {
     api["autoreload.get"]().catch((e) => { if (e instanceof ApiError && !e.signedOut) return null; throw e; }),
     api["account.get"](),
   ]);
-  return { me, card, autoreload, balance };
+  // a turned-off policy stays in the API as a rule with status "cleared"; the page treats it as no policy
+  const live = autoreload && autoreload.rule?.status === "cleared" ? { ...autoreload, rule: null } : autoreload;
+  return { me, card, autoreload: live, balance };
 }
 
 /** account.get + card.get; refetch on focus and every 10 s while a reload is pending. */

@@ -46,6 +46,7 @@ export const S = {
   recipientNotFound: "No Hyvra account has that number.", // pending team OK
   lookupFirst: "Look up the recipient first.", // pending team OK
   badAmount: "Enter an amount of at least 0.01 with at most two decimal places.", // pending team OK
+  claimNumber: "Get your account number", // pending team OK
   settingsUnavailable: "Saving preferences is not available yet.", // pending team OK
   // card
   getCard: "Get your card", // pending team OK

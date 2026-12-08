@@ -132,6 +132,7 @@ const server = Bun.serve({
         const result = await sponsor(body.params[0] as RpcOp, String(body.params[1]));
         return Response.json({ jsonrpc: '2.0', id: body.id, result });
       } catch (err) {
+        console.error('sponsor refused:', (err as Error).message);
         return Response.json({
           jsonrpc: '2.0',
           id: body.id,
