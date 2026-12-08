@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:tes
 import type { Hex } from 'viem';
 import { setupTestDb, type TestDb } from '../../../test/db-setup';
 import { passkeys, sponsorBudget, sponsorSpend } from '../../db/schema';
+import { AppError } from '../../lib/errors';
 import { closeRedis, getRedis } from '../../lib/redis';
 import { type Bundler, NotSponsoredError } from './bundler';
 import { settleSponsorships, UNSENT_RELEASE_MS } from './jobs';
@@ -18,14 +19,33 @@ let pmSeq = 0;
 const minedElsewhere = new Set<string>(); // hashes the client sent through another bundler (ind1-M1)
 const sent: { signature: Hex; factory?: string }[] = [];
 
+// 'zeroHype': like a real bundler for an account with 0 HYPE, the plain estimate (no paymaster) fails AA21 and the
+// sponsor estimates with its paymaster attached and returns the limits (BACKLOG 54). 'reverts': both refuse.
+let chainMode: 'ok' | 'zeroHype' | 'reverts' = 'ok';
+let estimateCalls = 0;
 const bundler: Bundler = {
-  estimate: async () => ({
-    callGasLimit: 100_000n,
-    verificationGasLimit: 400_000n,
-    preVerificationGas: 50_000n,
-  }),
+  estimate: async (op) => {
+    estimateCalls++;
+    if (chainMode !== 'ok' && !op.paymaster)
+      throw new AppError('CHAIN_STATE', 'This action would fail on chain, so it was not sent.', 409);
+    return {
+      callGasLimit: 100_000n,
+      verificationGasLimit: 400_000n,
+      preVerificationGas: 50_000n,
+    };
+  },
   sponsor: async () => {
-    if (sponsorMode === 'decline') throw new NotSponsoredError();
+    if (sponsorMode === 'decline' || chainMode === 'reverts') throw new NotSponsoredError();
+    if (chainMode === 'zeroHype')
+      return {
+        paymaster: PM,
+        paymasterData: '0x02',
+        paymasterVerificationGasLimit: 50_000n,
+        paymasterPostOpGasLimit: 10_000n,
+        callGasLimit: 110_000n,
+        verificationGasLimit: 420_000n,
+        preVerificationGas: 55_000n,
+      };
     return {
       paymaster: PM,
       // 'unique': a fresh paymaster signature per call (like Pimlico), so identical calls get distinct hashes
@@ -82,6 +102,7 @@ beforeEach(async () => {
   await t.db.delete(sponsorBudget);
   code = '0x';
   sponsorMode = 'ok';
+  chainMode = 'ok';
   sent.length = 0;
   setAccountsDeps({ client, bundler, chainId: 99901 });
 });
@@ -160,6 +181,36 @@ describe('service', () => {
     expect(later.userOp.factoryData).toBeUndefined();
     await prepareUserOp(a.id, CALL, { purpose: 'reload' });
     expect(getCodeCalls).toBe(3); // non-empty code is cached
+  });
+
+  test('BACKLOG 54: a 0-HYPE counterfactual account gets its first op sponsored', async () => {
+    const a = await newAccount(0x2501);
+    chainMode = 'zeroHype';
+    estimateCalls = 0;
+    const p = await prepareUserOp(a.id, CALL, { purpose: 'deploy' });
+    expect(estimateCalls).toBe(1); // the plain estimate was tried and refused (AA21)
+    expect(p.sponsored).toBe(true);
+    expect(p.notice).toBeUndefined();
+    expect(p.userOp.factory).toBeDefined(); // first op deploys the account
+    expect(p.userOp.paymaster).toBe(PM);
+    // the limits come from the sponsor's estimate with the paymaster attached
+    expect(p.userOp.callGasLimit).toBe(110_000n);
+    expect(p.userOp.verificationGasLimit).toBe(420_000n);
+    expect(p.userOp.preVerificationGas).toBe(55_000n);
+    const bound = (await t.db.select().from(sponsorSpend)).find((x) => x.prepId === p.id);
+    expect(bound?.status).toBe('reserved');
+    expect(bound?.userOpHash).toBe(p.hash.toLowerCase());
+    const r = await submitUserOp(a.id, p.id, a.auth.assert(p.challenge));
+    expect(r.userOpHash).toBe(p.hash);
+    expect(sent.at(-1)?.factory).toBeDefined();
+    // an op that really reverts is still refused with the would-fail error and nothing is reserved
+    chainMode = 'reverts';
+    const before = (await t.db.select().from(sponsorSpend)).length;
+    await expect(prepareUserOp(a.id, CALL, { purpose: 'reload' })).rejects.toMatchObject({
+      code: 'CHAIN_STATE',
+      status: 409,
+    });
+    expect((await t.db.select().from(sponsorSpend)).length).toBe(before);
   });
 
   test('unsponsored fallback op', async () => {

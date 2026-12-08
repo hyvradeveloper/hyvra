@@ -224,13 +224,67 @@ export async function prepareUserOp(
     maxFeePerGas: fees.maxFeePerGas,
     maxPriorityFeePerGas: fees.maxPriorityFeePerGas,
   };
-  op = { ...op, ...(await bundler.estimate(op)) };
+  // BACKLOG 54: a plain eth_estimateUserOperationGas runs without the paymaster, so an account that holds no HYPE
+  // (every new counterfactual passkey account) fails "AA21 didn't pay prefund" there. When the plain estimate refuses,
+  // the sponsor estimates instead, with its paymaster attached (pm_sponsorUserOperation returns the limits, as
+  // sessionOp.ts does). An op that really reverts is refused by the sponsor's simulation too, and the original
+  // "would fail on chain" error is thrown.
+  let estimateRefusal: AppError | null = null;
+  try {
+    op = { ...op, ...(await bundler.estimate(op)) };
+  } catch (err) {
+    if (!(err instanceof AppError && err.code === 'CHAIN_STATE')) throw err;
+    estimateRefusal = err;
+  }
 
   const id = randomUUID();
   let sponsored = false;
   let notice: SponsorNotice | undefined;
   const price = hypePrice(now);
-  if (!priceFresh(price.at, now)) {
+  if (estimateRefusal) {
+    if (!priceFresh(price.at, now)) throw estimateRefusal;
+    let pm: Awaited<ReturnType<Bundler['sponsor']>>;
+    try {
+      pm = await bundler.sponsor(op);
+    } catch (err) {
+      if (!(err instanceof NotSponsoredError))
+        logger.warn({ err: (err as Error).message }, 'sponsor estimate failed');
+      throw estimateRefusal;
+    }
+    if (!pm.callGasLimit || !pm.verificationGasLimit || !pm.preVerificationGas) {
+      logger.warn('sponsor returned no gas limits for an op the plain estimate refused');
+      throw estimateRefusal;
+    }
+    const limits = {
+      callGasLimit: pm.callGasLimit,
+      verificationGasLimit: pm.verificationGasLimit,
+      preVerificationGas: pm.preVerificationGas,
+    };
+    const withPm: UnsignedUserOp = { ...op, ...pm };
+    op = { ...op, ...limits };
+    const reserved = await reserveSponsor({
+      prepId: id,
+      accountId,
+      purpose: opts.purpose,
+      estimatedCostWei: maxCostWei(withPm, PAYMASTER_GAS_ALLOWANCE),
+      hypeUsdMicros: price.usdMicros,
+      now,
+    });
+    if (!reserved.ok) {
+      // the signed paymaster data is dropped; the user sees the same notice as on the plain path
+      notice = noticeFor(reserved.reason);
+    } else {
+      try {
+        await attachUserOpHash(id, userOpHash(withPm, chainId), paymasterValidUntil(withPm.paymasterData));
+        op = withPm;
+        sponsored = true;
+      } catch (err) {
+        await releaseSponsor(id);
+        logger.warn({ err: (err as Error).message }, 'sponsor bind failed');
+        notice = noticeFor('declined');
+      }
+    }
+  } else if (!priceFresh(price.at, now)) {
     notice = noticeFor('price_stale');
   } else {
     const reserved = await reserveSponsor({
