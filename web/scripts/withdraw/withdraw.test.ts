@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { buildConfig } from "../../scripts/withdraw/config";
-import { derToRs, encodeAssertion } from "../../scripts/withdraw/withdraw";
-import { ROUTES } from "@/lib/routes";
+import { buildConfig } from "./config";
+import { derToRs, encodeAssertion } from "./withdraw";
+import { ROUTES } from "../../src/lib/routes";
 
 /** Todo 23 R10: the static withdraw page (public/withdraw), its config generator and its signature encoding. */
 const N = 115792089210356248762697446949407573529996955224135760342422259061068512044369n;
