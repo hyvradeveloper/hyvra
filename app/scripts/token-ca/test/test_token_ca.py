@@ -237,6 +237,7 @@ class TokenCA(unittest.TestCase):
         rec = {"chainId": CID, "phase1": {  # not-a-key: fixture contract and role addresses
             "addresses": {"reloadEscrow": "0x" + "a1" * 20, "treasury": "0x" + "b2" * 20},
             "args": {"filler": "0x" + "c3" * 20, "owner": "0x" + "d4" * 20}}}
+        os.makedirs(f"{self.repo}/app/deployments", exist_ok=True)  # absent in a clean checkout
         open(f"{self.repo}/app/deployments/99901.json", "w").write(json.dumps(rec, indent=2) + "\n")
         os.makedirs(f"{self.repo}/contracts/script/owner")
         for s in ("deploy.sh", "make-wiring-batch.sh"):
