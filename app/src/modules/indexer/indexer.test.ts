@@ -307,7 +307,8 @@ describe('audit details are JSON-safe at any depth (BACKLOG 71.5)', () => {
       );
     });
     const [row] = await t.db.select().from(auditLog);
-    expect(row?.action).toBe('autoreload.PolicyInstalled');
-    expect((row?.details as { config: Record<string, string> }).config.dailyCap).toBe('100000000');
+    if (!row) throw new Error('no audit row');
+    expect(row.action).toBe('autoreload.PolicyInstalled');
+    expect((row.details as { config: Record<string, string> }).config.dailyCap).toBe('100000000');
   });
 });
