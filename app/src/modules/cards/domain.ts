@@ -139,12 +139,17 @@ export function normalizeTransaction(value: unknown): CardTxn | null {
   };
 }
 
+/** The documented izipay events (2026-12-09). Anything else is stored as a redacted shape only. */
 export const handledEventTypes = [
-  'card.created',
   'card.paid',
   'card.issued',
   'card.failed',
+  'card.returned',
   'topup.completed',
+  'topup.paid',
+  'topup.failed',
+  'balance.credited',
+  'card.otp',
   'card.transaction',
 ];
 

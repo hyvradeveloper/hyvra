@@ -24,7 +24,11 @@ export interface CardAdapter {
   createCard(
     accountId: string,
     idempotencyKey: string,
-  ): Promise<{ providerCardId: string; last4: string; status: 'issued' | 'pending' }>;
+  ): Promise<{ providerCardId: string; last4: string | null; status: 'issued' | 'pending' }>;
+  /** Issue state of a card created as pending (izipay live: paid_pending_issue, then issued 30-90 s later). */
+  cardStatus?(
+    providerCardId: string,
+  ): Promise<{ status: 'issued' | 'pending' | 'failed'; last4: string | null }>;
   reloadCard(
     providerCardId: string,
     amountMicros: bigint,
@@ -191,6 +195,9 @@ export const mockAdapter: CardAdapter = {
 
 // ---------------------------------------------------------------- izipay (live; behind IZIPAY_MODE=live)
 
+/** izipay minimum top-up amount ($5). */
+export const IZIPAY_MIN_TOPUP_MICROS = 5_000_000n;
+
 const RELOAD_STATES: Record<string, ReloadState> = {
   completed: 'credited',
   credited: 'credited',
@@ -205,26 +212,49 @@ const RELOAD_STATES: Record<string, ReloadState> = {
 
 export const izipayAdapter: CardAdapter = {
   kind: 'izipay',
-  async createCard(accountId, idempotencyKey) {
+  async createCard(_accountId, idempotencyKey) {
     assertWritesAllowed();
+    // izipay requires cardholder_email; refuse before any I/O rather than spend a 400 (and a daily slot)
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cardSettings.cardholderEmail))
+      throw new ProviderError('not_sent', 'validation');
     const data = await provider.issue(
-      JSON.stringify({ client_card_ref: idempotencyKey, product: 'virtual', reference: accountId }),
+      JSON.stringify({
+        cardholder_email: cardSettings.cardholderEmail,
+        card_type: cardSettings.cardType,
+        client_card_ref: idempotencyKey,
+        // paid from the account balance (the float): no per-card crypto invoice
+        pay_currency: 'balance',
+      }),
       idempotencyKey,
     );
     const card = normalizeCard(data);
     if (!card.providerCardId) throw new ProviderError('unknown', 'invalid_response');
+    // an idempotent replay ("duplicate": true) answers without the card object: read last4 from the card itself
+    const last4 =
+      card.last4 ?? (card.issued ? normalizeCard(await provider.card(card.providerCardId)).last4 : null);
+    return { providerCardId: card.providerCardId, last4, status: card.issued ? 'issued' : 'pending' };
+  },
+  async cardStatus(providerCardId) {
+    const data = record(await provider.card(providerCardId));
+    const card = normalizeCard(data);
+    const issue = str(data.issue_status);
     return {
-      providerCardId: card.providerCardId,
-      last4: card.last4 ?? '0000',
-      status: card.issued ? 'issued' : 'pending',
+      status: card.issued ? 'issued' : issue === 'failed' || issue === 'refunded' ? 'failed' : 'pending',
+      last4: card.last4,
     };
   },
   async reloadCard(providerCardId, amountMicros, idempotencyKey) {
     assertWritesAllowed();
+    // izipay minimum top-up is $5: a smaller one is a sure 400, refused before any I/O
+    if (amountMicros < IZIPAY_MIN_TOPUP_MICROS) throw new ProviderError('not_sent', 'validation');
     const data = record(
       await provider.topup(
         providerCardId,
-        JSON.stringify({ amount: microsToDecimal(amountMicros), client_ref: idempotencyKey }),
+        JSON.stringify({
+          amount: microsToDecimal(amountMicros),
+          pay_currency: 'balance',
+          network: cardSettings.topupNetwork,
+        }),
         idempotencyKey,
       ),
     );
@@ -247,9 +277,20 @@ export const izipayAdapter: CardAdapter = {
     if (card.balance === null) throw new ProviderError('unknown', 'invalid_response');
     return { balanceMicros: decimalToUnits(card.balance, 6), at: new Date() };
   },
-  // Not in the documented API until the team answers runbook 11: Hyvra soft-freezes instead (R15).
-  freezeCard: async () => 'unsupported',
-  unfreezeCard: async () => 'unsupported',
+  // POST /cards/{id}/freeze|unfreeze (documented 2026-12-09; mocked in the sandbox). Hyvra also soft-freezes (R15).
+  async freezeCard(providerCardId) {
+    await provider.freeze(providerCardId);
+    return 'frozen';
+  },
+  async unfreezeCard(providerCardId) {
+    await provider.unfreeze(providerCardId);
+    return 'active';
+  },
+  // POST /cards/{id}/return {amount:"all"}: card money back to the account balance, no fee
+  async refundUnused(providerCardId) {
+    await provider.returnFunds(providerCardId, JSON.stringify({ amount: 'all' }));
+    return 'ok';
+  },
   async cardSecrets(providerCardId) {
     const data = record(await provider.card(providerCardId, true));
     const url = str(data.reveal_url, 2048);

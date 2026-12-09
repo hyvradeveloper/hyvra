@@ -68,3 +68,37 @@ test('bad signature 401, replay no-op, conflict 409', async () => {
   // a signed body that is not an event
   expect((await post('{"nope":1}')).status).toBe(400);
 });
+
+test('izipay delivery as documented (2026-12-09): HMAC of the raw body; X-Izipay-Timestamp is not signed', async () => {
+  const body = JSON.stringify({
+    id: 'evt_doc_1',
+    type: 'card.issued',
+    created: 1_800_000_000,
+    data: { card_id: 'card_test_1', client_card_ref: 'ref_1' },
+  });
+  const deliver = (raw: string, signature: string, timestamp = '1800000000') =>
+    app.request('/v1/webhooks/izipay', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-izipay-signature': signature,
+        'x-izipay-timestamp': timestamp,
+        'x-izipay-event': 'card.issued',
+        'x-izipay-delivery-id': 'dlv_1',
+        'x-izipay-attempt': '1',
+      },
+      body: raw,
+    });
+  const { createHmac } = await import('node:crypto');
+  const good = createHmac('sha256', SECRET).update(body).digest('hex');
+  expect((await deliver(body, good)).status).toBe(200);
+  // a different timestamp header does not change the signature (it is not signed), so a retry still verifies
+  expect((await deliver(body, good, '1800000300')).status).toBe(200);
+  // one changed byte, a wrong secret or an empty signature: 401
+  expect((await deliver(body.replace('ref_1', 'ref_2'), good)).status).toBe(401);
+  expect((await deliver(body, createHmac('sha256', 'other').update(body).digest('hex'))).status).toBe(401);
+  expect((await deliver(body, '')).status).toBe(401);
+  const rows = await t.db.select().from(cardWebhookEvents);
+  expect(rows).toHaveLength(1);
+  expect(rows[0]?.payload).toEqual({ card_id: 'card_test_1', client_card_ref: 'ref_1' });
+});

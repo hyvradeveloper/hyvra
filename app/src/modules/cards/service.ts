@@ -150,8 +150,36 @@ export async function bindOne(row: CardRow): Promise<'bound' | 'already' | 'skip
   return 'bound';
 }
 
+/**
+ * Promotes cards created as pending (izipay live issues 30-90 s after paid_pending_issue) to issued with their last4,
+ * or to failed (izipay refunds a failed issue). Polls the supplier: there is no public webhook URL to rely on.
+ */
+export async function promotePending(max = 10): Promise<{ issued: number; failed: number }> {
+  const out = { issued: 0, failed: 0 };
+  const a = adapter();
+  if (!a.cardStatus) return out;
+  const rows = await db.select().from(cards).where(eq(cards.status, 'pending')).limit(max);
+  for (const row of rows) {
+    try {
+      const s = await a.cardStatus(row.providerCardId as string);
+      if (s.status === 'pending') continue;
+      await db
+        .update(cards)
+        .set({ status: s.status, ...(s.last4 ? { last4: s.last4 } : {}) })
+        .where(and(eq(cards.id, row.id), eq(cards.status, 'pending')));
+      out[s.status]++;
+    } catch (err) {
+      logger.warn({ cardId: row.id, err: (err as Error).message }, 'cards: pending card check failed');
+    }
+  }
+  return out;
+}
+
 /** Job: bind every issued card not yet bound (KEEP-1: one bad card never stops the pass). */
 export async function bindPass(max = 50): Promise<{ bound: number; failed: number }> {
+  await promotePending().catch((err) =>
+    logger.warn({ err: (err as Error).message }, 'cards: pending promote pass failed'),
+  );
   const rows = await db
     .select()
     .from(cards)

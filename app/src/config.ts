@@ -144,6 +144,14 @@ const envSchema = z
       .string()
       .regex(/^[A-Za-z0-9_-]{1,64}$/)
       .default('default'),
+    /** Live issue needs cardholder_email (required by izipay); one operator inbox for every card. Empty: issue refused. */
+    IZIPAY_CARDHOLDER_EMAIL: z.string().max(254).default(''),
+    /** izipay card_type for new cards (mastercard_applepay is closed: 403 CARD_TYPE_UNAVAILABLE). */
+    IZIPAY_CARD_TYPE: z
+      .enum(['mastercard_online', 'visa_online', 'mastercard_5556'])
+      .default('mastercard_online'),
+    /** Top-up network fee bucket (sandbox 2026-12-09: omitted means trc20 at $2; bsc/polygon are $0.10). */
+    IZIPAY_TOPUP_NETWORK: z.enum(['trc20', 'bsc', 'polygon', 'eth']).default('polygon'),
     IZIPAY_API_KEY: z.string().default(''),
     IZIPAY_API_SECRET: z.string().default(''),
     IZIPAY_WEBHOOK_SECRET: z.string().default(''),
