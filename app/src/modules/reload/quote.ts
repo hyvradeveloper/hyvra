@@ -12,6 +12,7 @@ import { microsToDecimal } from '../cards/domain';
 import { supplierFeeOf } from '../cards/fees';
 import { cardSettings } from '../cards/settings';
 import { requireEscrow, utcDayOf } from './escrow';
+import { reloadPlan, rememberPlan } from './plan';
 
 export const DEADLINE_SEC = 900 as const;
 export type ReloadQuote = {
@@ -27,6 +28,12 @@ export type ReloadQuote = {
    * `onCardMicros`; the filler checks izipay's answer against these (quote equals execution).
    */
   supplier: { feeBps: number; feeMicros: bigint; networkFeeMicros: bigint; onCardMicros: bigint };
+  /**
+   * BACKLOG 111: what izipay is asked to top up (amount less the Relay fee line) and the Relay fee to pay its invoice
+   * from Elysium USDC (live quote, rounded up to the cent, plus RELAY_PAY_HEADROOM_MICROS). Zero in mock and sandbox.
+   */
+  topupMicros: bigint;
+  relayFeeMicros: bigint;
 };
 
 /** The escrow's fee rule, ceil(amount * bps / 1e4). Only a cross-check: the quote's fee is the contract's own view. */
@@ -110,9 +117,11 @@ export async function quoteReload(
       503,
       caps,
     );
-  const { network: _network, ...supplier } = supplierFeeOf(amountMicros);
+  // rule 3: card amount + izipay fee + Relay fee (live quote); the filler executes this same plan
+  const plan = await reloadPlan(amountMicros);
+  const { network: _network, ...supplier } = supplierFeeOf(plan.topupMicros);
   // izipay refuses a top-up under $5 (live): the filler would refund it, so the quote says so up front
-  if (cardSettings.mode === 'live' && amountMicros < IZIPAY_MIN_TOPUP_MICROS)
+  if (cardSettings.mode === 'live' && plan.topupMicros < IZIPAY_MIN_TOPUP_MICROS)
     throw new AppError(
       'VALIDATION',
       `The smallest reload is ${usdc(IZIPAY_MIN_TOPUP_MICROS)} USDC.`,
@@ -121,9 +130,12 @@ export async function quoteReload(
     );
   if (supplier.onCardMicros <= 0n)
     throw new AppError('VALIDATION', 'This amount does not cover the card top-up fees.', 400, caps);
+  await rememberPlan(address, plan);
   return {
     amountMicros,
     supplier,
+    topupMicros: plan.topupMicros,
+    relayFeeMicros: plan.relayFeeMicros,
     feeMicros: q.fee,
     totalMicros: q.total,
     capLeftAccountDay,

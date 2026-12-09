@@ -52,6 +52,9 @@ export const RELAY_CHAIN_NAMES = {
   elysium: 'elysium',
   hyperevm: 'hyperevm',
   hypercore: 'hyperliquid',
+  /** izipay invoice destinations (chain-facts F37) */
+  bsc: 'bnb',
+  tron: 'tron',
 } as const;
 
 export type RelayOrderExpect = {
@@ -67,6 +70,11 @@ export type RelayOrderExpect = {
   outScale: bigint;
   maxFeeBps: bigint;
   allowedTargets: string[];
+  /**
+   * EXACT_OUTPUT (an izipay invoice, BACKLOG 111): the order must commit to at least this many destination units; the
+   * input cap is checked by the caller, so the fee-bps bound does not apply.
+   */
+  minOutUnits?: bigint;
 };
 
 type Tx = { to: string; data: string };
@@ -81,7 +89,9 @@ export function assertRelayOrderBinds(
   e: RelayOrderExpect,
   refuse: (why: string) => never,
 ): void {
-  const eq = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+  // hex addresses compare case-insensitively; a Tron base58 address is case-sensitive and must match exactly
+  const eq = (a: string, b: string) =>
+    a.startsWith('0x') && b.startsWith('0x') ? a.toLowerCase() === b.toLowerCase() : a === b;
   const parsed = RelayOrder.safeParse((q.protocol as { v2?: unknown } | undefined)?.v2);
   if (!parsed.success) refuse('order missing or not a single plain payment');
   const o = parsed.data;
@@ -126,6 +136,8 @@ export function assertRelayOrderBinds(
   if (out.chainId !== e.destinationChain) refuse('order output chain differs');
   if (!eq(pay.recipient, e.recipient)) refuse('order recipient differs');
   if (!eq(pay.currency, e.destinationCurrency)) refuse('order output currency differs');
-  if ((BigInt(pay.minimumAmount) / e.outScale) * 10_000n < e.amountMicros * (10_000n - e.maxFeeBps))
+  if (e.minOutUnits !== undefined) {
+    if (BigInt(pay.minimumAmount) < e.minOutUnits) refuse('order minimum output below the invoice');
+  } else if ((BigInt(pay.minimumAmount) / e.outScale) * 10_000n < e.amountMicros * (10_000n - e.maxFeeBps))
     refuse('order minimum output too low');
 }

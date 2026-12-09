@@ -8,6 +8,7 @@ import { publicClient } from '../../lib/viem';
 import { defaultLimits, utcDay } from '../accounts/sponsor';
 import { readStatus } from '../indexer/cursor';
 import { escrow, utcDayOf } from '../reload/escrow';
+import { relayPaymentsInFlight } from '../reload/invoicePay';
 import { getProgramState } from '../risk/state';
 
 export type PublicStatus = {
@@ -18,6 +19,8 @@ export type PublicStatus = {
   escrow: { openOrders: number; openUsdc: string; at: string; stale?: true };
   caps: { perReload: string; perAccountDay: string; globalDay: string; globalDayLeft: string; stale?: true };
   sponsor: { leftToday: string };
+  /** BACKLOG 111: izipay invoices sent through Relay and not yet settled (count and USDC in, micros). */
+  relayPayments: { inFlight: number; usdcIn: string };
   /** The $HYVR token address once the team has set HYVR_TOKEN_ADDRESS; null before. */
   token: { address: string | null };
   /** Seconds since the indexer's last pass; -1 when it has never run. */
@@ -130,6 +133,7 @@ async function refreshChain(
 async function build(now: Date): Promise<PublicStatus> {
   const { stale } = await refreshChain(now);
   const program = await getProgramState();
+  const relayRows = await relayPaymentsInFlight();
   const floatRows = await db.execute<{ chain: string; asset: string; balance: string; at: Date }>(sql`
     select distinct on (chain, asset) chain, asset, balance::text as balance, at
     from ${floats} order by chain, asset, at desc`);
@@ -191,6 +195,10 @@ async function build(now: Date): Promise<PublicStatus> {
     lastRun: run
       ? { epoch: run.epoch, status: run.status, postedTx, leavesUrl: `/v1/epochs/${run.epoch}/leaves.json` }
       : null,
+    relayPayments: {
+      inFlight: relayRows.length,
+      usdcIn: relayRows.reduce((sum, r) => sum + BigInt(r.amountIn || '0'), 0n).toString(),
+    },
     escrow: {
       openOrders: open?.n ?? 0,
       openUsdc: (last.escrowUsdc?.value ?? 0n).toString(),

@@ -6,6 +6,7 @@ import { AppError } from '../../lib/errors';
 import { logger } from '../../lib/logger';
 import { getRedis } from '../../lib/redis';
 import { escrow } from '../reload/escrow';
+import { PayError, payInvoice } from '../reload/invoicePay';
 import { allowCardOrder } from '../risk';
 import { APPLEPAY_TYPE, adapter, type CardCodes, type CardDetails } from './adapter';
 import { sha256 } from './domain';
@@ -107,6 +108,19 @@ export async function createCard(
         48,
       );
       issued = await adapter().createCard(accountId, fallbackKey, issuedType);
+    }
+    // BACKLOG 111: a live issue waits on its per-card BSC USDT invoice, paid through Relay from the settlement wallet
+    // (never the izipay balance). Refused: no card row is written; a retry replays the same izipay card and invoice.
+    if (issued.invoice) {
+      try {
+        await payInvoice(issued.invoice, cardSettings.issueFeeMicros + cardSettings.relayIssueMaxFeeMicros, {
+          untilMs: Date.now() + 45_000,
+        });
+      } catch (err) {
+        if (!(err instanceof PayError)) throw err;
+        logger.warn({ accountId, code: err.code }, 'cards: issue invoice not paid');
+        throw new AppError('UPSTREAM_UNAVAILABLE', 'New cards are paused. Please try again later.', 503);
+      }
     }
     await db
       .insert(cards)

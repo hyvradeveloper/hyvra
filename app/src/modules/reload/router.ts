@@ -94,6 +94,9 @@ const quoteView = (q: Awaited<ReturnType<typeof quoteReload>>) => ({
   cardFee: q.supplier.feeMicros.toString(),
   networkFee: q.supplier.networkFeeMicros.toString(),
   amountOnCard: q.supplier.onCardMicros.toString(),
+  // BACKLOG 111: the izipay top-up and the Relay fee that pays its invoice from Elysium USDC (live quote)
+  topup: q.topupMicros.toString(),
+  relayFee: q.relayFeeMicros.toString(),
 });
 
 export const reloadRouter = t.router({

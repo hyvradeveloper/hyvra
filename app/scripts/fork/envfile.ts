@@ -68,7 +68,8 @@ else {
     AUTORELOAD_POLICY_ADDRESS: a.autoReloadPolicy ?? '',
     DEPLOY_BLOCK: r.deployBlock,
     // mock: the launch mode until the supplier facts land (BACKLOG 7, runbooks/11); live mode reaches the izipay mock
-    // over http (BACKLOG 55) but every fill refunds by design (reload/float.ts FLOAT_PAYER_NOT_CONFIGURED)
+    // over http (BACKLOG 55); there no settlement key is set, so every live fill refunds (reload/invoicePay.ts
+    // PAYER_NOT_CONFIGURED, BACKLOG 111)
     IZIPAY_MODE: 'mock',
     IZIPAY_LIVE_WRITES: 'true',
     IZIPAY_BASE_URL: `http://127.0.0.1:${env('IZIPAY_MOCK')}/api/v1`,

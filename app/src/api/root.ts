@@ -93,6 +93,7 @@ export const ROUTE_AUTH: Record<string, 'public' | 'authed' | 'fresh' | 'admin'>
   'reload.refund': 'authed',
   'card.create': 'authed',
   'card.get': 'authed',
+  'card.issueQuote': 'authed',
   'card.secrets': 'fresh',
   // BACKLOG 108
   'card.types': 'authed',

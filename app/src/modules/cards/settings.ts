@@ -23,10 +23,20 @@ export const cardSettings = {
   requestTimeoutMs: 12_000,
   nodeEnv: config.NODE_ENV as string,
   syncMaxPerPass: config.CARD_SYNC_MAX_PER_PASS,
-  floatPayer: config.FLOAT_PAYER_ADDRESS as string,
+  issueFeeMicros: config.IZIPAY_ISSUE_FEE_MICROS as bigint,
+  /** BACKLOG 111: Relay price-move headroom shown inside the reload quote's Relay fee line. */
+  relayHeadroomMicros: config.RELAY_PAY_HEADROOM_MICROS as bigint,
+  relayIssueMaxFeeMicros: config.RELAY_ISSUE_MAX_FEE_MICROS as bigint,
   /** The only network door of the live adapter (tests replace it to prove no I/O happens). */
   fetch: (url: string, init: RequestInit): Promise<Response> => fetch(url, init),
 };
+
+/**
+ * BACKLOG 111: a sandbox key (izpk_test_) cannot be paid with real crypto, so the sandbox keeps its own confirm path
+ * (pay_currency "balance" funded by POST /sandbox/fund, fake money). Decided by the key alone, never as a fallback: a live
+ * key always asks for a per-card crypto invoice and pays it through Relay.
+ */
+export const izipaySandbox = () => cardSettings.apiKey.startsWith('izpk_test_');
 
 export const providerScope = () => `izipay:${cardSettings.mode}:${cardSettings.accountRef}`;
 export const liveWritesBlocked = () => cardSettings.mode === 'live' && !cardSettings.liveWrites;

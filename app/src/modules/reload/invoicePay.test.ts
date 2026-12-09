@@ -1,0 +1,400 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { eq } from 'drizzle-orm';
+import { encodeFunctionData, erc20Abi, type Hex, parseAbi } from 'viem';
+import { setupTestDb, type TestDb } from '../../../test/db-setup';
+import { cardOperations, cards } from '../../db/schema';
+import { closeRedis } from '../../lib/redis';
+import { type CardAdapter, mockAdapter, setAdapter } from '../cards/adapter';
+import type { StoredInvoice } from '../cards/domain';
+import { cardRefOf, cardSettings } from '../cards/settings';
+import { clearCardKeys, FAKE_SETTLEMENT, fakeEscrow, resetCardSettings, seedCard } from '../cards/testkit';
+import {
+  INVOICE_DEST,
+  type InvoiceNetwork,
+  type RelayQuote,
+  type RelayRequestState,
+  relaySettings,
+} from '../relay/client';
+import { fillerDeps, fillOne } from './filler';
+import { type PayError, payDeps, payInvoice, payStateKey, relayPaymentsInFlight } from './invoicePay';
+import { planDeps, planForOrder, reloadPlan, rememberPlan } from './plan';
+
+// BACKLOG 111: each live izipay invoice is paid through Relay from the settlement wallet's USDC on Elysium; never the
+// izipay balance. Relay and izipay are mocked: no network, no keys, nothing broadcast.
+
+const DEPOSITORY = '0x4cd00e387622c35bddb9b4c962c136462338bc31';
+const ORDER_ID = `0x${'ab'.repeat(32)}` as Hex;
+const REQUEST_ID = `0x${'cd'.repeat(32)}`;
+const TRON_ADDR = 'TKzxdSv2FZKQrEqkKVgp5DcwEXBEKMg2Ax';
+const BSC_ADDR = '0x1234567890abcdef1234567890abcdef12345678';
+
+/** A Relay EXACT_OUTPUT quote in the live shape (chain-facts F37). */
+function relayQuote(p: {
+  network: InvoiceNetwork;
+  recipient: string;
+  outUnits: bigint;
+  amountIn: bigint;
+  user?: string;
+  depository?: string;
+  minimumOut?: bigint;
+}): RelayQuote {
+  const dest = INVOICE_DEST[p.network];
+  const user = p.user ?? FAKE_SETTLEMENT;
+  const dep = p.depository ?? DEPOSITORY;
+  const usdc = relaySettings.usdc;
+  const approve = encodeFunctionData({
+    abi: erc20Abi,
+    functionName: 'approve',
+    args: [dep as Hex, p.amountIn],
+  });
+  const deposit = encodeFunctionData({
+    abi: parseAbi(['function depositErc20(address depositor, address token, uint256 amount, bytes32 id)']),
+    functionName: 'depositErc20',
+    args: [user as Hex, usdc as Hex, p.amountIn, ORDER_ID],
+  });
+  const item = (to: string, data: string) => ({ data: { to, data, value: '0', chainId: 99901 } });
+  return {
+    steps: [
+      { id: 'approve', kind: 'transaction', requestId: REQUEST_ID, items: [item(usdc, approve)] },
+      { id: 'deposit', kind: 'transaction', requestId: REQUEST_ID, items: [item(dep, deposit)] },
+    ],
+    fees: {},
+    details: {
+      recipient: p.recipient,
+      currencyIn: { amount: p.amountIn.toString() },
+      currencyOut: { amount: p.outUnits.toString() },
+    },
+    protocol: {
+      v2: {
+        orderId: ORDER_ID,
+        hubType: 'onchain',
+        orderData: {
+          inputs: [
+            {
+              payment: { chainId: 'elysium', currency: usdc, amount: p.amountIn.toString() },
+              refunds: [
+                { chainId: 'elysium', recipient: user, currency: usdc },
+                { chainId: dest.relayChain, recipient: p.recipient, currency: dest.currency },
+              ],
+            },
+          ],
+          output: {
+            chainId: dest.relayChain,
+            payments: [
+              {
+                recipient: p.recipient,
+                currency: dest.currency,
+                minimumAmount: (p.minimumOut ?? p.outUnits).toString(),
+              },
+            ],
+            calls: [],
+          },
+        },
+        paymentDetails: {
+          chainId: 'elysium',
+          depository: dep,
+          currency: usdc,
+          amount: p.amountIn.toString(),
+        },
+      },
+    },
+  } as RelayQuote;
+}
+
+const now = Date.parse('2027-01-01T00:00:00Z');
+const tronInvoice = (over: Partial<StoredInvoice> = {}): StoredInvoice => ({
+  paymentId: 'pay_t1',
+  payAddress: TRON_ADDR,
+  payAmount: '19.45',
+  payCurrency: 'usdttrc20',
+  network: 'tron',
+  expiresAt: new Date(now + 20 * 60_000).toISOString(),
+  ...over,
+});
+
+let t: TestDb;
+const savedPay = { ...payDeps };
+const savedPlan = { ...planDeps };
+const savedFiller = { ...fillerDeps };
+let quotes: Array<{ user: string; recipient: string; network: InvoiceNetwork; outUnits: bigint }> = [];
+let sends: RelayQuote[] = [];
+let nextIn = 19_700_000n;
+let relayState: RelayRequestState = 'success';
+let quoteOverride: ((q: RelayQuote) => RelayQuote) | null = null;
+
+beforeAll(async () => {
+  t = await setupTestDb();
+});
+beforeEach(async () => {
+  await t.reset();
+  await clearCardKeys();
+  resetCardSettings();
+  Object.assign(cardSettings, { mode: 'live', liveWrites: true, apiKey: 'izpk_live_not_real' });
+  quotes = [];
+  sends = [];
+  nextIn = 19_700_000n;
+  relayState = 'success';
+  quoteOverride = null;
+  const quote = async (p: { user: string; recipient: string; network: InvoiceNetwork; outUnits: bigint }) => {
+    quotes.push(p);
+    const q = relayQuote({ ...p, amountIn: nextIn });
+    return quoteOverride ? quoteOverride(q) : q;
+  };
+  Object.assign(payDeps, savedPay, {
+    payerAddress: () => FAKE_SETTLEMENT,
+    settlement: async () => FAKE_SETTLEMENT,
+    usdcBalance: async () => 1_000_000_000n,
+    quote,
+    send: async (q: RelayQuote) => {
+      sends.push(q);
+      return ['0x01', '0x02'] as Hex[];
+    },
+    status: async () => relayState,
+    now: () => now,
+    sleep: async () => {},
+    pollMs: 1,
+  });
+  Object.assign(planDeps, savedPlan, { quote });
+  Object.assign(fillerDeps, savedFiller, { pollMs: 0, sleep: async () => {} });
+});
+afterAll(async () => {
+  Object.assign(payDeps, savedPay);
+  Object.assign(planDeps, savedPlan);
+  Object.assign(fillerDeps, savedFiller);
+  setAdapter(undefined);
+  resetCardSettings();
+  await t.close();
+  await closeRedis();
+});
+
+const pay = (inv = tronInvoice(), max = 20_000_000n) => payInvoice(inv, max, { untilMs: now + 60_000 });
+const code = async (p: Promise<unknown>) => ((await p.catch((e) => e)) as PayError).code;
+
+describe('BACKLOG 111 rule 2: the invoice is paid through Relay, exactly', () => {
+  test('pays EXACT_OUTPUT to the invoice payAddress from the settlement wallet, Tron USDT 6 decimals', async () => {
+    expect(await pay()).toEqual({ requestId: REQUEST_ID, amountIn: 19_700_000n });
+    expect(quotes).toEqual([
+      { user: FAKE_SETTLEMENT, recipient: TRON_ADDR, network: 'tron', outUnits: 19_450_000n },
+    ]);
+    expect(sends).toHaveLength(1);
+  });
+
+  test('a BSC invoice (card issue) is quoted in 18-decimal USDT', async () => {
+    nextIn = 10_050_000n;
+    await pay(
+      tronInvoice({ network: 'bsc', payAddress: BSC_ADDR, payAmount: '10', paymentId: 'pay_b1' }),
+      12_000_000n,
+    );
+    expect(quotes[0]?.outUnits).toBe(10n * 10n ** 18n);
+  });
+
+  test('refuses a short quote (input above the escrow-released amount): nothing is sent', async () => {
+    nextIn = 20_000_001n;
+    expect(await code(pay())).toBe('QUOTE_SHORT');
+    expect(sends).toHaveLength(0);
+  });
+
+  test('refuses a quote whose output is below the invoice amount', async () => {
+    quoteOverride = (q) => ({ ...q, details: { ...q.details, currencyOut: { amount: '19449999' } } });
+    expect(await code(pay())).toBe('QUOTE_SHORT');
+    quoteOverride = (q) =>
+      relayQuote({
+        network: 'tron',
+        recipient: TRON_ADDR,
+        outUnits: 19_450_000n,
+        amountIn: BigInt(q.details.currencyIn.amount),
+        minimumOut: 19_000_000n,
+      });
+    expect(await code(pay())).toBe('QUOTE_REFUSED');
+    expect(sends).toHaveLength(0);
+  });
+
+  test('refuses another recipient, including a Tron address that differs only in case', async () => {
+    quoteOverride = (q) =>
+      relayQuote({
+        network: 'tron',
+        recipient: TRON_ADDR.toLowerCase(),
+        outUnits: 19_450_000n,
+        amountIn: BigInt(q.details.currencyIn.amount),
+      });
+    expect(await code(pay())).toBe('QUOTE_REFUSED');
+    quoteOverride = (q) =>
+      relayQuote({
+        network: 'tron',
+        recipient: TRON_ADDR,
+        outUnits: 19_450_000n,
+        amountIn: BigInt(q.details.currencyIn.amount),
+        depository: '0x000000000000000000000000000000000000beef',
+      });
+    expect(await code(pay())).toBe('QUOTE_REFUSED');
+    expect(sends).toHaveLength(0);
+  });
+
+  test('refuses an expired invoice, or one without an expiry, before any quote', async () => {
+    expect(await code(pay(tronInvoice({ expiresAt: new Date(now + 60_000).toISOString() })))).toBe(
+      'INVOICE_EXPIRED',
+    );
+    expect(await code(pay(tronInvoice({ expiresAt: null })))).toBe('INVOICE_EXPIRED');
+    expect(quotes).toHaveLength(0);
+  });
+
+  test('a Relay refund refuses (the escrow order refunds) and the invoice is never paid again', async () => {
+    relayState = 'refund';
+    expect(await code(pay())).toBe('RELAY_REFUNDED');
+    relayState = 'success';
+    expect(await code(pay())).toBe('RELAY_REFUNDED');
+    expect(sends).toHaveLength(1);
+  });
+
+  test('a paid invoice is never paid twice; a send with an unknown outcome is never retried', async () => {
+    await pay();
+    await pay();
+    expect(sends).toHaveLength(1);
+    payDeps.send = async () => {
+      throw new Error('rpc dropped after the deposit');
+    };
+    expect(await code(pay(tronInvoice({ paymentId: 'pay_t2' })))).toBe('PAY_OUTCOME_UNKNOWN');
+    expect(await code(pay(tronInvoice({ paymentId: 'pay_t2' })))).toBe('PAY_OUTCOME_UNKNOWN');
+  });
+
+  test('a payer that is not the escrow settlement address, or is short of USDC, refuses before any quote', async () => {
+    payDeps.settlement = async () => '0x0000000000000000000000000000000000000bad';
+    expect(await code(pay())).toBe('PAYER_NOT_SETTLEMENT');
+    payDeps.settlement = async () => FAKE_SETTLEMENT;
+    payDeps.usdcBalance = async () => 1n;
+    expect(await code(pay())).toBe('PAYER_LOW');
+    expect(quotes).toHaveLength(0);
+  });
+
+  test('rule 4: an in-flight Relay payment is listed for the status page until it settles', async () => {
+    let clock = now;
+    payDeps.now = () => (clock += 30_000);
+    relayState = 'pending';
+    expect(await code(pay())).toBe('RELAY_TIMEOUT');
+    expect((await relayPaymentsInFlight()).map((s) => s.paymentId)).toEqual(['pay_t1']);
+    relayState = 'success';
+    await pay();
+    expect(await relayPaymentsInFlight()).toEqual([]);
+    expect(sends).toHaveLength(1);
+    expect(payStateKey('x')).toBe('relay:pay:x');
+  });
+});
+
+describe('BACKLOG 111 rule 3: quote = card amount + izipay fee + live Relay fee, and execution follows it', () => {
+  test('the Relay fee line is the live quote rounded up to the cent plus headroom; the top-up is what is left', async () => {
+    nextIn = 21_293_462n; // 20 out costs 1.293462 (F37 shape)
+    const p = await reloadPlan(20_000_000n);
+    expect(quotes[0]).toMatchObject({ network: 'tron', outUnits: 20_000_000n });
+    expect(p.relayFeeMicros).toBe(1_300_000n + cardSettings.relayHeadroomMicros);
+    expect(p.topupMicros).toBe(18_650_000n);
+    expect(p.topupMicros + p.relayFeeMicros).toBeLessThanOrEqual(20_000_000n);
+  });
+
+  test('mock and the sandbox have no Relay leg', async () => {
+    cardSettings.mode = 'mock';
+    expect(await reloadPlan(20_000_000n)).toEqual({
+      amountMicros: 20_000_000n,
+      topupMicros: 20_000_000n,
+      relayFeeMicros: 0n,
+    });
+    cardSettings.mode = 'live';
+    cardSettings.apiKey = 'izpk_test_x';
+    expect((await reloadPlan(20_000_000n)).relayFeeMicros).toBe(0n);
+    expect(quotes).toHaveLength(0);
+  });
+
+  test('the order is filled with the plan its quote showed, pinned across retries', async () => {
+    const account = '0x00000000000000000000000000000000000000a1';
+    await rememberPlan(account, {
+      amountMicros: 20_000_000n,
+      topupMicros: 18_000_000n,
+      relayFeeMicros: 2_000_000n,
+    });
+    expect((await planForOrder(7n, account, 20_000_000n)).topupMicros).toBe(18_000_000n);
+    await rememberPlan(account, {
+      amountMicros: 20_000_000n,
+      topupMicros: 17_000_000n,
+      relayFeeMicros: 3_000_000n,
+    });
+    expect((await planForOrder(7n, account, 20_000_000n)).topupMicros).toBe(18_000_000n);
+    expect(quotes).toHaveLength(0);
+  });
+});
+
+describe('BACKLOG 111: the filler pays the top-up invoice before it fills', () => {
+  async function liveOrder(invoiceOver: Partial<StoredInvoice> = {}) {
+    const f = fakeEscrow();
+    f.state.now = BigInt(Math.floor(now / 1000));
+    fillerDeps.escrow = () => f.e;
+    const s = await seedCard(t.db);
+    const { providerCardId } = await mockAdapter.createCard(s.accountId, `k-${s.card.id}`);
+    await t.db
+      .update(cards)
+      .set({ providerCardId, cardRef: cardRefOf(providerCardId) })
+      .where(eq(cards.id, s.card.id));
+    const topups: bigint[] = [];
+    let state: 'pending' | 'credited' = 'pending';
+    const live: CardAdapter = {
+      ...mockAdapter,
+      kind: 'izipay',
+      async reloadCard(_id, amount) {
+        topups.push(amount);
+        return {
+          providerRef: 'ctopup_1',
+          state: 'pending',
+          invoice: tronInvoice({ payAmount: '18.65', ...invoiceOver }),
+        };
+      },
+      reloadStatus: async () => state,
+    };
+    setAdapter(live);
+    const id = f.open(s.address, cardRefOf(providerCardId), 20_000_000n);
+    await rememberPlan(s.address, {
+      amountMicros: 20_000_000n,
+      topupMicros: 18_650_000n,
+      relayFeeMicros: 1_350_000n,
+    });
+    return { f, id, topups, credit: () => (state = 'credited') };
+  }
+
+  test('pays through Relay within the order amount, then fills once izipay credits', async () => {
+    const o = await liveOrder();
+    payDeps.status = async () => {
+      o.credit();
+      return 'success';
+    };
+    expect(await fillOne(o.id)).toBe('filled');
+    expect(o.topups).toEqual([18_650_000n]);
+    expect(sends).toHaveLength(1);
+    expect(o.f.state.fills).toEqual([o.id]);
+    setAdapter(undefined);
+  });
+
+  test('a short Relay quote skips: never filled, the escrow order refunds the user', async () => {
+    const o = await liveOrder();
+    nextIn = 20_000_001n;
+    expect(await fillOne(o.id)).toBe('skipped');
+    expect(sends).toHaveLength(0);
+    expect(o.f.state.fills).toEqual([]);
+    const [op] = await t.db.select().from(cardOperations);
+    expect(op?.error).toBe('QUOTE_SHORT');
+    o.f.state.now += 1000n;
+    expect((await o.f.e.refund(o.id)).status).toBe('success');
+    setAdapter(undefined);
+  });
+
+  test('an expired invoice and a Relay refund both skip without filling', async () => {
+    let o = await liveOrder({ expiresAt: new Date(now).toISOString() });
+    expect(await fillOne(o.id)).toBe('skipped');
+    expect(o.f.state.fills).toEqual([]);
+    await t.reset();
+    await clearCardKeys();
+    o = await liveOrder({ paymentId: 'pay_r' });
+    relayState = 'refund';
+    expect(await fillOne(o.id)).toBe('skipped');
+    expect(o.f.state.fills).toEqual([]);
+    const [op] = await t.db.select().from(cardOperations);
+    expect(op?.error).toBe('RELAY_REFUNDED');
+    setAdapter(undefined);
+  });
+});

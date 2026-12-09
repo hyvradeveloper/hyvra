@@ -317,6 +317,8 @@ describe('izipay live adapter: details, codes and card type on the wire (fake fe
     expect(issues[0]?.client_card_ref).not.toBe(issues[1]?.client_card_ref);
   });
   test('top-up answer carries izipay fee lines back to the filler', async () => {
+    // the sandbox run's settings (3%, polygon); live defaults are 2.5% and trc20 (BACKLOG 111)
+    Object.assign(cardSettings, { topupFeeBps: 300, topupNetwork: 'polygon' });
     live(() => ({
       status: 201,
       body: {

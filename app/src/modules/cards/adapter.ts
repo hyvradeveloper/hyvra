@@ -2,11 +2,13 @@ import { getRedis } from '../../lib/redis';
 import {
   type CardTxn,
   decimalToUnits,
+  type InvoiceNetwork,
   identifier,
   microsToDecimal,
   normalizeCard,
   normalizeInvoice,
   normalizeTransaction,
+  PAY_CURRENCY,
   record,
   type StoredInvoice,
   sha256,
@@ -14,7 +16,7 @@ import {
 } from './domain';
 import { type SupplierFee, supplierFeeFromResponse, supplierFeeOf } from './fees';
 import { ProviderError, provider } from './provider';
-import { assertWritesAllowed, cardSettings, providerScope } from './settings';
+import { assertWritesAllowed, cardSettings, izipaySandbox, providerScope } from './settings';
 
 export type { CardTxn, StoredInvoice };
 export type ReloadState = 'credited' | 'pending' | 'rejected';
@@ -32,7 +34,13 @@ export interface CardAdapter {
     accountId: string,
     idempotencyKey: string,
     cardType?: string,
-  ): Promise<{ providerCardId: string; last4: string | null; status: 'issued' | 'pending' }>;
+  ): Promise<{
+    providerCardId: string;
+    last4: string | null;
+    status: 'issued' | 'pending';
+    /** Live (BACKLOG 111): the per-card BSC USDT invoice the issue waits on, paid through Relay. */
+    invoice?: StoredInvoice;
+  }>;
   /** Issue state of a card created as pending (izipay live: paid_pending_issue, then issued 30-90 s later). */
   cardStatus?(
     providerCardId: string,
@@ -287,6 +295,22 @@ const RELOAD_STATES: Record<string, ReloadState> = {
   rejected: 'rejected',
 };
 
+/** izipay top-up network bucket -> the invoice network Relay pays (trc20 -> Tron USDT, bsc -> BSC USDT). */
+export const topupInvoiceNetwork = (): InvoiceNetwork =>
+  cardSettings.topupNetwork === 'bsc' ? 'bsc' : 'tron';
+
+/** A live answer that waits on payment must carry a complete invoice for the requested network, or nothing is paid. */
+function liveInvoice(data: unknown, network: InvoiceNetwork): StoredInvoice {
+  let invoice: StoredInvoice | null;
+  try {
+    invoice = normalizeInvoice(data, network);
+  } catch {
+    throw new ProviderError('unknown', 'invalid_response');
+  }
+  if (!invoice) throw new ProviderError('unknown', 'invalid_response');
+  return invoice;
+}
+
 export const izipayAdapter: CardAdapter = {
   kind: 'izipay',
   async createCard(_accountId, idempotencyKey, cardType) {
@@ -299,13 +323,19 @@ export const izipayAdapter: CardAdapter = {
         cardholder_email: cardSettings.cardholderEmail,
         card_type: cardType ?? cardSettings.cardType,
         client_card_ref: idempotencyKey,
-        // paid from the account balance (the float): no per-card crypto invoice
-        pay_currency: 'balance',
+        // BACKLOG 111: a per-card BSC USDT invoice paid through Relay; the sandbox keeps its confirm path (fake balance)
+        pay_currency: izipaySandbox() ? 'balance' : PAY_CURRENCY.bsc,
       }),
       idempotencyKey,
     );
     const card = normalizeCard(data);
     if (!card.providerCardId) throw new ProviderError('unknown', 'invalid_response');
+    // an issue already paid (paid_pending_issue, e.g. a replay after the invoice was paid) waits on izipay, not on us
+    const paid = /^paid/.test(str(record(data).issue_status)?.toLowerCase() ?? '');
+    if (!izipaySandbox() && !card.issued && !paid) {
+      const invoice = liveInvoice(data, 'bsc');
+      return { providerCardId: card.providerCardId, last4: card.last4, status: 'pending', invoice };
+    }
     // an idempotent replay ("duplicate": true) answers without the card object: read last4 from the card itself
     const last4 =
       card.last4 ?? (card.issued ? normalizeCard(await provider.card(card.providerCardId)).last4 : null);
@@ -329,7 +359,8 @@ export const izipayAdapter: CardAdapter = {
         providerCardId,
         JSON.stringify({
           amount: microsToDecimal(amountMicros),
-          pay_currency: 'balance',
+          // BACKLOG 111: a per-card crypto invoice paid through Relay, never the izipay balance (sandbox: confirm path)
+          pay_currency: izipaySandbox() ? 'balance' : PAY_CURRENCY[topupInvoiceNetwork()],
           network: cardSettings.topupNetwork,
         }),
         idempotencyKey,
@@ -338,7 +369,8 @@ export const izipayAdapter: CardAdapter = {
     const providerRef = identifier(data.topup_id ?? data.id);
     if (!providerRef) throw new ProviderError('unknown', 'invalid_response');
     const state = RELOAD_STATES[str(data.status)?.toLowerCase() ?? ''] ?? 'pending';
-    const invoice = normalizeInvoice(data.invoice ?? data) ?? undefined;
+    const invoice =
+      !izipaySandbox() && state === 'pending' ? liveInvoice(data, topupInvoiceNetwork()) : undefined;
     const supplier = supplierFeeFromResponse(data) ?? undefined;
     return { providerRef, state, ...(invoice ? { invoice } : {}), ...(supplier ? { supplier } : {}) };
   },

@@ -67,8 +67,8 @@ describe('card adapter', () => {
     const r2 = await mockAdapter.reloadCard(c.providerCardId, 3_000_000n, 'order-1');
     expect(r2).toEqual(r1);
     expect(mockControl.credits).toBe(1);
-    // BACKLOG 108: the card gets the amount less izipay 3% and the polygon $0.10 network fee
-    expect((await mockAdapter.getCardBalance(c.providerCardId)).balanceMicros).toBe(2_810_000n);
+    // BACKLOG 108/111: the card gets the amount less izipay 2.5% and the trc20 $2 network fee (3 - 0.075 - 2)
+    expect((await mockAdapter.getCardBalance(c.providerCardId)).balanceMicros).toBe(930_000n);
     expect(await mockAdapter.reloadStatus(r1.providerRef)).toBe('credited');
     expect(await mockAdapter.reloadStatus('mt_unknown')).toBe('unknown');
     const txns = await mockAdapter.transactions(c.providerCardId, 0);

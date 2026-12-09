@@ -34,6 +34,7 @@ export function StatusView() {
         <div className="detail-line"><span>{S.statusGlobalDay}</span><strong>{usdc(s.caps.globalDay)}</strong></div>
         <div className="detail-line"><span>{S.statusGlobalLeft}</span><strong>{usdc(s.caps.globalDayLeft)}</strong></div>
         {s.caps.stale && <p className="field-note">{S.statusStale}</p>}</section>
+      {s.relayPayments && <section className="panel"><h2>{S.statusRelay}</h2><p data-field="relay">{s.relayPayments.inFlight} · {usdc(s.relayPayments.usdcIn)} USDC</p></section>}
       <section className="panel"><h2>{S.statusPaymaster}</h2><p data-field="paymaster">{usdc(s.sponsor.leftToday)} USDC</p></section>
       <section className="panel"><h2>{S.statusLag}</h2><p data-field="lag">{s.indexerLagSec < 0 ? S.statusNeverRan : s.indexerLagSec}</p></section>
     </div>}</Async>

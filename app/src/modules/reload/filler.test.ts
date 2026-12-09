@@ -48,7 +48,7 @@ describe('filler', () => {
     const { id, providerCardId } = await cardWithOrder();
     expect(await fillOne(id)).toBe('filled');
     expect(f.state.fills).toEqual([id]);
-    expect((await mockAdapter.getCardBalance(providerCardId)).balanceMicros).toBe(19_300_000n); // 20 less izipay 3% (0.60) and network fee (0.10)
+    expect((await mockAdapter.getCardBalance(providerCardId)).balanceMicros).toBe(17_500_000n); // 20 less izipay 2.5% (0.50) and the trc20 network fee (2.00)
   });
 
   test('too_late path does nothing', async () => {

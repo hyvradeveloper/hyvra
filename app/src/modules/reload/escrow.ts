@@ -53,6 +53,8 @@ export interface Escrow {
   usedAccountDay(account: Address, day: number): Promise<bigint>;
   usedGlobalDay(day: number): Promise<bigint>;
   usdc(): Promise<Address>;
+  /** The fixed address fill sends the amount to; it pays live izipay invoices through Relay (BACKLOG 111). */
+  settlement(): Promise<Address>;
   nextId(): Promise<bigint>;
   order(id: bigint): Promise<EscrowOrder>;
   orders(ids: bigint[]): Promise<EscrowOrder[]>;
@@ -95,6 +97,7 @@ export function viemEscrow(opts: {
     usedAccountDay: (account, day) => read<bigint>('usedAccountDay', [account, day]),
     usedGlobalDay: (day) => read<bigint>('usedGlobalDay', [day]),
     usdc: async () => getAddress(await read<Address>('usdc')),
+    settlement: async () => getAddress(await read<Address>('settlement')),
     nextId: () => read<bigint>('nextId'),
     order: async (id) => asOrder(await read('orders', [id])),
     async orders(ids) {

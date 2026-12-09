@@ -109,6 +109,8 @@ test('BACKLOG 61: the quote says unsponsored when the build would hit the reload
 test('BACKLOG 108: the quote carries izipay 3% + network fee and the amount on card (sandbox: 20 -> 19.30 on polygon)', async () => {
   const { accountId } = await seedCard(t.db);
   f.state.feeBps = 150;
+  // the sandbox run's settings (3%, polygon); live defaults are 2.5% and trc20 (BACKLOG 111)
+  Object.assign(cardSettings, { topupFeeBps: 300, topupNetwork: 'polygon' });
   const q = await quoteReload(accountId, 20_000_000n);
   expect(q.feeMicros).toBe(300_000n); // Hyvra 1.5%
   expect(q.totalMicros).toBe(20_300_000n);
@@ -118,13 +120,20 @@ test('BACKLOG 108: the quote carries izipay 3% + network fee and the amount on c
     networkFeeMicros: 100_000n,
     onCardMicros: 19_300_000n,
   });
+  resetCardSettings();
 });
 
 test('BACKLOG 108: live mode refuses a reload under izipay $5 minimum in the quote', async () => {
   const { accountId } = await seedCard(t.db);
   f.state.limits = { ...f.state.limits, minReload: 1_000_000n };
   try {
-    cardSettings.mode = 'live';
+    // sandbox-recorded numbers (3%, polygon); the sandbox key has no Relay leg (BACKLOG 111)
+    Object.assign(cardSettings, {
+      mode: 'live',
+      apiKey: 'izpk_test_x',
+      topupFeeBps: 300,
+      topupNetwork: 'polygon',
+    });
     const err = await refusal(quoteReload(accountId, 4_990_000n));
     expect(err.message).toBe('The smallest reload is 5 USDC.');
     expect((await quoteReload(accountId, 5_000_000n)).supplier.onCardMicros).toBe(4_750_000n);

@@ -19,7 +19,9 @@ const Item = z.object({
     .passthrough(),
   check: z.object({ endpoint: z.string(), method: z.string().optional() }).optional(),
 });
-const Step = z.object({ id: z.string(), kind: z.string(), items: z.array(Item).min(1) }).passthrough();
+const Step = z
+  .object({ id: z.string(), kind: z.string(), items: z.array(Item).min(1), requestId: z.string().optional() })
+  .passthrough();
 export const RelayQuoteResponse = z
   .object({
     steps: z.array(Step).min(1),
@@ -164,4 +166,166 @@ export function quoteTxs(q: RelayQuote): Array<{ to: Hex; data: Hex; value: bigi
       value: BigInt(i.data.value || '0'),
     })),
   );
+}
+
+// ---------------------------------------------------------------- izipay invoices (BACKLOG 111)
+
+/**
+ * Where an izipay invoice is paid (chain-facts F37; the networks the base project uses): card issue on BSC USDT
+ * (18 decimals), top-up on Tron USDT (6 decimals). The invoice is paid by Relay from Elysium USDC, never from the
+ * izipay account balance.
+ */
+export const INVOICE_DEST = {
+  bsc: {
+    chainId: 56,
+    relayChain: RELAY_CHAIN_NAMES.bsc,
+    currency: '0x55d398326f99059ff775485246999027b3197955',
+    decimals: 18,
+  },
+  tron: {
+    chainId: 728126428,
+    relayChain: RELAY_CHAIN_NAMES.tron,
+    currency: 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t',
+    decimals: 6,
+  },
+} as const;
+export type InvoiceNetwork = keyof typeof INVOICE_DEST;
+
+/** Destination units of a decimal invoice amount ("10.5" USDT on Tron -> 10500000). Refuses more decimals than the token has. */
+export function invoiceUnits(payAmount: string, network: InvoiceNetwork): bigint {
+  const m = /^(\d+)(?:\.(\d+))?$/.exec(payAmount);
+  if (!m) throw new AppError('UPSTREAM_UNAVAILABLE', 'invoice amount is not a decimal');
+  const d = INVOICE_DEST[network].decimals;
+  const frac = m[2] ?? '';
+  if (frac.length > d) throw new AppError('UPSTREAM_UNAVAILABLE', 'invoice amount has too many decimals');
+  return BigInt(m[1] as string) * 10n ** BigInt(d) + BigInt(frac.padEnd(d, '0') || '0');
+}
+
+/** EXACT_OUTPUT quote: exactly `outUnits` of the invoice token to `recipient` (the izipay payAddress), paid from `user`. */
+export async function quoteInvoicePay(p: {
+  user: string;
+  recipient: string;
+  network: InvoiceNetwork;
+  outUnits: bigint;
+}): Promise<RelayQuote> {
+  const dest = INVOICE_DEST[p.network];
+  let res: Response;
+  try {
+    res = await relayDeps.fetch(`${relaySettings.url}/quote`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        user: p.user,
+        recipient: p.recipient,
+        refundTo: p.user,
+        originChainId: relaySettings.originChainId,
+        destinationChainId: dest.chainId,
+        originCurrency: relaySettings.usdc,
+        destinationCurrency: dest.currency,
+        amount: p.outUnits.toString(),
+        tradeType: 'EXACT_OUTPUT',
+      }),
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch {
+    throw new AppError('UPSTREAM_UNAVAILABLE', 'Relay is unreachable');
+  }
+  const body = await res.json().catch(() => null);
+  if (!res.ok) throw new AppError('UPSTREAM_UNAVAILABLE', `Relay quote failed (${res.status})`);
+  const parsed = RelayQuoteResponse.safeParse(body);
+  if (!parsed.success) throw new AppError('UPSTREAM_UNAVAILABLE', 'Relay quote has an unexpected shape');
+  return parsed.data;
+}
+
+export class InvoiceQuoteRefused extends Error {
+  constructor(public readonly why: string) {
+    super(`Relay invoice quote refused: ${why}`);
+    this.name = 'InvoiceQuoteRefused';
+  }
+}
+
+/**
+ * BACKLOG 111 rule 2 (fail closed): the payer signs what a live quote returns, so it must pay exactly the invoice:
+ * recipient = the invoice payAddress (exact, Tron base58 is case-sensitive), output token and chain = the invoice
+ * network, output >= the invoice amount, input <= `maxInMicros` (the escrow-released amount for a top-up), only
+ * approve on USDC to an allowed spender up to the input, one deposit to the allowed depository bound to this order.
+ * Returns the input the payer spends. A short quote throws `InvoiceQuoteRefused`.
+ */
+export function assertInvoiceQuoteIsSafe(
+  q: RelayQuote,
+  e: { user: string; recipient: string; network: InvoiceNetwork; outUnits: bigint; maxInMicros: bigint },
+): bigint {
+  const refuse = (why: string): never => {
+    logger.error({ why }, 'relay invoice quote refused');
+    throw new InvoiceQuoteRefused(why);
+  };
+  const dest = INVOICE_DEST[e.network];
+  const amountIn = BigInt(q.details.currencyIn.amount);
+  if (amountIn <= 0n) refuse('no input');
+  if (amountIn > e.maxInMicros) refuse('quote short: input above the budget');
+  if (BigInt(q.details.currencyOut.amount) < e.outUnits) refuse('quote short: output below the invoice');
+  if (q.details.recipient !== e.recipient) refuse('recipient is not the invoice address');
+  const allowed = relaySettings.allowedTargets;
+  for (const step of q.steps) {
+    for (const { data: tx } of step.items) {
+      const to = tx.to.toLowerCase();
+      if (tx.chainId !== relaySettings.originChainId) refuse('wrong chain');
+      if (BigInt(tx.value || '0') !== 0n) refuse('sends native value');
+      if (to === relaySettings.usdc) {
+        const call = decodeApprove(tx.data);
+        if (!call) refuse('USDC call other than approve');
+        else if (!allowed.includes(call.spender)) refuse('approve for an unknown spender');
+        else if (call.amount > amountIn) refuse('approve above the input');
+      } else if (!allowed.includes(to)) refuse('call to an unknown contract');
+    }
+  }
+  assertRelayOrderBinds(
+    q,
+    q.steps.flatMap((s) => s.items.map((i) => i.data)),
+    {
+      user: e.user,
+      recipient: e.recipient,
+      amountMicros: amountIn,
+      originChain: RELAY_CHAIN_NAMES.elysium,
+      destinationChain: dest.relayChain,
+      originCurrency: relaySettings.usdc,
+      destinationCurrency: dest.currency,
+      outScale: 1n,
+      maxFeeBps: 0n,
+      allowedTargets: allowed,
+      minOutUnits: e.outUnits,
+    },
+    refuse,
+  );
+  return amountIn;
+}
+
+/** The Relay request id of a quote (every step carries the same one), or null. */
+export function quoteRequestId(q: RelayQuote): string | null {
+  const ids = new Set(q.steps.map((s) => s.requestId).filter((x): x is string => typeof x === 'string'));
+  if (ids.size !== 1) return null;
+  const [id] = [...ids];
+  return id && /^0x[0-9a-fA-F]{64}$/.test(id) ? id : null;
+}
+
+export type RelayRequestState = 'waiting' | 'pending' | 'success' | 'refund' | 'failure' | 'unknown';
+
+/** GET /intents/status/v3?requestId= (public). Any read failure is 'unknown' (the caller keeps polling or stops). */
+export async function relayRequestStatus(requestId: string): Promise<RelayRequestState> {
+  try {
+    const res = await relayDeps.fetch(
+      `${relaySettings.url}/intents/status/v3?requestId=${encodeURIComponent(requestId)}`,
+      { method: 'GET', signal: AbortSignal.timeout(10_000) },
+    );
+    if (!res.ok) return 'unknown';
+    const status = String(((await res.json()) as { status?: unknown })?.status ?? '').toLowerCase();
+    if (status === 'success') return 'success';
+    if (status === 'refund' || status === 'refunded') return 'refund';
+    if (status === 'failure' || status === 'failed') return 'failure';
+    if (status === 'waiting') return 'waiting';
+    if (status === 'pending' || status === 'submitted' || status === 'delayed') return 'pending';
+    return 'unknown';
+  } catch {
+    return 'unknown';
+  }
 }

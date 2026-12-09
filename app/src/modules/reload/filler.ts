@@ -6,14 +6,40 @@ import { accounts, cardOperations, cards, reloadOrders, riskEvents } from '../..
 import { sendAlert } from '../../lib/alerts';
 import { logger } from '../../lib/logger';
 import { getRedis } from '../../lib/redis';
-import { adapter, type ReloadState } from '../cards/adapter';
+import { adapter, IZIPAY_MIN_TOPUP_MICROS, type ReloadState, type StoredInvoice } from '../cards/adapter';
 import { supplierFeeOf } from '../cards/fees';
 import { liveWritesBlocked, mockInProduction } from '../cards/settings';
 import { allowFill } from '../risk';
 import { type Escrow, type EscrowOrder, escrow, FILLED, OPEN, REFUNDED } from './escrow';
-import { FloatError, floatReady, payInvoice } from './float';
+import { PayError, payerReady, payInvoice } from './invoicePay';
+import { planForOrder } from './plan';
 
-// The only path that spends float money (todo 11 "Filler sequence"). Every step re-reads the chain first, so a crash
+const invoiceKey = (providerRef: string) => `reload:invoice:${providerRef}`;
+
+/**
+ * BACKLOG 111: pays the top-up's izipay invoice through Relay from the settlement wallet, spending at most the order
+ * amount (the USDC the fill releases to settlement). Any refusal skips: the order is never filled and refunds.
+ */
+async function payTopup(
+  orderId: bigint,
+  invoice: StoredInvoice,
+  order: EscrowOrder,
+  now: bigint,
+  opId: string,
+) {
+  const leftMs = Number(order.deadline - fillerDeps.stopBeforeSec - now) * 1000;
+  // never start paying an invoice the order could refund under (a late payment would be a settlement loss)
+  if (leftMs < 60_000) return skip(orderId, 'too_late_to_pay', opId);
+  try {
+    await payInvoice(invoice, order.amount, { untilMs: Date.now() + leftMs });
+    return null;
+  } catch (err) {
+    if (err instanceof PayError) return skip(orderId, err.code, opId);
+    throw err;
+  }
+}
+
+// The only path that spends settlement money (todo 11 "Filler sequence"). Every step re-reads the chain first, so a crash
 // at any point resumes without a second supplier credit (same orderRef key) and without a second fill.
 
 export type FillResult = 'filled' | 'not_credited' | 'too_late' | 'skipped';
@@ -126,9 +152,10 @@ async function fillLocked(e: Escrow, orderId: bigint): Promise<FillResult> {
     // R12: live writes off refuses before any supplier I/O
     if (liveWritesBlocked()) return skip(orderId, 'live_writes_off', op.id);
     if (!(await fillerDeps.allowReload(card.accountId, order.amount))) return skip(orderId, 'risk', op.id);
-    const ready = await floatReady(order.amount);
+    // BACKLOG 111: the settlement wallet must be able to pay the invoice through Relay (never the izipay balance)
+    const ready = await payerReady(order.amount);
     if (!ready.ok) {
-      await sendAlert('reload:float', 'warning', 'filler cannot pay reloads from the float', {
+      await sendAlert('reload:payer', 'warning', 'filler cannot pay izipay invoices through Relay', {
         reason: ready.reason,
       });
       return skip(orderId, ready.reason, op.id);
@@ -141,11 +168,15 @@ async function fillLocked(e: Escrow, orderId: bigint): Promise<FillResult> {
   if (!providerRef) {
     const orderRef = await e.orderRef(orderId);
     if (!orderRef) return 'skipped';
-    const res = await adapter().reloadCard(card.providerCardId, order.amount, orderRef);
+    // rule 3: the plan the quote showed (top-up = amount less the Relay fee line); quote equals execution
+    const plan = await planForOrder(orderId, order.account, order.amount);
+    if (adapter().kind === 'izipay' && plan.topupMicros < IZIPAY_MIN_TOPUP_MICROS)
+      return skip(orderId, 'topup_below_min', op.id);
+    const res = await adapter().reloadCard(card.providerCardId, plan.topupMicros, orderRef);
     providerRef = res.providerRef;
     // BACKLOG 108, quote equals execution: izipay's fee lines must equal the ones the quote showed
     if (res.supplier) {
-      const quoted = supplierFeeOf(order.amount);
+      const quoted = supplierFeeOf(plan.topupMicros);
       if (
         res.supplier.feeBps !== quoted.feeBps ||
         res.supplier.feeMicros !== quoted.feeMicros ||
@@ -168,15 +199,18 @@ async function fillLocked(e: Escrow, orderId: bigint): Promise<FillResult> {
     state = res.state;
     await setOp(op.id, { providerTxnId: providerRef, status: state });
     if (state === 'pending' && res.invoice) {
-      try {
-        await payInvoice(res.invoice);
-      } catch (err) {
-        if (err instanceof FloatError) return skip(orderId, err.code, op.id);
-        throw err;
-      }
+      await getRedis().set(invoiceKey(providerRef), JSON.stringify(res.invoice), 'EX', 7 * 86_400);
+      const refused = await payTopup(orderId, res.invoice, order, now, op.id);
+      if (refused) return refused;
     }
   } else if (state !== 'credited') {
     state = await adapter().reloadStatus(providerRef);
+    // a crash after the top-up request: pay (or keep waiting on) the same invoice, never a second one
+    const raw = state === 'pending' ? await getRedis().get(invoiceKey(providerRef)) : null;
+    if (raw) {
+      const refused = await payTopup(orderId, JSON.parse(raw) as StoredInvoice, order, now, op.id);
+      if (refused) return refused;
+    }
   }
 
   // poll until credited or rejected, stopping at deadline - 120 s

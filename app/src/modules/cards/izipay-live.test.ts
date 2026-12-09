@@ -2,9 +2,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:tes
 import { setupTestDb, type TestDb } from '../../../test/db-setup';
 import { cards } from '../../db/schema';
 import { closeRedis } from '../../lib/redis';
-import { floatReady } from '../reload/float';
+import { payDeps, payerReady } from '../reload/invoicePay';
 import { izipayAdapter } from './adapter';
 import { handledEventTypes, signRequest } from './domain';
+import { supplierFeeOf } from './fees';
 import { ProviderError } from './provider';
 import { promotePending } from './service';
 import { cardSettings } from './settings';
@@ -34,7 +35,7 @@ beforeEach(async () => {
     baseUrl: 'https://izipay.me/api/v1',
     cardholderEmail: 'cards@example.com',
     cardType: 'mastercard_online',
-    topupNetwork: 'polygon',
+    topupNetwork: 'trc20',
     fetch: async (url: string, init: RequestInit) => {
       const s: Sent = {
         method: init.method as string,
@@ -63,7 +64,7 @@ const cardBody = (last4 = '7450', issue = 'issued') =>
   ok({ card_id: 'card_test_1', issue_status: issue, card: { last4, balance: '17.4' } });
 
 describe('izipay live adapter (sandbox shapes)', () => {
-  test('issue sends the documented body: cardholder_email, card_type, pay_currency balance, idempotency key', async () => {
+  test('BACKLOG 111: a live issue asks for a per-card BSC USDT invoice, never the izipay balance', async () => {
     answer = () => cardBody('7450');
     expect(await izipayAdapter.createCard('acct', 'key_1')).toEqual({
       providerCardId: 'card_test_1',
@@ -75,9 +76,72 @@ describe('izipay live adapter (sandbox shapes)', () => {
       cardholder_email: 'cards@example.com',
       card_type: 'mastercard_online',
       client_card_ref: 'key_1',
-      pay_currency: 'balance',
+      pay_currency: 'usdtbsc',
     });
     expect(sent[0]?.headers['x-idempotency-key']).toBe('key_1');
+  });
+
+  test('BACKLOG 111: the izipay sandbox key keeps the sandbox confirm path (balance), decided by the key alone', async () => {
+    cardSettings.apiKey = 'izpk_test_not_real';
+    answer = () => cardBody('7450');
+    await izipayAdapter.createCard('acct', 'key_1');
+    expect((sent[0]?.body as { pay_currency: string }).pay_currency).toBe('balance');
+    answer = () => ok({ topup_id: 'ctopup_1', status: 'credited' }, 201);
+    await izipayAdapter.reloadCard('card_test_1', 20_000_000n, 'order_1');
+    expect((sent[1]?.body as { pay_currency: string }).pay_currency).toBe('balance');
+  });
+
+  test('BACKLOG 111: a live issue waiting on payment returns its BSC invoice; a wrong-network invoice is refused', async () => {
+    const payment = {
+      payment_id: 'pay_1',
+      pay_address: '0x1234567890abcdef1234567890abcdef12345678',
+      pay_amount: '10',
+      pay_currency: 'usdtbsc',
+      expires_at: '2030-01-01T00:00:00Z',
+    };
+    answer = () => ok({ card_id: 'card_test_1', issue_status: 'pending_payment', payment }, 201);
+    const c = await izipayAdapter.createCard('acct', 'key_1');
+    expect(c.status).toBe('pending');
+    expect(c.invoice).toEqual({
+      paymentId: 'pay_1',
+      payAddress: payment.pay_address,
+      payAmount: '10',
+      payCurrency: 'usdtbsc',
+      network: 'bsc',
+      expiresAt: '2030-01-01T00:00:00.000Z',
+    });
+    answer = () =>
+      ok({
+        card_id: 'card_test_1',
+        issue_status: 'pending_payment',
+        payment: { ...payment, pay_currency: 'usdttrc20' },
+      });
+    expect(await izipayAdapter.createCard('acct', 'key_1').catch((e) => e)).toBeInstanceOf(ProviderError);
+    answer = () => ok({ card_id: 'card_test_1', issue_status: 'pending_payment' });
+    expect(await izipayAdapter.createCard('acct', 'key_1').catch((e) => e)).toBeInstanceOf(ProviderError);
+  });
+
+  test('BACKLOG 111: a pending live top-up returns its Tron invoice', async () => {
+    answer = () =>
+      ok(
+        {
+          topup_id: 'ctopup_1',
+          status: 'pending_payment',
+          payment: {
+            payment_id: 'pay_2',
+            deposit_address: 'TKzxdSv2FZKQrEqkKVgp5DcwEXBEKMg2Ax',
+            pay_amount: '19.45',
+            pay_currency: 'usdttrc20',
+            network: 'trc20',
+            expires_at: '2030-01-01T00:00:00Z',
+          },
+        },
+        201,
+      );
+    const r = await izipayAdapter.reloadCard('card_test_1', 19_450_000n, 'order_1');
+    expect(r.state).toBe('pending');
+    expect(r.invoice).toMatchObject({ paymentId: 'pay_2', network: 'tron', payAmount: '19.45' });
+    expect(sent[0]?.body).toEqual({ amount: '19.450000', pay_currency: 'usdttrc20', network: 'trc20' });
   });
 
   test('issue is refused before any I/O without a cardholder email', async () => {
@@ -111,7 +175,7 @@ describe('izipay live adapter (sandbox shapes)', () => {
     expect(row?.last4).toBe('7450');
   });
 
-  test('top-up sends amount, pay_currency balance and the cheap network; credited maps to credited', async () => {
+  test('top-up sends amount, the Tron USDT invoice currency and its network; credited maps to credited', async () => {
     answer = () =>
       ok(
         {
@@ -128,7 +192,7 @@ describe('izipay live adapter (sandbox shapes)', () => {
       state: 'credited',
     });
     expect(sent[0]?.path).toBe('/api/v1/cards/card_test_1/topup');
-    expect(sent[0]?.body).toEqual({ amount: '20.000000', pay_currency: 'balance', network: 'polygon' });
+    expect(sent[0]?.body).toEqual({ amount: '20.000000', pay_currency: 'usdttrc20', network: 'trc20' });
     expect(sent[0]?.headers['x-idempotency-key']).toBe('order_1');
   });
 
@@ -189,12 +253,52 @@ describe('izipay live adapter (sandbox shapes)', () => {
     expect(s.headers.authorization).toBe('Bearer test-key-not-real');
   });
 
-  test('the float is the izipay account balance', async () => {
-    answer = () => ok({ account_balance: { balance_usd: '25.5', sandbox: true } });
-    expect(await floatReady(20_000_000n)).toEqual({ ok: true });
-    expect(await floatReady(30_000_000n)).toEqual({ ok: false, reason: 'FLOAT_LOW' });
-    answer = () => ({ status: 503, body: {} });
-    expect(await floatReady(1_000_000n)).toEqual({ ok: false, reason: 'FLOAT_UNKNOWN' });
+  test('BACKLOG 111 + owner 2026-12-09: Apple Pay stays offered, is paid by the same Relay invoice, falls back when refused', async () => {
+    // closed only for izipay maintenance: still selectable
+    expect(cardSettings.cardTypes).toContain('mastercard_applepay');
+    const payment = {
+      payment_id: 'pay_ap',
+      pay_address: '0x1234567890abcdef1234567890abcdef12345678',
+      pay_amount: '10',
+      pay_currency: 'usdtbsc',
+      expires_at: '2030-01-01T00:00:00Z',
+    };
+    answer = () => ok({ card_id: 'card_ap', issue_status: 'pending_payment', payment }, 201);
+    const c = await izipayAdapter.createCard('acct', 'key_ap', 'mastercard_applepay');
+    expect(sent[0]?.body).toMatchObject({ card_type: 'mastercard_applepay', pay_currency: 'usdtbsc' });
+    expect(c.invoice?.network).toBe('bsc');
+    // izipay refuses the type during maintenance: the CARD_TYPE_UNAVAILABLE code the service falls back on
+    answer = () => fail(403, 'CARD_TYPE_UNAVAILABLE');
+    const e = await izipayAdapter.createCard('acct', 'key_ap2', 'mastercard_applepay').catch((x) => x);
+    expect((e as ProviderError).code).toBe('CARD_TYPE_UNAVAILABLE');
+    // an Apple Pay card's top-up is the same Tron invoice, with the same 2.5% fee line
+    expect(supplierFeeOf(20_000_000n).feeBps).toBe(250);
+  });
+
+  test('BACKLOG 111: the payer is the settlement wallet USDC on Elysium, never the izipay balance', async () => {
+    const saved = { ...payDeps };
+    const payer = '0x5e771e0000000000000000000000000000005e77' as const;
+    try {
+      Object.assign(payDeps, {
+        payerAddress: () => payer,
+        settlement: async () => payer,
+        usdcBalance: async () => 25_500_000n,
+      });
+      expect(await payerReady(20_000_000n)).toEqual({ ok: true });
+      expect(await payerReady(30_000_000n)).toEqual({ ok: false, reason: 'PAYER_LOW' });
+      payDeps.settlement = async () => '0x0000000000000000000000000000000000000bad';
+      expect(await payerReady(1n)).toEqual({ ok: false, reason: 'PAYER_NOT_SETTLEMENT' });
+      payDeps.settlement = async () => {
+        throw new Error('rpc down');
+      };
+      expect(await payerReady(1n)).toEqual({ ok: false, reason: 'PAYER_UNKNOWN' });
+      payDeps.payerAddress = () => null;
+      expect(await payerReady(1n)).toEqual({ ok: false, reason: 'PAYER_NOT_CONFIGURED' });
+      // no izipay call at all: GET /balance is never read
+      expect(sent).toHaveLength(0);
+    } finally {
+      Object.assign(payDeps, saved);
+    }
   });
 
   test('every documented webhook event is a handled type', () => {

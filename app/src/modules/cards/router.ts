@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { accountLimitKey, authedProcedure, freshProcedure, limit, t } from '../../api/trpc';
+import { issuePlan } from '../reload/plan';
 import {
   cardCodes,
   cardDetails,
@@ -27,6 +28,15 @@ export const cardRouter = t.router({
   get: authedProcedure.query(({ ctx }) => getCard(ctx.session.accountId)),
   /** Card types offered at issue (IZIPAY_CARD_TYPES) and the default. */
   types: authedProcedure.query(() => cardTypeOptions()),
+  /** BACKLOG 111 rule 3: card issue price = izipay issue fee + the live Relay fee that pays its invoice (USD micros). */
+  issueQuote: authedProcedure.query(async () => {
+    const q = await issuePlan();
+    return {
+      issueFee: q.issueFeeMicros.toString(),
+      relayFee: q.relayFeeMicros.toString(),
+      total: q.totalMicros.toString(),
+    };
+  }),
   /**
    * R14 + BACKLOG 108: card number, expiry and CVV of the caller's own card. Fresh passkey assertion; the answer is
    * never cached, stored or logged.

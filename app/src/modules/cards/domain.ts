@@ -74,17 +74,65 @@ export function parseProviderJson(raw: string): unknown {
   );
 }
 
-/** A supplier invoice for a live reload (paid from the operator float). */
-export type StoredInvoice = { paymentId: string; payAddress: string; payAmount: string; payCurrency: string };
+/** izipay pay_currency per invoice network (the base project's PAY_CURRENCY; BACKLOG 111). */
+export const PAY_CURRENCY = { bsc: 'usdtbsc', tron: 'usdttrc20' } as const;
+export type InvoiceNetwork = keyof typeof PAY_CURRENCY;
+const NETWORK_ALIASES: Record<InvoiceNetwork, string[]> = {
+  tron: ['tron', 'trc20', 'trx'],
+  bsc: ['bsc', 'bep20', 'bnb', 'bnbsmartchain', 'binancesmartchain', 'bnbchain'],
+};
+const CURRENCY_ALIASES: Record<InvoiceNetwork, string[]> = {
+  tron: ['usdttrc20', 'usdttron', 'usdt'],
+  bsc: ['usdtbsc', 'usdtbep20', 'usdt'],
+};
+const code = (v: string) => v.toLowerCase().replace(/[^a-z0-9]/g, '');
 
-export function normalizeInvoice(value: unknown): StoredInvoice | null {
-  const data = record(value);
-  const paymentId = identifier(data.payment_id);
-  const payAddress = str(data.pay_address, 128);
+/**
+ * A per-card izipay crypto invoice (BACKLOG 111), paid through Relay from Elysium USDC. Stored with the operation and
+ * never regenerated.
+ */
+export type StoredInvoice = {
+  paymentId: string;
+  payAddress: string;
+  payAmount: string;
+  payCurrency: string;
+  network: InvoiceNetwork;
+  /** ISO time; null when izipay did not say (then the payer refuses: it cannot prove the invoice is still open). */
+  expiresAt: string | null;
+};
+
+/**
+ * Reads the invoice of an issue or top-up answer ({payment:{...}} or flat). Null when any field is missing; throws when
+ * izipay answers another network or currency than requested (an address for one chain is never paid on another).
+ */
+export function normalizeInvoice(value: unknown, network: InvoiceNetwork): StoredInvoice | null {
+  const root = record(value);
+  const nested = record(root.payment ?? root.invoice);
+  const data = Object.keys(nested).length ? nested : root;
+  const currency = str(data.pay_currency, 32);
+  const providerNetwork = str(data.network, 32);
+  if (
+    (currency && !CURRENCY_ALIASES[network].includes(code(currency))) ||
+    (providerNetwork && !NETWORK_ALIASES[network].includes(code(providerNetwork)))
+  )
+    throw new Error('Invoice network mismatch');
+  const paymentId = identifier(data.payment_id ?? root.payment_id);
+  const payAddress = str(data.deposit_address ?? data.pay_address, 128);
   const payAmount = decimal(data.pay_amount);
-  const payCurrency = str(data.pay_currency, 16);
-  if (!paymentId || !payAddress || !payAmount || !payCurrency) return null;
-  return { paymentId, payAddress, payAmount, payCurrency };
+  if (!currency || !paymentId || !payAddress || !payAmount) return null;
+  const okAddress =
+    network === 'bsc'
+      ? /^0x[0-9a-fA-F]{40}$/.test(payAddress)
+      : /^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(payAddress);
+  if (!okAddress) throw new Error('Invoice address is not a valid address for its network');
+  return {
+    paymentId,
+    payAddress,
+    payAmount,
+    payCurrency: PAY_CURRENCY[network],
+    network,
+    expiresAt: iso(data.expires_at ?? root.expires_at),
+  };
 }
 
 export function normalizeCard(value: unknown) {

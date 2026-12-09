@@ -34,9 +34,16 @@ vendors, the Hyperliquid and Elysium chains themselves, Kyber's router, and thir
   `credited` answer before sending USDC to the settlement address. Card numbers and CVV never reach the backend:
   `card.secrets` returns the supplier's hosted reveal link (fresh passkey, `cache-control: no-store`), and a test
   greps the database, Redis and logs of a full card and reload run for 13 to 19 digit runs.
-- Operator float (settlement address). Each `fill` sends the order amount to it; the float pays the supplier's
-  invoice. Live invoice payment is not wired in this build: with `IZIPAY_MODE=live` the filler refuses with
-  `FLOAT_PAYER_NOT_CONFIGURED` and every order refunds (runbook 11).
+- Settlement wallet (BACKLOG 111). Each `fill` sends the order amount to ReloadEscrow's fixed settlement address. Live
+  card issue and top-up ask izipay for a per-card crypto invoice (issue: BSC USDT, top-up: Tron USDT) and the settlement
+  key (`SETTLEMENT_PRIVATE_KEY`) pays it through Relay from its USDC on Elysium (chain-facts F37), never from the izipay
+  account balance, with no fallback to it. The payer must be the escrow's `settlement()` address. The Relay quote is
+  EXACT_OUTPUT to the invoice payAddress and is refused unless the output covers the invoice, the input fits inside
+  the order amount, the recipient matches exactly (Tron base58 is case-sensitive), and the deposit and its order bind
+  to that recipient. An expired invoice, a short quote or a Relay refund skips the fill and the order refunds the user
+  at its deadline; Relay returns refunded USDC to the settlement address. Payments are idempotent per izipay
+  paymentId; a send whose outcome is unknown is never retried (alert, ops reconcile). The izipay sandbox key keeps
+  the sandbox confirm path (`pay_currency: "balance"`, fake money), chosen by the key prefix alone.
 - Price quotes (Kyber): the reward runner's swaps are guarded off chain (todo 14, see "Reward runner" below): no
   swap without two verified pools agreeing within 1% over a 60-300 s TWAP, and the router's `minReturnAmount` is
   set from that TWAP minus 50 bps, never from Kyber's quote. HyvrBurner's own checks are unchanged: `minHyvrOut > 0`,
@@ -419,7 +426,8 @@ from a team-group admin into the off-chain launch steps, once. Runbook 24 (owner
 | ReloadEscrow filler key stolen | The filler must be a hot key to fill reloads within 15 minutes | It can only fill Open orders early (money still goes to the fixed settlement address and fee splitter) and bind new cardRefs; it cannot redirect funds or block refunds. The guardian Safe pauses `open`; a new escrow is deployed (no setter by design) |
 | ReloadEscrow filler key lost | No setter by design | Every Open order refunds to its opener after the 15-minute timeout; deploy a new escrow |
 | Supplier credits a reload after its order refunded (late credit) | The supplier settles on its own clock; the escrow's 15 min deadline is final | The filler stops polling 120 s before the deadline and never fills late; a credit seen after a refund writes `risk_events` `float_loss` and alerts ops; the user is never clawed back. Loss bounded by one order (250 USDC) |
-| Float below the next order | The float is topped up by the owner (runbook 11) | The filler skips (`float_low`) and alerts; the order refunds in full |
+| Settlement USDC below the next order | The first reloads need settlement USDC before their own fills replenish it (runbook 11) | The filler skips (`PAYER_LOW`) and alerts; the order refunds in full |
+| Relay quote short, invoice expired, or Relay refunds (BACKLOG 111) | Relay prices move; izipay invoices expire | The filler skips with the code (`QUOTE_SHORT`, `INVOICE_EXPIRED`, `RELAY_REFUNDED`); the order is never filled and refunds; refunded USDC returns to settlement. The status page shows in-flight Relay payments |
 | Mock supplier in production | Launch default until the team confirms izipay (BACKLOG 7) | The filler never fills in production with `IZIPAY_MODE=mock` (logged at boot), so no user USDC moves to the float against a pretend card |
 | Swap executor or reserve bridge key stolen (audit independent-1 L1) | Both are hot destinations of `RewardVault.draw`: swaps and bridging run off chain for the 2-day life, so there is no on-chain price guard on the swap | The loss is bounded by what the runner has drawn to that key and not yet spent: at most `maxDrawPerDay` (2,000 USDC) a UTC day across all routes, `maxBridgePerDay` (500 USDC) for the bridge. The runner draws only what the day's run needs, so the keys hold little between runs; the guardian Safe pauses `draw`. Destinations are immutable, so a leaked key means a new vault |
 | RewardVault runner key stolen | The runner must be a hot key to post daily reward runs | It can draw at most `maxDrawPerDay` (2,000 USDC) per UTC day, and only to the three fixed destinations (distributor, swap executor, reserve bridge); it cannot choose a recipient. The guardian Safe pauses `draw` |

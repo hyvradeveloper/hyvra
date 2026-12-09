@@ -144,6 +144,7 @@ export function ReloadView({ account, refresh, online }: PanelProps) {
       <div className="detail-line"><span>{S.quoteTotal}</span><strong>{toDisplay(quote.total)} USDC</strong></div>
       {quote.amountOnCard !== undefined && <>
         <div className="detail-line"><span>{S.quoteCardFee} ({(quote.cardFeeBps ?? 0) / 100}%)</span><strong>{toDisplay(quote.cardFee ?? "0")} {S.usd}</strong></div>
+        {quote.relayFee !== undefined && quote.relayFee !== "0" && <div className="detail-line" data-relay-fee><span>{S.quoteRelayFee}</span><strong>{toDisplay(quote.relayFee)} USDC</strong></div>}
         <div className="detail-line"><span>{S.quoteNetworkFee}</span><strong>{toDisplay(quote.networkFee ?? "0")} {S.usd}</strong></div>
         <div className="detail-line" data-on-card><span>{S.quoteOnCard}</span><strong>{toDisplay(quote.amountOnCard)} {S.usd}</strong></div></>}
       {noGas && <p className="field-note">{S.youPayGas}</p>}

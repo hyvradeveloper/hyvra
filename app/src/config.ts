@@ -168,10 +168,15 @@ const envSchema = z
           .array(z.enum(['mastercard_online', 'mastercard_applepay', 'visa_online', 'mastercard_5556']))
           .min(1),
       ),
-    /** izipay top-up fee in basis points, taken from the top-up amount (2026-12-09: 3%). Shown in the reload quote. */
-    IZIPAY_TOPUP_FEE_BPS: z.coerce.number().int().min(0).max(2000).default(300),
-    /** Top-up network fee bucket (sandbox 2026-12-09: omitted means trc20 at $2; bsc/polygon are $0.10). */
-    IZIPAY_TOPUP_NETWORK: z.enum(['trc20', 'bsc', 'polygon', 'eth']).default('polygon'),
+    /** izipay top-up fee in basis points, taken from the top-up amount (live plan 2026-12-09: Visa and Apple Pay 2.5%). */
+    IZIPAY_TOPUP_FEE_BPS: z.coerce.number().int().min(0).max(2000).default(250),
+    /**
+     * Top-up invoice network (BACKLOG 111): the top-up is paid by a per-card crypto invoice through Relay, on Tron USDT
+     * as the base project does (izipay network fee trc20 $2; bsc $0.10). Never the izipay account balance.
+     */
+    IZIPAY_TOPUP_NETWORK: z.enum(['trc20', 'bsc']).default('trc20'),
+    /** izipay card issue price (live plan 2026-12-09: online card $10), paid by a BSC USDT invoice through Relay. */
+    IZIPAY_ISSUE_FEE_MICROS: micros(10_000_000n),
     IZIPAY_API_KEY: z.string().default(''),
     IZIPAY_API_SECRET: z.string().default(''),
     IZIPAY_WEBHOOK_SECRET: z.string().default(''),
@@ -181,8 +186,16 @@ const envSchema = z
     FILL_MIN_REMAINING_SEC: z.coerce.number().int().min(180).max(900).default(600),
     /** Card transaction and balance pulls per 60 s pass (KEEP-3). */
     CARD_SYNC_MAX_PER_PASS: z.coerce.number().int().min(1).max(500).default(50),
-    /** Live izipay invoices are paid from this float wallet. Empty: live invoices are refused and orders refund. */
-    FLOAT_PAYER_ADDRESS: optionalAddress,
+    /**
+     * BACKLOG 111: hot key of ReloadEscrow's fixed `settlement` address. It pays each live izipay invoice through Relay
+     * from the escrow-released USDC on Elysium (never the izipay account balance). Empty: live invoices are refused and
+     * the orders refund.
+     */
+    SETTLEMENT_PRIVATE_KEY: optionalHexKey32,
+    /** Price-move headroom added to the live Relay fee in the reload quote (micros); unused headroom stays with settlement. */
+    RELAY_PAY_HEADROOM_MICROS: micros(50_000n),
+    /** Most Relay may take to pay a card issue invoice (micros above the issue price); a dearer quote refuses the issue. */
+    RELAY_ISSUE_MAX_FEE_MICROS: micros(2_000_000n),
 
     // Todo 13: reward engine (eligible spend, tiers, scaling, mixes). Rule zero: daily runs, caps fixed at deploy.
     /** Base cashback in bps of eligible spend (spec 1.0%). */
@@ -394,6 +407,7 @@ const SECRET_KEYS = [
   'IZIPAY_API_SECRET',
   'IZIPAY_WEBHOOK_SECRET',
   'FILLER_PRIVATE_KEY',
+  'SETTLEMENT_PRIVATE_KEY',
   'AUTORELOAD_KEY_ENC_KEY',
   // todo 14
   'RUNNER_PRIVATE_KEY',

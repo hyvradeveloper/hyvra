@@ -14,7 +14,9 @@ export type CardCodes = { codes: { code: string; kind: string | null; receivedAt
 export type Me = { accountId: string; address: Hex; number: string | number | null; tier: number; frozen: boolean };
 export type QuoteView = { amount: string; fee: string; total: string; capLeftAccountDay: string; capLeftGlobalDay: string; deadlineSec: number; sponsored: boolean;
   /** BACKLOG 108: izipay top-up lines in USD micros (fee_pct as basis points, fee_usd, network_fee, amount_on_card). */
-  cardFeeBps?: number; cardFee?: string; networkFee?: string; amountOnCard?: string };
+  cardFeeBps?: number; cardFee?: string; networkFee?: string; amountOnCard?: string;
+  /** BACKLOG 111: the izipay top-up and the Relay fee that pays its invoice (USD micros, live quote). */
+  topup?: string; relayFee?: string };
 /** What every money call returns before the passkey signs it (account.prepare, reload.build, autoreload.set, pay.build). */
 /** The sponsor/gate notice a build returns: a machine code and the server's own message. */
 export type BuildNotice = { code: string; message: string };
@@ -59,6 +61,8 @@ export type StatusPublic = {
   escrow: { openOrders: number; openUsdc: string; at: string; stale?: true };
   caps: { perReload: string; perAccountDay: string; globalDay: string; globalDayLeft: string; stale?: true };
   sponsor: { leftToday: string };
+  /** BACKLOG 111: izipay invoices sent through Relay and not yet settled. */
+  relayPayments?: { inFlight: number; usdcIn: string };
   /** The $HYVR token address once the team has set it; null before. */
   token: { address: string | null };
   /** Seconds since the indexer's last pass; -1 when it has never run. */

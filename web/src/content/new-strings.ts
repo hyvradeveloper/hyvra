@@ -35,6 +35,7 @@ export const S = {
   quoteCardFee: "Card top-up fee", // pending team OK (BACKLOG 108)
   quoteNetworkFee: "Card network fee", // pending team OK (BACKLOG 108)
   quoteOnCard: "Amount on card", // pending team OK (BACKLOG 108)
+  quoteRelayFee: "Bridge fee (Relay)", // pending team OK (BACKLOG 111)
   usd: "USD", // pending team OK (BACKLOG 108)
   confirmReload: "Confirm reload", // pending team OK
   // account
@@ -107,6 +108,7 @@ export const S = {
   statusEpoch: "Epoch", // pending team OK
   statusRunState: "Run status", // pending team OK
   statusEscrow: "Reloads in progress", // pending team OK
+  statusRelay: "Card payments in flight (Relay)", // pending team OK (BACKLOG 111)
   statusPerAccountDay: "Per account per day", // pending team OK
   statusGlobalDay: "All accounts per day", // pending team OK
   statusGlobalLeft: "All accounts left today", // pending team OK

@@ -47,6 +47,9 @@ import { getRedis } from '../../lib/redis';
 import type { Escrow, EscrowLimits, EscrowOrder } from '../reload/escrow';
 import { feeOf } from '../reload/quote';
 
+/** The fake escrow's settlement address (the invoice payer in tests). */
+export const FAKE_SETTLEMENT = '0x5e771e0000000000000000000000000000005e77' as const;
+
 export function fakeEscrow() {
   const state = {
     now: 1_800_000_000n,
@@ -87,6 +90,7 @@ export function fakeEscrow() {
     usedAccountDay: async (account) => state.usedAccount.get(account.toLowerCase()) ?? 0n,
     usedGlobalDay: async () => state.usedGlobal,
     usdc: async () => usdcAddress,
+    settlement: async () => FAKE_SETTLEMENT,
     nextId: async () => state.nextId,
     order: async (id) =>
       state.orders.get(id) ?? {
