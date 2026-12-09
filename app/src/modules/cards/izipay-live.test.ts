@@ -85,10 +85,10 @@ describe('izipay live adapter (sandbox shapes)', () => {
     cardSettings.apiKey = 'izpk_test_not_real';
     answer = () => cardBody('7450');
     await izipayAdapter.createCard('acct', 'key_1');
-    expect((sent[0]?.body as { pay_currency: string }).pay_currency).toBe('balance');
+    expect(sent[0]?.body).toMatchObject({ pay_currency: 'balance' });
     answer = () => ok({ topup_id: 'ctopup_1', status: 'credited' }, 201);
     await izipayAdapter.reloadCard('card_test_1', 20_000_000n, 'order_1');
-    expect((sent[1]?.body as { pay_currency: string }).pay_currency).toBe('balance');
+    expect(sent[1]?.body).toMatchObject({ pay_currency: 'balance' });
   });
 
   test('BACKLOG 111: a live issue waiting on payment returns its BSC invoice; a wrong-network invoice is refused', async () => {
