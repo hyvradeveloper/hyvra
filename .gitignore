@@ -23,3 +23,4 @@ app/deployments/31337.json
 # Python bytecode (token-ca and CI script tests)
 __pycache__/
 .pytest_cache/
+app/.usage-proof/

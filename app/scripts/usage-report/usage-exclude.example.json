@@ -1,0 +1,5 @@
+{
+  "_about": "Shape only. The real file is PRIVATE: ~/.config/hyvra/usage-exclude.json (never committed). wallets = every team address that can appear as an account in a user-facing event: deployer, owner, filler, keeper, relayer, bots, the owner's own test smart accounts (from docs/runbooks/wallets-and-funding.md). ips = our own public IPv4 and IPv6 (curl -s https://api.ipify.org; curl -s https://api64.ipify.org) plus the server's own.",
+  "wallets": [],
+  "ips": []
+}
