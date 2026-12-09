@@ -22,6 +22,7 @@ export const baseHandlers = (): Record<string, Handler> => ({
   "auth.me": () => fixtureAccount().me,
   "auth.session": () => ({ signedIn: true, me: fixtureAccount().me }),
   "card.get": () => fixtureAccount().card,
+  "card.types": () => ({ types: ["mastercard_online", "mastercard_applepay"], defaultType: "mastercard_online" }),
   "autoreload.get": () => fixtureAccount().autoreload,
   "account.get": () => recordedAccountGet,
   "rewards.menu": () => [

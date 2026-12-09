@@ -4,7 +4,8 @@ import { reloadOrders } from '../../db/schema';
 import type { AppError } from '../../lib/errors';
 import { closeRedis } from '../../lib/redis';
 import { seedRefund } from '../accounts/testkit';
-import { clearCardKeys, fakeEscrow, seedCard } from '../cards/testkit';
+import { cardSettings } from '../cards/settings';
+import { clearCardKeys, fakeEscrow, resetCardSettings, seedCard } from '../cards/testkit';
 import { setEscrow } from './escrow';
 import { feeOf, quoteDeps, quoteReload } from './quote';
 
@@ -102,5 +103,32 @@ test('BACKLOG 61: the quote says unsponsored when the build would hit the reload
     expect(await savedSponsored(accountId, new Date(Date.now() + 2 * 3600_000))).toBe(true);
   } finally {
     quoteDeps.gasPrice = savedGas;
+  }
+});
+
+test('BACKLOG 108: the quote carries izipay 3% + network fee and the amount on card (sandbox: 20 -> 19.30 on polygon)', async () => {
+  const { accountId } = await seedCard(t.db);
+  f.state.feeBps = 150;
+  const q = await quoteReload(accountId, 20_000_000n);
+  expect(q.feeMicros).toBe(300_000n); // Hyvra 1.5%
+  expect(q.totalMicros).toBe(20_300_000n);
+  expect(q.supplier).toEqual({
+    feeBps: 300,
+    feeMicros: 600_000n,
+    networkFeeMicros: 100_000n,
+    onCardMicros: 19_300_000n,
+  });
+});
+
+test('BACKLOG 108: live mode refuses a reload under izipay $5 minimum in the quote', async () => {
+  const { accountId } = await seedCard(t.db);
+  f.state.limits = { ...f.state.limits, minReload: 1_000_000n };
+  try {
+    cardSettings.mode = 'live';
+    const err = await refusal(quoteReload(accountId, 4_990_000n));
+    expect(err.message).toBe('The smallest reload is 5 USDC.');
+    expect((await quoteReload(accountId, 5_000_000n)).supplier.onCardMicros).toBe(4_750_000n);
+  } finally {
+    resetCardSettings();
   }
 });

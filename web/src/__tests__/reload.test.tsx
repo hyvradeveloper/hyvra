@@ -19,6 +19,18 @@ async function quote(amount: string) { renderTabWith(); type(/Amount/, amount); 
 function renderTabWith() { return renderTab("cards"); }
 
 describe("reload", () => {
+  it("BACKLOG 108: the quote shows Hyvra's fee and izipay's 3% + network fee and the amount on card, as the server answers", async () => {
+    // the server's numbers for 20 USDC on polygon (izipay sandbox: fee 0.60, network 0.10, on card 19.30)
+    fakeApi({ ...reloadHandlers(() => "open"), "reload.quote": () => ({ ...quoteOf("20000000"), cardFeeBps: 300, cardFee: "600000", networkFee: "100000", amountOnCard: "19300000" }) });
+    await quote("20.00");
+    await waitFor(() => screen.getByText(S.confirmReload));
+    expect(screen.getByText("0.30 USDC")).toBeTruthy();
+    expect(screen.getByText(`${S.quoteCardFee} (3%)`)).toBeTruthy();
+    expect(screen.getByText("0.60 USD")).toBeTruthy();
+    expect(screen.getByText("0.10 USD")).toBeTruthy();
+    expect(screen.getByText(S.quoteOnCard)).toBeTruthy();
+    expect(screen.getByText("19.30 USD")).toBeTruthy();
+  });
   it("filled: quote, build with the exact quoted amount, sign, poll to filled", async () => {
     const calls = fakeApi(reloadHandlers(() => "filled"));
     await quote("100.00");

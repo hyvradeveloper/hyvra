@@ -211,6 +211,11 @@ export const provider = {
     return request('POST', `/sandbox/${path}`, rawBody);
   },
   card: (id: string, live = false) => request('GET', cardPath(id) + (live ? '?live=1' : '')),
+  cards: () => request('GET', '/cards?page=1&limit=20'),
+  /** Latest card OTP (3DS / sign-in code izipay would email the cardholder). Never logged or stored. */
+  otp: (id: string) => request('GET', `${cardPath(id)}/otp`),
+  /** Apple Pay activation code (mastercard_applepay cards only). Never logged or stored. */
+  applePayCode: (id: string) => request('GET', `${cardPath(id)}/apple-pay-code`),
   transactions: (id: string, offset: number) =>
     request('GET', `${cardPath(id)}/transactions?limit=100&offset=${Math.max(0, Math.floor(offset))}`),
 };

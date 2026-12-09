@@ -17,6 +17,8 @@ export const cardSettings = {
   accountRef: config.IZIPAY_ACCOUNT_REF,
   cardholderEmail: config.IZIPAY_CARDHOLDER_EMAIL,
   cardType: config.IZIPAY_CARD_TYPE as string,
+  cardTypes: [...config.IZIPAY_CARD_TYPES] as string[],
+  topupFeeBps: config.IZIPAY_TOPUP_FEE_BPS,
   topupNetwork: config.IZIPAY_TOPUP_NETWORK as string,
   requestTimeoutMs: 12_000,
   nodeEnv: config.NODE_ENV as string,

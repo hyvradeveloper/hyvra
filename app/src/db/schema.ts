@@ -77,6 +77,17 @@ export const cards = pgTable('cards', {
   last4: char('last4', { length: 4 }),
 });
 
+/**
+ * BACKLOG 108: the izipay card_type actually issued, one row per card (kept beside `cards` so the spec section 8 table
+ * stays exactly as specified). A card without a row predates the choice and is the default type.
+ */
+export const cardTypes = pgTable('card_types', {
+  cardId: uuid('card_id')
+    .primaryKey()
+    .references(() => cards.id),
+  cardType: text('card_type').notNull(),
+});
+
 export const RELOAD_STATUS = ['open', 'filled', 'refunded'] as const;
 export const reloadOrders = pgTable(
   'reload_orders',

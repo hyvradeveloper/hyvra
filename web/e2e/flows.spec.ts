@@ -188,13 +188,15 @@ test("R7 card-details", async ({ s }) => {
   await s.page.getByRole("button", { name: "Show card details" }).click();
   const r = await resp;
   expect(r.headers()["cache-control"] ?? "").toContain("no-store");
-  await expect(s.page.getByRole("link", { name: "Open card details" })).toBeVisible();
+  // BACKLOG 108: number, expiry and CVV inline (mock supplier: fake test values)
+  await expect(s.page.locator("[data-card-details]")).toContainText("Card number");
   await expect(s.page.getByRole("button", { name: "Hide card details" })).toBeVisible();
+  expect(await s.page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }))).not.toContain("2221");
   await s.shot("details-shown");
   await s.openTab("Activity");
   await s.openTab("Virtual card");
   await expect(s.page.getByRole("button", { name: "Show card details" })).toBeVisible();
-  await expect(s.page.getByRole("link", { name: "Open card details" })).toHaveCount(0);
+  await expect(s.page.locator("[data-card-details]")).toHaveCount(0);
   await s.shot("details-gone-after-tab-change");
 });
 

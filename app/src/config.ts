@@ -146,10 +146,30 @@ const envSchema = z
       .default('default'),
     /** Live issue needs cardholder_email (required by izipay); one operator inbox for every card. Empty: issue refused. */
     IZIPAY_CARDHOLDER_EMAIL: z.string().max(254).default(''),
-    /** izipay card_type for new cards (mastercard_applepay is closed: 403 CARD_TYPE_UNAVAILABLE). */
+    /** Default izipay card_type for new cards, and the fallback when a chosen type is refused (403 CARD_TYPE_UNAVAILABLE). */
     IZIPAY_CARD_TYPE: z
       .enum(['mastercard_online', 'visa_online', 'mastercard_5556'])
       .default('mastercard_online'),
+    /**
+     * BACKLOG 108: card types a user may pick at issue (team: Apple Pay AND Mastercard online). mastercard_applepay was
+     * closed in the sandbox (403 CARD_TYPE_UNAVAILABLE); a refused pick falls back to IZIPAY_CARD_TYPE.
+     */
+    IZIPAY_CARD_TYPES: z
+      .string()
+      .default('mastercard_online,mastercard_applepay')
+      .transform((value) =>
+        value
+          .split(',')
+          .map((part) => part.trim())
+          .filter(Boolean),
+      )
+      .pipe(
+        z
+          .array(z.enum(['mastercard_online', 'mastercard_applepay', 'visa_online', 'mastercard_5556']))
+          .min(1),
+      ),
+    /** izipay top-up fee in basis points, taken from the top-up amount (2026-12-09: 3%). Shown in the reload quote. */
+    IZIPAY_TOPUP_FEE_BPS: z.coerce.number().int().min(0).max(2000).default(300),
     /** Top-up network fee bucket (sandbox 2026-12-09: omitted means trc20 at $2; bsc/polygon are $0.10). */
     IZIPAY_TOPUP_NETWORK: z.enum(['trc20', 'bsc', 'polygon', 'eth']).default('polygon'),
     IZIPAY_API_KEY: z.string().default(''),

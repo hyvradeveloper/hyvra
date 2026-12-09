@@ -7,7 +7,10 @@ import { AppError } from '../../lib/errors';
 import { publicClient } from '../../lib/viem';
 import { reloadOpenRefusal } from '../accounts/reloadGate';
 import { hypePrice, sponsorAllowed } from '../accounts/sponsor';
+import { IZIPAY_MIN_TOPUP_MICROS } from '../cards/adapter';
 import { microsToDecimal } from '../cards/domain';
+import { supplierFeeOf } from '../cards/fees';
+import { cardSettings } from '../cards/settings';
 import { requireEscrow, utcDayOf } from './escrow';
 
 export const DEADLINE_SEC = 900 as const;
@@ -19,6 +22,11 @@ export type ReloadQuote = {
   capLeftGlobalDay: bigint;
   deadlineSec: typeof DEADLINE_SEC;
   sponsored: boolean;
+  /**
+   * BACKLOG 108: izipay's own top-up lines, taken from `amount` after Hyvra's fee (3% + network fee). The card gets
+   * `onCardMicros`; the filler checks izipay's answer against these (quote equals execution).
+   */
+  supplier: { feeBps: number; feeMicros: bigint; networkFeeMicros: bigint; onCardMicros: bigint };
 };
 
 /** The escrow's fee rule, ceil(amount * bps / 1e4). Only a cross-check: the quote's fee is the contract's own view. */
@@ -102,8 +110,20 @@ export async function quoteReload(
       503,
       caps,
     );
+  const { network: _network, ...supplier } = supplierFeeOf(amountMicros);
+  // izipay refuses a top-up under $5 (live): the filler would refund it, so the quote says so up front
+  if (cardSettings.mode === 'live' && amountMicros < IZIPAY_MIN_TOPUP_MICROS)
+    throw new AppError(
+      'VALIDATION',
+      `The smallest reload is ${usdc(IZIPAY_MIN_TOPUP_MICROS)} USDC.`,
+      400,
+      caps,
+    );
+  if (supplier.onCardMicros <= 0n)
+    throw new AppError('VALIDATION', 'This amount does not cover the card top-up fees.', 400, caps);
   return {
     amountMicros,
+    supplier,
     feeMicros: q.fee,
     totalMicros: q.total,
     capLeftAccountDay,

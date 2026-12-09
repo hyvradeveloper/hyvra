@@ -12,11 +12,18 @@ import {
   sha256,
   str,
 } from './domain';
+import { type SupplierFee, supplierFeeFromResponse, supplierFeeOf } from './fees';
 import { ProviderError, provider } from './provider';
 import { assertWritesAllowed, cardSettings, providerScope } from './settings';
 
 export type { CardTxn, StoredInvoice };
 export type ReloadState = 'credited' | 'pending' | 'rejected';
+/** Full card number, expiry and CVV (BACKLOG 108). Never stored, cached or logged. */
+export type CardDetails = { number: string; expMonth: string; expYear: string; cvv: string };
+/** A card code (email OTP or Apple Pay code). Never stored, cached or logged. */
+export type CardCode = { code: string; kind: string | null; receivedAt: string | null };
+export type CardCodes = { codes: CardCode[]; windowMinutes: number | null };
+export const APPLEPAY_TYPE = 'mastercard_applepay';
 
 /** Spec section 2 method list. izipay implements it over HTTPS; the mock implements it fully in Redis. */
 export interface CardAdapter {
@@ -24,6 +31,7 @@ export interface CardAdapter {
   createCard(
     accountId: string,
     idempotencyKey: string,
+    cardType?: string,
   ): Promise<{ providerCardId: string; last4: string | null; status: 'issued' | 'pending' }>;
   /** Issue state of a card created as pending (izipay live: paid_pending_issue, then issued 30-90 s later). */
   cardStatus?(
@@ -33,13 +41,23 @@ export interface CardAdapter {
     providerCardId: string,
     amountMicros: bigint,
     idempotencyKey: string,
-  ): Promise<{ providerRef: string; state: ReloadState; invoice?: StoredInvoice }>;
+  ): Promise<{
+    providerRef: string;
+    state: ReloadState;
+    invoice?: StoredInvoice;
+    /** The supplier's own fee lines for this top-up, when it answers them (quote equals execution check). */
+    supplier?: Omit<SupplierFee, 'network'>;
+  }>;
   reloadStatus(providerRef: string): Promise<ReloadState | 'unknown'>;
   getCardBalance(providerCardId: string): Promise<{ balanceMicros: bigint; at: Date }>;
   freezeCard(providerCardId: string): Promise<'frozen' | 'unsupported'>;
   unfreezeCard(providerCardId: string): Promise<'active' | 'unsupported'>;
   /** Never stored; the API answers it with `cache-control: no-store`. */
-  cardSecrets(providerCardId: string): Promise<{ hostedUrl?: string; encrypted?: string }>;
+  cardDetails(providerCardId: string): Promise<CardDetails>;
+  /** Recent email OTP codes (izipay GET /cards/{id}/otp, last window_minutes). */
+  cardOtp(providerCardId: string): Promise<CardCodes>;
+  /** Apple Pay code (izipay GET /cards/{id}/apple-pay-code; applepay cards only, live only). */
+  applePayCode(providerCardId: string): Promise<CardCodes>;
   /** Feeds card_txns. */
   transactions(providerCardId: string, offset: number): Promise<CardTxn[]>;
   refundUnused?(providerCardId: string): Promise<'ok' | 'unsupported'>;
@@ -49,6 +67,8 @@ export interface CardAdapter {
 
 /** Test controls for the mock supplier (in-process only). */
 export const mockControl = {
+  /** Card types the mock refuses with CARD_TYPE_UNAVAILABLE (izipay closed mastercard_applepay in the sandbox). */
+  unavailableTypes: new Set<string>(),
   /** State the next new reload gets; then it resets to 'credited'. */
   nextReloadState: 'credited' as ReloadState,
   freezeSupported: true,
@@ -58,6 +78,7 @@ export const mockControl = {
     this.nextReloadState = 'credited';
     this.freezeSupported = true;
     this.credits = 0;
+    this.unavailableTypes.clear();
   },
 };
 
@@ -74,11 +95,13 @@ async function mockCard(id: string): Promise<MockCard> {
 async function mockCredit(r: MockReload): Promise<void> {
   const redis = getRedis();
   const card = await mockCard(r.card);
-  card.balance = (BigInt(card.balance) + BigInt(r.amount)).toString();
+  // the mock stands in for izipay: the card gets the amount less izipay's fee lines, as the quote shows
+  const onCard = supplierFeeOf(BigInt(r.amount)).onCardMicros;
+  card.balance = (BigInt(card.balance) + onCard).toString();
   await redis.set(mk('card', r.card), JSON.stringify(card));
   const txn = {
     transaction_id: `rl_${r.providerRef}`,
-    amount: microsToDecimal(BigInt(r.amount)),
+    amount: microsToDecimal(onCard),
     is_credit: true,
     currency: 'USD',
     status: 'completed',
@@ -125,7 +148,9 @@ export async function mockSpend(
 
 export const mockAdapter: CardAdapter = {
   kind: 'mock',
-  async createCard(_accountId, idempotencyKey) {
+  async createCard(_accountId, idempotencyKey, cardType) {
+    if (cardType && mockControl.unavailableTypes.has(cardType))
+      throw new ProviderError('rejected', 'unavailable', 'CARD_TYPE_UNAVAILABLE');
     const redis = getRedis();
     const id = `mock_${sha256(`card:${idempotencyKey}`).slice(0, 24)}`;
     const digits = BigInt(`0x${sha256(id).slice(0, 8)}`)
@@ -142,7 +167,7 @@ export const mockAdapter: CardAdapter = {
     const existing = await redis.get(mk('reload', idempotencyKey));
     if (existing) {
       const r = JSON.parse(existing) as MockReload;
-      return { providerRef: r.providerRef, state: r.state };
+      return { providerRef: r.providerRef, state: r.state, ...mockSupplier(r) };
     }
     const state: ReloadState = card.frozen ? 'rejected' : mockControl.nextReloadState;
     mockControl.nextReloadState = 'credited';
@@ -156,7 +181,7 @@ export const mockAdapter: CardAdapter = {
       return this.reloadCard(providerCardId, amountMicros, idempotencyKey);
     await redis.set(mk('ref', r.providerRef), idempotencyKey);
     if (state === 'credited') await mockCredit(r);
-    return { providerRef: r.providerRef, state };
+    return { providerRef: r.providerRef, state, ...mockSupplier(r) };
   },
   async reloadStatus(providerRef) {
     const redis = getRedis();
@@ -182,16 +207,68 @@ export const mockAdapter: CardAdapter = {
     await getRedis().set(mk('card', providerCardId), JSON.stringify(card));
     return 'active';
   },
-  async cardSecrets(providerCardId) {
+  async cardDetails(providerCardId) {
+    const card = await mockCard(providerCardId);
+    // fake test values only (a 2-series Mastercard test range shape), never a real card
+    const h = sha256(`details:${providerCardId}`);
+    return {
+      number: `222100000000${card.last4}`,
+      expMonth: String((Number.parseInt(h.slice(0, 2), 16) % 12) + 1).padStart(2, '0'),
+      expYear: '2029',
+      cvv: String(Number.parseInt(h.slice(2, 6), 16) % 1000).padStart(3, '0'),
+    };
+  },
+  async cardOtp(providerCardId) {
     await mockCard(providerCardId);
-    // a hosted reveal page: the backend never sees a card number or CVV
-    return { hostedUrl: `https://cards.mock.invalid/reveal/${providerCardId}` };
+    const raw = await getRedis().lrange(mk('otp', providerCardId), 0, 9);
+    return { codes: raw.map((r) => JSON.parse(r) as CardCode), windowMinutes: 30 };
+  },
+  async applePayCode(providerCardId) {
+    await mockCard(providerCardId);
+    const raw = await getRedis().get(mk('apc', providerCardId));
+    return { codes: raw ? [JSON.parse(raw) as CardCode] : [], windowMinutes: null };
   },
   async transactions(providerCardId, offset) {
     const raw = await getRedis().lrange(mk('txns', providerCardId), offset, offset + 99);
     return raw.map((r) => normalizeTransaction(JSON.parse(r))).filter((t): t is CardTxn => t !== null);
   },
 };
+
+function mockSupplier(r: MockReload): { supplier?: Omit<SupplierFee, 'network'> } {
+  if (r.state !== 'credited') return {};
+  const { network: _n, ...supplier } = supplierFeeOf(BigInt(r.amount));
+  return { supplier };
+}
+
+/** Mock-only: a code arrives for the card (stands in for izipay's card.otp / sandbox otp). */
+export async function mockCode(
+  providerCardId: string,
+  code: string,
+  kind: 'payment_3ds' | 'apple_pay' = 'payment_3ds',
+): Promise<void> {
+  const row = JSON.stringify({ code, kind, receivedAt: new Date().toISOString() } satisfies CardCode);
+  if (kind === 'apple_pay') await getRedis().set(mk('apc', providerCardId), row);
+  else await getRedis().lpush(mk('otp', providerCardId), row);
+}
+
+/** izipay codes answer: {codes:[{code, kind, received_at}], window_minutes} (sandbox 2026-12-09), or one {code}. */
+export function normalizeCodes(value: unknown): CardCodes {
+  const data = record(value);
+  const list = Array.isArray(data.codes) ? data.codes : data.code !== undefined ? [data] : [];
+  const codes = list
+    .map((v) => {
+      const c = record(v);
+      const code = typeof c.code === 'string' || typeof c.code === 'number' ? String(c.code) : '';
+      if (!/^[A-Za-z0-9-]{3,16}$/.test(code)) return null;
+      const receivedAt = str(c.received_at ?? c.created_at ?? c.expires_at, 40);
+      return { code, kind: str(c.kind, 32), receivedAt };
+    })
+    .filter((c): c is CardCode => c !== null)
+    .sort((a, b) => (b.receivedAt ?? '').localeCompare(a.receivedAt ?? ''))
+    .slice(0, 10);
+  const minutes = Number(data.window_minutes);
+  return { codes, windowMinutes: Number.isFinite(minutes) && minutes > 0 ? minutes : null };
+}
 
 // ---------------------------------------------------------------- izipay (live; behind IZIPAY_MODE=live)
 
@@ -212,7 +289,7 @@ const RELOAD_STATES: Record<string, ReloadState> = {
 
 export const izipayAdapter: CardAdapter = {
   kind: 'izipay',
-  async createCard(_accountId, idempotencyKey) {
+  async createCard(_accountId, idempotencyKey, cardType) {
     assertWritesAllowed();
     // izipay requires cardholder_email; refuse before any I/O rather than spend a 400 (and a daily slot)
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cardSettings.cardholderEmail))
@@ -220,7 +297,7 @@ export const izipayAdapter: CardAdapter = {
     const data = await provider.issue(
       JSON.stringify({
         cardholder_email: cardSettings.cardholderEmail,
-        card_type: cardSettings.cardType,
+        card_type: cardType ?? cardSettings.cardType,
         client_card_ref: idempotencyKey,
         // paid from the account balance (the float): no per-card crypto invoice
         pay_currency: 'balance',
@@ -262,7 +339,8 @@ export const izipayAdapter: CardAdapter = {
     if (!providerRef) throw new ProviderError('unknown', 'invalid_response');
     const state = RELOAD_STATES[str(data.status)?.toLowerCase() ?? ''] ?? 'pending';
     const invoice = normalizeInvoice(data.invoice ?? data) ?? undefined;
-    return { providerRef, state, ...(invoice ? { invoice } : {}) };
+    const supplier = supplierFeeFromResponse(data) ?? undefined;
+    return { providerRef, state, ...(invoice ? { invoice } : {}), ...(supplier ? { supplier } : {}) };
   },
   async reloadStatus(providerRef) {
     try {
@@ -291,10 +369,30 @@ export const izipayAdapter: CardAdapter = {
     await provider.returnFunds(providerCardId, JSON.stringify({ amount: 'all' }));
     return 'ok';
   },
-  async cardSecrets(providerCardId) {
-    const data = record(await provider.card(providerCardId, true));
-    const url = str(data.reveal_url, 2048);
-    return url?.startsWith('https://') ? { hostedUrl: url } : {};
+  // GET /cards/{id}?live=1: card {number, cvv, exp_month, exp_year, exp "MM/YY"} (sandbox 2026-12-09)
+  async cardDetails(providerCardId) {
+    const card = record(record(await provider.card(providerCardId, true)).card);
+    const digits = (v: unknown) => (typeof v === 'string' || typeof v === 'number' ? String(v) : '');
+    const number = digits(card.number).replace(/[\s-]/g, '');
+    const cvv = digits(card.cvv);
+    const [mm = '', yy = ''] = digits(card.exp).split('/');
+    const expMonth = (digits(card.exp_month) || mm).padStart(2, '0');
+    let expYear = digits(card.exp_year) || yy;
+    if (/^\d{2}$/.test(expYear)) expYear = `20${expYear}`;
+    if (
+      !/^\d{12,19}$/.test(number) ||
+      !/^\d{3,4}$/.test(cvv) ||
+      !/^(0[1-9]|1[0-2])$/.test(expMonth) ||
+      !/^\d{4}$/.test(expYear)
+    )
+      throw new ProviderError('unknown', 'invalid_response');
+    return { number, expMonth, expYear, cvv };
+  },
+  async cardOtp(providerCardId) {
+    return normalizeCodes(await provider.otp(providerCardId));
+  },
+  async applePayCode(providerCardId) {
+    return normalizeCodes(await provider.applePayCode(providerCardId));
   },
   async transactions(providerCardId, offset) {
     const data = await provider.transactions(providerCardId, offset);

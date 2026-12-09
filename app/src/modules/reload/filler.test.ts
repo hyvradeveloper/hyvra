@@ -3,8 +3,8 @@ import { eq } from 'drizzle-orm';
 import { setupTestDb, type TestDb } from '../../../test/db-setup';
 import { cardOperations, reloadOrders, riskEvents } from '../../db/schema';
 import { alertSettings } from '../../lib/alerts';
-import { closeRedis } from '../../lib/redis';
-import { mockAdapter, mockControl, mockSettle } from '../cards/adapter';
+import { closeRedis, getRedis } from '../../lib/redis';
+import { mockAdapter, mockControl, mockSettle, setAdapter } from '../cards/adapter';
 import { clearCardKeys, fakeEscrow, resetCardSettings, seedCard } from '../cards/testkit';
 import { fillerDeps, fillOne, fillPass, lateCreditPass } from './filler';
 
@@ -48,7 +48,7 @@ describe('filler', () => {
     const { id, providerCardId } = await cardWithOrder();
     expect(await fillOne(id)).toBe('filled');
     expect(f.state.fills).toEqual([id]);
-    expect((await mockAdapter.getCardBalance(providerCardId)).balanceMicros).toBe(20_000_000n);
+    expect((await mockAdapter.getCardBalance(providerCardId)).balanceMicros).toBe(19_300_000n); // 20 less izipay 3% (0.60) and network fee (0.10)
   });
 
   test('too_late path does nothing', async () => {
@@ -119,6 +119,44 @@ describe('filler', () => {
       expect({ fills: f.state.fills, refunds: f.state.refunds }).toEqual(before);
       expect((await lateCreditPass()).losses).toBe(0);
     } finally {
+      Object.assign(alertSettings, savedAlert);
+    }
+  });
+
+  test('BACKLOG 108: izipay fee lines equal to the quote raise nothing; a different answer alerts critical', async () => {
+    const sent: string[] = [];
+    const savedAlert = { ...alertSettings };
+    alertSettings.url = 'http://alerts.invalid/hook';
+    alertSettings.fetch = async (_u, init) => {
+      sent.push(String(init.body));
+      return new Response('ok');
+    };
+    await getRedis().del('alert:reload:supplier-fee-mismatch');
+    try {
+      const a = await cardWithOrder(20_000_000n);
+      expect(await fillOne(a.id)).toBe('filled');
+      expect(sent.filter((b) => b.includes('fee differs from the quote'))).toHaveLength(0);
+      // izipay answers a different amount_on_card than the quote showed
+      setAdapter({
+        ...mockAdapter,
+        async reloadCard(id, amount, key) {
+          const r = await mockAdapter.reloadCard(id, amount, key);
+          return {
+            ...r,
+            supplier: {
+              feeBps: 350,
+              feeMicros: 700_000n,
+              networkFeeMicros: 100_000n,
+              onCardMicros: 19_200_000n,
+            },
+          };
+        },
+      });
+      const b = await cardWithOrder(20_000_000n);
+      expect(await fillOne(b.id)).toBe('filled');
+      expect(sent.filter((x) => x.includes('fee differs from the quote'))).toHaveLength(1);
+    } finally {
+      setAdapter(undefined);
       Object.assign(alertSettings, savedAlert);
     }
   });

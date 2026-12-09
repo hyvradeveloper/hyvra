@@ -89,6 +89,11 @@ const quoteView = (q: Awaited<ReturnType<typeof quoteReload>>) => ({
   capLeftGlobalDay: q.capLeftGlobalDay.toString(),
   deadlineSec: q.deadlineSec,
   sponsored: q.sponsored,
+  // BACKLOG 108: izipay top-up lines (USD micros), matching izipay's fee_pct, fee_usd, network_fee, amount_on_card
+  cardFeeBps: q.supplier.feeBps,
+  cardFee: q.supplier.feeMicros.toString(),
+  networkFee: q.supplier.networkFeeMicros.toString(),
+  amountOnCard: q.supplier.onCardMicros.toString(),
 });
 
 export const reloadRouter = t.router({

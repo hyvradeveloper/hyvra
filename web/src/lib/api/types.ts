@@ -6,9 +6,15 @@
 import type { Amount } from "./amounts";
 
 export type Hex = `0x${string}`;
-export type CardView = { id: string; last4: string; status: "issued" | "frozen" | string; cardRef: string; notice: string | null; soft?: boolean };
+export type CardView = { id: string; last4: string; status: "issued" | "frozen" | string; cardRef: string; cardType?: string | null; notice: string | null; soft?: boolean };
+/** BACKLOG 108: card number, expiry and CVV. Component state only: never stored, cached or logged. */
+export type CardDetails = { number: string; expMonth: string; expYear: string; cvv: string };
+/** BACKLOG 108: recent card codes (email OTP or Apple Pay), newest first. */
+export type CardCodes = { codes: { code: string; kind: string | null; receivedAt: string | null }[]; windowMinutes: number | null };
 export type Me = { accountId: string; address: Hex; number: string | number | null; tier: number; frozen: boolean };
-export type QuoteView = { amount: string; fee: string; total: string; capLeftAccountDay: string; capLeftGlobalDay: string; deadlineSec: number; sponsored: boolean };
+export type QuoteView = { amount: string; fee: string; total: string; capLeftAccountDay: string; capLeftGlobalDay: string; deadlineSec: number; sponsored: boolean;
+  /** BACKLOG 108: izipay top-up lines in USD micros (fee_pct as basis points, fee_usd, network_fee, amount_on_card). */
+  cardFeeBps?: number; cardFee?: string; networkFee?: string; amountOnCard?: string };
 /** What every money call returns before the passkey signs it (account.prepare, reload.build, autoreload.set, pay.build). */
 /** The sponsor/gate notice a build returns: a machine code and the server's own message. */
 export type BuildNotice = { code: string; message: string };
@@ -78,9 +84,12 @@ export type ApiShapes = {
   "account.claimNumber": Q<undefined, BuiltUserOp & { number: string }>;
   /** No spec and no procedure: always answers "not found". The site keeps its stated unavailable state. */
   "account.settings": Q<{ name: string; notifications: boolean }, { ok: true }>;
-  "card.create": Q<undefined, CardView>;
+  "card.create": Q<{ cardType?: string } | undefined, CardView>;
+  "card.types": Q<undefined, { types: string[]; defaultType: string }>;
+  "card.otp": Q<undefined, CardCodes>;
+  "card.applePayCode": Q<undefined, CardCodes>;
   "card.get": Q<undefined, CardView | null>;
-  "card.secrets": Q<undefined, { hostedUrl?: string; encrypted?: string }>;
+  "card.secrets": Q<undefined, CardDetails>;
   "card.freeze": Q<undefined, CardView>;
   "card.unfreeze": Q<undefined, CardView>;
   "reload.quote": Q<{ amount: string }, QuoteView>;

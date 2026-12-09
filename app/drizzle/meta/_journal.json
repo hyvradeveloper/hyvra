@@ -64,6 +64,13 @@
       "when": 1796712623176,
       "tag": "0008_pay_statements",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1796783266688,
+      "tag": "0009_card_types",
+      "breakpoints": true
     }
   ]
 }

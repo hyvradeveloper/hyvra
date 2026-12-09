@@ -8,7 +8,7 @@ import { closeRedis, getRedis } from '../../lib/redis';
 import { setEscrow } from '../reload/escrow';
 import { fillerDeps, fillPass } from '../reload/filler';
 import { quoteDeps } from '../reload/quote';
-import { mockControl } from './adapter';
+import { mockCode, mockControl } from './adapter';
 import { PAN_SHAPED } from './domain';
 import { FROZEN_MESSAGE } from './settings';
 import { clearCardKeys, fakeEscrow, resetCardSettings } from './testkit';
@@ -105,7 +105,19 @@ describe('cards', () => {
       const s = await call(app, 'card.secrets', undefined, { cookie: user.cookie });
       expect(s.status).toBe(200);
       expect(s.headers.get('cache-control')).toBe('no-store');
-      expect(data<{ hostedUrl: string }>(s).hostedUrl).toMatch(/^https:\/\//);
+      // BACKLOG 108: the card number, expiry and CVV come back (fake mock values), and must reach no log, row or key
+      const d = data<{ number: string; expMonth: string; expYear: string; cvv: string }>(s);
+      expect(d.number).toMatch(PAN_SHAPED);
+      expect(d.cvv).toMatch(/^\d{3}$/);
+      expect(d.expMonth).toMatch(/^(0[1-9]|1[0-2])$/);
+      expect(d.expYear).toMatch(/^\d{4}$/);
+      // codes: own card only, no-store; never logged (the dump below covers them too)
+      const [row] = await t.db.select().from(cards);
+      await mockCode(row?.providerCardId as string, '481516');
+      const o = await call(app, 'card.otp', undefined, { cookie: user.cookie });
+      expect(o.status).toBe(200);
+      expect(o.headers.get('cache-control')).toBe('no-store');
+      expect(data<{ codes: { code: string }[] }>(o).codes.map((c) => c.code)).toEqual(['481516']);
       // a reload end to end through the filler
       const q = await call(
         app,
@@ -151,5 +163,7 @@ describe('cards', () => {
       const hit = text.match(PAN_SHAPED);
       expect({ name, hit: hit?.[0] ?? null }).toEqual({ name, hit: null });
     }
+    // the card code shown on the site never reaches a log line
+    expect(logs).not.toContain('481516');
   });
 });

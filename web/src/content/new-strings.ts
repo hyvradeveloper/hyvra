@@ -32,6 +32,10 @@ export const S = {
   quoteAmount: "Amount", // pending team OK
   quoteFee: "Fee", // pending team OK
   quoteTotal: "Total", // pending team OK
+  quoteCardFee: "Card top-up fee", // pending team OK (BACKLOG 108)
+  quoteNetworkFee: "Card network fee", // pending team OK (BACKLOG 108)
+  quoteOnCard: "Amount on card", // pending team OK (BACKLOG 108)
+  usd: "USD", // pending team OK (BACKLOG 108)
   confirmReload: "Confirm reload", // pending team OK
   // account
   accountAddress: "Address", // pending team OK
@@ -52,7 +56,19 @@ export const S = {
   getCard: "Get your card", // pending team OK
   showDetails: "Show card details", // pending team OK
   hideDetails: "Hide card details", // pending team OK
-  detailsLink: "Open card details", // pending team OK
+  cardNumber: "Card number", // pending team OK (BACKLOG 108)
+  cardExpiry: "Expiry", // pending team OK (BACKLOG 108)
+  cardCvv: "CVV", // pending team OK (BACKLOG 108)
+  cardTypeLabel: "Card type", // pending team OK (BACKLOG 108)
+  cardTypeOnline: "Mastercard online", // pending team OK (BACKLOG 108)
+  cardTypeApplePay: "Mastercard with Apple Pay", // pending team OK (BACKLOG 108)
+  cardCodeTitle: "Card code", // pending team OK (BACKLOG 108)
+  cardCodeHelp: "Codes for online payments and Apple Pay show here, not by email.", // pending team OK (BACKLOG 108)
+  cardCodeRefresh: "Get latest code", // pending team OK (BACKLOG 108)
+  cardCodeApplePay: "Get Apple Pay code", // pending team OK (BACKLOG 108)
+  cardCodeNone: "No new codes yet. Try again after your payment asks for one.", // pending team OK (BACKLOG 108)
+  cardCodeOffline: "You are offline. Reconnect to get a code.", // pending team OK (BACKLOG 108)
+  cardCodeReceived: "Received", // pending team OK (BACKLOG 108)
   frozenCard: "Your card is frozen.", // pending team OK
   cardActive: "Your card is active.", // pending team OK
   autoSet: "Save policy", // pending team OK

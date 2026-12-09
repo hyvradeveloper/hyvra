@@ -94,6 +94,10 @@ export const ROUTE_AUTH: Record<string, 'public' | 'authed' | 'fresh' | 'admin'>
   'card.create': 'authed',
   'card.get': 'authed',
   'card.secrets': 'fresh',
+  // BACKLOG 108
+  'card.types': 'authed',
+  'card.otp': 'authed',
+  'card.applePayCode': 'authed',
   'card.freeze': 'authed',
   'card.unfreeze': 'fresh',
   'reload.quote': 'authed',

@@ -5,7 +5,7 @@ import Image from "next/image";
 import { S } from "@/content/new-strings";
 import { fromInput, renderNumber, toDisplay } from "@/lib/api/amounts";
 import { api, ApiError } from "@/lib/api/client";
-import type { QuoteView } from "@/lib/api/types";
+import type { CardCodes, CardDetails, QuoteView } from "@/lib/api/types";
 import { signUserOp } from "@/lib/passkey";
 import { money } from "./account";
 import { errText, useCaps, withFresh, type PanelProps } from "./common";
@@ -14,31 +14,73 @@ import { useAction, useQuery, type ReloadPhase } from "./state";
 export const STALE_MS = 20 * 60_000;
 const PHASE_TEXT: Record<ReloadPhase, string> = { quoting: S.loading, signing: S.signing, pending: S.pending, filled: S.filled, refunded: S.refunded, failed: S.failed };
 
+const TYPE_LABEL: Record<string, string> = { mastercard_online: S.cardTypeOnline, mastercard_applepay: S.cardTypeApplePay };
+const typeLabel = (t: string) => TYPE_LABEL[t] ?? t;
+const group4 = (n: string) => n.replace(/(\d{4})(?=\d)/g, "$1 ");
+
+/**
+ * BACKLOG 108: the card's email OTP and Apple Pay code. Every card shares one cardholder inbox, so the codes show
+ * here, on demand only (each refresh is one supplier read). Component state only: gone on unmount.
+ */
+function CardCode({ applePay, online }: { applePay: boolean; online: boolean }) {
+  const [state, setState] = useState<"idle" | "loading" | "ready" | "error">("idle");
+  const [codes, setCodes] = useState<CardCodes["codes"]>([]);
+  const [error, setError] = useState("");
+  const load = async (kind: "card.otp" | "card.applePayCode") => {
+    setState("loading"); setError("");
+    try { const r = await api[kind](undefined, { noStore: true }); setCodes(r.codes); setState("ready"); }
+    catch (e) { setCodes([]); setError(errText(e)); setState("error"); }
+  };
+  const latest = codes[0];
+  return <div className="card-code" data-card-code><h3>{S.cardCodeTitle}</h3><p className="field-note">{S.cardCodeHelp}</p>
+    <button className="action-secondary" disabled={!online || state === "loading"} onClick={() => void load("card.otp")}>{S.cardCodeRefresh}</button>
+    {applePay && <button className="action-secondary" disabled={!online || state === "loading"} onClick={() => void load("card.applePayCode")}>{S.cardCodeApplePay}</button>}
+    {!online && <p className="field-note" role="status">{S.cardCodeOffline}</p>}
+    {state === "loading" && <p className="field-note" role="status">{S.loading}</p>}
+    {state === "ready" && !latest && <p className="field-note" role="status">{S.cardCodeNone}</p>}
+    {state === "ready" && latest && <div className="detail-line"><span>{latest.receivedAt ? `${S.cardCodeReceived} ${new Date(latest.receivedAt).toLocaleTimeString()}` : S.cardCodeTitle}</span><strong data-code>{latest.code}</strong></div>}
+    {state === "error" && <p className="form-error" role="alert">{error}</p>}</div>;
+}
+
 function CardView({ account, refresh, online }: PanelProps) {
   const { run, running } = useAction();
   const [error, setError] = useState("");
-  const [hosted, setHosted] = useState<string | null>(null);
+  const [notice, setNotice] = useState("");
+  const [details, setDetails] = useState<CardDetails | null>(null);
+  const types = useQuery(() => api["card.types"]());
+  const [pick, setPick] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const hide = useCallback(() => { setHosted(null); clearTimeout(timer.current); }, []);
-  // details live in component state only: gone on tab change (unmount) and after 60 s
+  const hide = useCallback(() => { setDetails(null); clearTimeout(timer.current); }, []);
+  // details live in component state only (never local storage): gone on hide, tab change (unmount) and after 60 s
   useEffect(() => hide, [hide]);
   const card = account.card;
   const frozen = card?.status === "frozen";
   const act = (fn: (key: string) => Promise<unknown>) => run(async key => { setError(""); try { await fn(key); refresh(); } catch (e) { setError(errText(e)); } });
   const show = () => act(async () => {
     const r = await withFresh(() => api["card.secrets"](undefined, { noStore: true }));
-    setHosted(r.hostedUrl ?? null);
+    setDetails(r);
     clearTimeout(timer.current); timer.current = setTimeout(hide, 60_000);
   });
+  const offered = types.state === "ready" ? types.data.types : [];
+  const chosen = pick ?? (types.state === "ready" ? types.data.defaultType : null);
+  const create = (key: string) => api["card.create"](chosen ? { cardType: chosen } : undefined, { key }).then(v => { setNotice(v.notice ?? ""); return v; });
   if (!card) return <section className="panel"><h2>Virtual card</h2>
-    <button className="action-primary" disabled={!online || running} onClick={() => void act(key => api["card.create"](undefined, { key }))}>{S.getCard}</button>
+    {offered.length > 1 && <fieldset className="card-types"><legend>{S.cardTypeLabel}</legend>
+      {offered.map(t => <label key={t}><input type="radio" name="card-type" value={t} checked={chosen === t} onChange={() => setPick(t)} /> {typeLabel(t)}</label>)}</fieldset>}
+    <button className="action-primary" disabled={!online || running} onClick={() => void act(create)}>{S.getCard}</button>
     {error && <p className="form-error" role="alert">{error}</p>}</section>;
   return <section className="panel"><div className={`payment-card ${frozen ? "is-frozen" : ""}`}><Image src="/hyvra-mark.svg" width={55} height={55} alt="Hyvra" /><span>HYVRA NEOBANK</span><strong>•••• &nbsp; •••• &nbsp; •••• &nbsp; {card.last4}</strong><div><span>{frozen ? "Frozen" : "Active"}</span></div></div>
+    {notice && <p className="field-note" role="status" data-notice>{notice}</p>}
     {card.notice && <p className="field-note">{card.notice}</p>}
+    {card.cardType && <p className="field-note">{S.cardTypeLabel}: {typeLabel(card.cardType)}</p>}
     <button className="action-secondary" disabled={!online || running} onClick={() => void act(key => frozen ? withFresh(() => api["card.unfreeze"](undefined, { key })) : api["card.freeze"](undefined, { key }))}>{frozen ? "Unfreeze card" : "Freeze card"}</button>
-    <button className="action-secondary" disabled={!online || running} onClick={() => hosted ? hide() : void show()}>{hosted ? S.hideDetails : S.showDetails}</button>
-    {hosted && <a className="text-link" href={hosted} target="_blank" rel="noreferrer noopener">{S.detailsLink}</a>}
-    {error && <p className="form-error" role="alert">{error}</p>}</section>;
+    <button className="action-secondary" disabled={!online || running} onClick={() => details ? hide() : void show()}>{details ? S.hideDetails : S.showDetails}</button>
+    {details && <div data-card-details>
+      <div className="detail-line"><span>{S.cardNumber}</span><strong>{group4(details.number)}</strong></div>
+      <div className="detail-line"><span>{S.cardExpiry}</span><strong>{details.expMonth}/{details.expYear.slice(-2)}</strong></div>
+      <div className="detail-line"><span>{S.cardCvv}</span><strong>{details.cvv}</strong></div></div>}
+    {error && <p className="form-error" role="alert">{error}</p>}
+    <CardCode applePay={card.cardType === "mastercard_applepay"} online={online} /></section>;
 }
 
 export function ReloadView({ account, refresh, online }: PanelProps) {
@@ -100,6 +142,10 @@ export function ReloadView({ account, refresh, online }: PanelProps) {
       <div className="detail-line"><span>{S.quoteAmount}</span><strong>{toDisplay(quote.amount)} USDC</strong></div>
       <div className="detail-line"><span>{S.quoteFee}</span><strong>{toDisplay(quote.fee)} USDC</strong></div>
       <div className="detail-line"><span>{S.quoteTotal}</span><strong>{toDisplay(quote.total)} USDC</strong></div>
+      {quote.amountOnCard !== undefined && <>
+        <div className="detail-line"><span>{S.quoteCardFee} ({(quote.cardFeeBps ?? 0) / 100}%)</span><strong>{toDisplay(quote.cardFee ?? "0")} {S.usd}</strong></div>
+        <div className="detail-line"><span>{S.quoteNetworkFee}</span><strong>{toDisplay(quote.networkFee ?? "0")} {S.usd}</strong></div>
+        <div className="detail-line" data-on-card><span>{S.quoteOnCard}</span><strong>{toDisplay(quote.amountOnCard)} {S.usd}</strong></div></>}
       {noGas && <p className="field-note">{S.youPayGas}</p>}
       <button className="action-primary" disabled={!online || running || paused} onClick={() => void confirm()}>{S.confirmReload}</button></div>}
     {buildNotice && <p className="field-note" role="status" data-notice>{buildNotice}</p>}

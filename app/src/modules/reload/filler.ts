@@ -7,6 +7,7 @@ import { sendAlert } from '../../lib/alerts';
 import { logger } from '../../lib/logger';
 import { getRedis } from '../../lib/redis';
 import { adapter, type ReloadState } from '../cards/adapter';
+import { supplierFeeOf } from '../cards/fees';
 import { liveWritesBlocked, mockInProduction } from '../cards/settings';
 import { allowFill } from '../risk';
 import { type Escrow, type EscrowOrder, escrow, FILLED, OPEN, REFUNDED } from './escrow';
@@ -142,6 +143,28 @@ async function fillLocked(e: Escrow, orderId: bigint): Promise<FillResult> {
     if (!orderRef) return 'skipped';
     const res = await adapter().reloadCard(card.providerCardId, order.amount, orderRef);
     providerRef = res.providerRef;
+    // BACKLOG 108, quote equals execution: izipay's fee lines must equal the ones the quote showed
+    if (res.supplier) {
+      const quoted = supplierFeeOf(order.amount);
+      if (
+        res.supplier.feeBps !== quoted.feeBps ||
+        res.supplier.feeMicros !== quoted.feeMicros ||
+        res.supplier.networkFeeMicros !== quoted.networkFeeMicros ||
+        res.supplier.onCardMicros !== quoted.onCardMicros
+      )
+        await sendAlert(
+          'reload:supplier-fee-mismatch',
+          'critical',
+          'izipay top-up fee differs from the quote',
+          {
+            orderId: orderId.toString(),
+            quotedOnCard: quoted.onCardMicros.toString(),
+            gotOnCard: res.supplier.onCardMicros.toString(),
+            quotedFeeBps: quoted.feeBps,
+            gotFeeBps: res.supplier.feeBps,
+          },
+        );
+    }
     state = res.state;
     await setOp(op.id, { providerTxnId: providerRef, status: state });
     if (state === 'pending' && res.invoice) {

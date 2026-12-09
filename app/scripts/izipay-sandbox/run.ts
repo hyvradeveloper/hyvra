@@ -7,6 +7,7 @@
  *   IZIPAY_MODE=live IZIPAY_LIVE_WRITES=true IZIPAY_ACCOUNT_REF=sandbox REDIS_URL=redis://127.0.0.1:6379/12 \
  *     IZIPAY_CARDHOLDER_EMAIL=sandbox@get-hyvra.com bun scripts/izipay-sandbox/run.ts <step> [cardId]
  * Steps: balance | signcheck | fund | issue | poll <id> | card <id> | topup <id> [usd] | spend <id> | txns <id> |
+ *        cards | topupc <id> <cents> | issuetype - <type> | sandboxotp <id> | otp <id> | applecode <id> | details <id> |
  *        return <id> | freeze <id> | unfreeze <id>
  * Refuses unless the key is a sandbox key (izpk_test_).
  */
@@ -35,6 +36,9 @@ function mask(value: unknown, key = '', depth = 0): unknown {
       Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, mask(v, k, depth + 1)]),
     );
   if (SENSITIVE.test(key) && key !== 'card_type' && key !== 'last4') return `[masked ${typeof value}]`;
+  // card codes (OTP, Apple Pay) live under `code`; error codes are UPPER_SNAKE and stay readable
+  if (key === 'code' && !(typeof value === 'string' && /^[A-Z][A-Z0-9_]+$/.test(value)))
+    return '[masked code]';
   if (typeof value === 'string' && (PAN_SHAPED.test(value) || /izp[ks]_/.test(value))) return '[masked]';
   if (typeof value === 'boolean' || typeof value === 'number') return value;
   if (typeof value === 'string' && /^-?\d{1,12}(\.\d{1,18})?$/.test(value)) return value;
@@ -103,6 +107,70 @@ async function run(): Promise<unknown> {
       await pace();
       const bal = await izipayAdapter.getCardBalance(id);
       return { reload: res, balanceMicros: bal.balanceMicros.toString() };
+    }
+    case 'cards':
+      return mask(await provider.cards());
+    case 'topupc': {
+      // amount in cents, to read izipay's fee rounding
+      const cents = BigInt(process.argv[4] ?? '555');
+      const res = await izipayAdapter.reloadCard(id, cents * 10_000n, `hyvra-sbx-tpc-${Date.now()}`);
+      return {
+        reload: {
+          ...res,
+          supplier:
+            res.supplier && Object.fromEntries(Object.entries(res.supplier).map(([k, v]) => [k, String(v)])),
+        },
+      };
+    }
+    case 'issuetype':
+      return mask(
+        await provider.issue(
+          JSON.stringify({
+            cardholder_email: cardSettings.cardholderEmail,
+            card_type: process.argv[4] ?? 'mastercard_applepay',
+            client_card_ref: `hyvra-sbx-t-${Date.now()}`,
+            pay_currency: 'balance',
+          }),
+          `hyvra-sbx-t-${Date.now()}`,
+        ),
+      );
+    case 'sandboxotp':
+      return mask(await provider.sandbox('otp', JSON.stringify({ card_id: id })));
+    case 'otp': {
+      const r = await izipayAdapter.cardOtp(id);
+      // shape only: never the code itself
+      return {
+        count: r.codes.length,
+        windowMinutes: r.windowMinutes,
+        codes: r.codes.map((c) => ({
+          shaped: /^\d{4,8}$/.test(c.code),
+          kind: c.kind,
+          receivedAt: c.receivedAt,
+        })),
+      };
+    }
+    case 'applecode': {
+      const r = await izipayAdapter.applePayCode(id);
+      // shape only: never the code itself
+      return {
+        count: r.codes.length,
+        windowMinutes: r.windowMinutes,
+        codes: r.codes.map((c) => ({
+          shaped: /^\d{4,8}$/.test(c.code),
+          kind: c.kind,
+          receivedAt: c.receivedAt,
+        })),
+      };
+    }
+    case 'details': {
+      const d = await izipayAdapter.cardDetails(id);
+      // shape only: never the values
+      return {
+        number: /^\d{15,19}$/.test(d.number),
+        cvv: /^\d{3,4}$/.test(d.cvv),
+        expMonth: /^\d{2}$/.test(d.expMonth),
+        expYear: /^\d{4}$/.test(d.expYear),
+      };
     }
     case 'spend':
       return mask(

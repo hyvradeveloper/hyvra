@@ -1,15 +1,16 @@
 import { and, eq, inArray } from 'drizzle-orm';
 import { getAddress, zeroAddress } from 'viem';
 import { db } from '../../db/client';
-import { accounts, cards } from '../../db/schema';
+import { accounts, cards, cardTypes } from '../../db/schema';
 import { AppError } from '../../lib/errors';
 import { logger } from '../../lib/logger';
 import { getRedis } from '../../lib/redis';
 import { escrow } from '../reload/escrow';
 import { allowCardOrder } from '../risk';
-import { adapter } from './adapter';
+import { APPLEPAY_TYPE, adapter, type CardCodes, type CardDetails } from './adapter';
 import { sha256 } from './domain';
-import { assertWritesAllowed, cardRefOf, FROZEN_MESSAGE, providerScope } from './settings';
+import { ProviderError } from './provider';
+import { assertWritesAllowed, cardRefOf, cardSettings, FROZEN_MESSAGE, providerScope } from './settings';
 
 export type CardRow = typeof cards.$inferSelect;
 export type CardView = {
@@ -17,21 +18,38 @@ export type CardView = {
   last4: string | null;
   status: string;
   cardRef: string | null;
-  /** Shown when reloads are paused (R15). */
+  /** izipay card_type issued (null for older cards). */
+  cardType: string | null;
+  /** Shown when reloads are paused (R15), or once when a chosen card type was refused and the default was issued. */
   notice: string | null;
 };
 
-export const viewOf = (c: CardRow): CardView => ({
+export const FALLBACK_MESSAGE =
+  'Apple Pay cards are not available right now, so we issued a Mastercard online card instead.';
+
+export const viewOf = (c: CardRow, cardType: string | null = null): CardView => ({
   id: c.id,
   last4: c.last4,
   status: c.status,
   cardRef: c.cardRef,
+  cardType,
   notice: c.status === 'frozen' ? FROZEN_MESSAGE : null,
+});
+
+/** Card types a user may pick (IZIPAY_CARD_TYPES) and the default. */
+export const cardTypeOptions = () => ({
+  types: [...cardSettings.cardTypes],
+  defaultType: cardSettings.cardType,
 });
 
 export async function cardOf(accountId: string): Promise<CardRow | undefined> {
   const [row] = await db.select().from(cards).where(eq(cards.accountId, accountId)).limit(1);
   return row;
+}
+
+async function cardTypeOf(cardId: string): Promise<string | null> {
+  const [row] = await db.select().from(cardTypes).where(eq(cardTypes.cardId, cardId)).limit(1);
+  return row?.cardType ?? null;
 }
 
 async function requireCard(accountId: string): Promise<CardRow> {
@@ -44,9 +62,13 @@ async function requireCard(accountId: string): Promise<CardRow> {
 export async function createCard(
   accountId: string,
   ctx: { ipCountry: string | null } = { ipCountry: null },
+  cardType?: string,
 ): Promise<CardView> {
   const existing = await cardOf(accountId);
-  if (existing) return viewOf(existing);
+  if (existing) return viewOf(existing, await cardTypeOf(existing.id));
+  const chosen = cardType ?? cardSettings.cardType;
+  if (!cardSettings.cardTypes.includes(chosen) && chosen !== cardSettings.cardType)
+    throw new AppError('VALIDATION', 'That card type is not offered.');
   // todo 16: geofence (a) and the BIN action: refuse before any supplier I/O
   const order = await allowCardOrder({ ...ctx, accountId });
   if (!order.ok)
@@ -65,7 +87,27 @@ export async function createCard(
   try {
     // deterministic key: a retried create can never issue a second card at the supplier
     const key = sha256(`hyvra.card.create:${providerScope()}:${accountId}`).slice(0, 48);
-    const issued = await adapter().createCard(accountId, key);
+    let issuedType = chosen;
+    let fellBack = false;
+    let issued: Awaited<ReturnType<ReturnType<typeof adapter>['createCard']>>;
+    try {
+      issued = await adapter().createCard(accountId, key, chosen);
+    } catch (err) {
+      // BACKLOG 108: izipay refused the chosen type (403 CARD_TYPE_UNAVAILABLE; nothing issued, nothing charged):
+      // issue the default type. Its own key, still deterministic, so a retried create replays the same card.
+      if (
+        !(err instanceof ProviderError && err.code === 'CARD_TYPE_UNAVAILABLE') ||
+        chosen === cardSettings.cardType
+      )
+        throw err;
+      issuedType = cardSettings.cardType;
+      fellBack = true;
+      const fallbackKey = sha256(`hyvra.card.create:${providerScope()}:${accountId}:${issuedType}`).slice(
+        0,
+        48,
+      );
+      issued = await adapter().createCard(accountId, fallbackKey, issuedType);
+    }
     await db
       .insert(cards)
       .values({
@@ -79,10 +121,12 @@ export async function createCard(
       .onConflictDoNothing();
     const row = await cardOf(accountId);
     if (!row) throw new AppError('INTERNAL', 'card row missing after create', 500);
+    await db.insert(cardTypes).values({ cardId: row.id, cardType: issuedType }).onConflictDoNothing();
     await bindOne(row).catch((err) =>
       logger.warn({ cardId: row.id, err: (err as Error).message }, 'cards: bind deferred to the job'),
     );
-    return viewOf(row);
+    const view = viewOf(row, await cardTypeOf(row.id));
+    return fellBack && !view.notice ? { ...view, notice: FALLBACK_MESSAGE } : view;
   } finally {
     await getRedis().del(lock);
   }
@@ -90,13 +134,37 @@ export async function createCard(
 
 export async function getCard(accountId: string): Promise<CardView | null> {
   const row = await cardOf(accountId);
-  return row ? viewOf(row) : null;
+  return row ? viewOf(row, await cardTypeOf(row.id)) : null;
 }
 
-/** Fresh passkey only (router). Never stored or logged; the router sets cache-control: no-store. */
-export async function cardSecrets(accountId: string): Promise<{ hostedUrl?: string; encrypted?: string }> {
+/**
+ * BACKLOG 108: card number, expiry and CVV for the session's own card only (the row is looked up by the session's
+ * account id; there is no card id input). Fresh passkey only (router). Never stored or logged; no-store.
+ */
+export async function cardDetails(accountId: string): Promise<CardDetails> {
   const row = await requireCard(accountId);
-  return adapter().cardSecrets(row.providerCardId as string);
+  if (row.status === 'pending') throw new AppError('CONFLICT', 'Your card is still being issued.', 409);
+  return adapter().cardDetails(row.providerCardId as string);
+}
+
+/**
+ * BACKLOG 108: every card shares one cardholder email (IZIPAY_CARDHOLDER_EMAIL), so the card's email OTP and Apple Pay
+ * code are shown on the site instead. Own card only; never stored or logged; no-store.
+ */
+export async function cardCodes(accountId: string, kind: 'otp' | 'applePay'): Promise<CardCodes> {
+  const row = await requireCard(accountId);
+  if (kind === 'applePay' && (await cardTypeOf(row.id)) !== APPLEPAY_TYPE)
+    throw new AppError('VALIDATION', 'Apple Pay codes are only for Apple Pay cards.');
+  const a = adapter();
+  try {
+    return kind === 'otp'
+      ? await a.cardOtp(row.providerCardId as string)
+      : await a.applePayCode(row.providerCardId as string);
+  } catch (err) {
+    if (err instanceof ProviderError)
+      throw new AppError('UPSTREAM_UNAVAILABLE', 'Card codes are unavailable. Try again shortly.', 503);
+    throw err;
+  }
 }
 
 /** Supplier freeze when supported; otherwise a soft freeze (R15). Either way reloads are refused. */
@@ -112,17 +180,17 @@ export async function freezeCard(accountId: string): Promise<CardView & { soft: 
     );
   }
   const [updated] = await db.update(cards).set({ status: 'frozen' }).where(eq(cards.id, row.id)).returning();
-  return { ...viewOf(updated as CardRow), soft };
+  return { ...viewOf(updated as CardRow, await cardTypeOf(row.id)), soft };
 }
 
 export async function unfreezeCard(accountId: string): Promise<CardView> {
   const row = await requireCard(accountId);
-  if (row.status !== 'frozen') return viewOf(row);
+  if (row.status !== 'frozen') return viewOf(row, await cardTypeOf(row.id));
   const res = await adapter().unfreezeCard(row.providerCardId as string);
   if (res !== 'active' && res !== 'unsupported')
     throw new AppError('UPSTREAM_UNAVAILABLE', 'Try again shortly.');
   const [updated] = await db.update(cards).set({ status: 'issued' }).where(eq(cards.id, row.id)).returning();
-  return viewOf(updated as CardRow);
+  return viewOf(updated as CardRow, await cardTypeOf(row.id));
 }
 
 const BOUND_KEY = 'cards:bound';
