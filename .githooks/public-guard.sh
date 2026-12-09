@@ -5,7 +5,10 @@
 #   1. public-guard.denylist next to this script (e.g. .githooks/public-guard.denylist when the guard lives in .githooks/)
 #   2. .github/scripts/public-guard.denylist (next to the CI scripts, kept as a fallback)
 #   3. .githooks/public-guard.denylist at the repo root
-# If no denylist is found, or it holds no patterns, the guard FAILS (exit 2). It never skips the word check silently.
+# public-guard.public-words (next to this script) holds generic secret shapes and machine paths; it is checked on every
+# run. The private denylist is left out of the public copy, so there the guard runs the public list only and says so.
+# If no denylist is found and PUBLIC_GUARD_REQUIRE_DENYLIST=1 (set by the pre-commit hook: commits happen only in the
+# private repository), or a word list holds no patterns, the guard FAILS (exit 2). It never skips the word check silently.
 set -uo pipefail
 root="$(git rev-parse --show-toplevel)" || exit 2
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -16,32 +19,54 @@ deny=""
 for cand in "$script_dir/public-guard.denylist" "$root_real/.github/scripts/public-guard.denylist" "$root_real/.githooks/public-guard.denylist"; do
   if [ -f "$cand" ]; then deny="$cand"; break; fi
 done
-if [ -z "$deny" ]; then
-  echo "public-guard: ERROR no denylist found. Looked for:" >&2
-  printf '%s\n' "$script_dir/public-guard.denylist" "$root_real/.github/scripts/public-guard.denylist" "$root_real/.githooks/public-guard.denylist" \
-    | awk '!seen[$0]++ { print "public-guard:   " $0 }' >&2
-  echo "public-guard: put public-guard.denylist next to public-guard.sh. Refusing to pass without the private-word check." >&2
+public_words="$script_dir/public-guard.public-words"
+if [ ! -f "$public_words" ]; then
+  echo "public-guard: ERROR public word list $public_words is missing. Refusing to pass without a word check." >&2
   exit 2
 fi
-patterns=$(grep -vE '^[[:space:]]*(#|$)' "$deny" || true)
-if [ -z "$patterns" ]; then
-  echo "public-guard: ERROR denylist $deny has no patterns. Seed it with the project's private words." >&2
+public_patterns=$(grep -vE '^[[:space:]]*(#|$)' "$public_words" || true)
+if [ -z "$public_patterns" ]; then
+  echo "public-guard: ERROR public word list $public_words has no patterns." >&2
   exit 2
+fi
+mode="private"
+if [ -z "$deny" ]; then
+  if [ "${PUBLIC_GUARD_REQUIRE_DENYLIST:-0}" = "1" ]; then
+    echo "public-guard: ERROR no denylist found. Looked for:" >&2
+    printf '%s\n' "$script_dir/public-guard.denylist" "$root_real/.github/scripts/public-guard.denylist" "$root_real/.githooks/public-guard.denylist" \
+      | awk '!seen[$0]++ { print "public-guard:   " $0 }' >&2
+    echo "public-guard: put public-guard.denylist next to public-guard.sh. Refusing to pass without the private-word check." >&2
+    exit 2
+  fi
+  mode="public"
+  echo "public-guard: no private denylist (public copy): checking file types, keys and the public word list only."
+  patterns="$public_patterns"
+else
+  patterns=$(grep -vE '^[[:space:]]*(#|$)' "$deny" || true)
+  if [ -z "$patterns" ]; then
+    echo "public-guard: ERROR denylist $deny has no patterns. Seed it with the project's private words." >&2
+    exit 2
+  fi
+  patterns="$patterns
+$public_patterns"
 fi
 # Exact public 32-byte values (public-guard.allowlist next to the denylist); optional, an absent file allows nothing.
-allow="$(dirname "$deny")/public-guard.allowlist"
+list_dir="$(dirname "${deny:-$public_words}")"
+allow="$list_dir/public-guard.allowlist"
 [ -f "$allow" ] || allow=""
 # Repo-relative path of the denylist (empty if it sits outside the repo), so it is not scanned for its own words.
 # Exact-path exceptions (public-guard.exempt next to the denylist), approved by the owner one by one. Each line:
 # "<repo path> <check>" where <check> is "filetype" or one denylist pattern exactly as written there. Exact paths only,
 # no globs: an exception excuses that one file from that one check, every other check still runs on it.
-exempt="$(dirname "$deny")/public-guard.exempt"
+exempt="$list_dir/public-guard.exempt"
 [ -f "$exempt" ] || exempt=""
 is_exempt(){ [ -n "$exempt" ] && grep -vE '^[[:space:]]*(#|$)' "$exempt" | grep -qxF -- "$1 $2"; }
 deny_rel=""
 case "$deny" in "$root_real"/*) deny_rel="${deny#"$root_real"/}";; esac
 exempt_rel=""   # the exception file names denylist words, so it is not scanned for them either
 case "$exempt" in "$root_real"/*) exempt_rel="${exempt#"$root_real"/}";; esac
+public_rel=""   # the public word list holds the patterns themselves
+case "$public_words" in "$root_real"/*) public_rel="${public_words#"$root_real"/}";; esac
 
 hits=0
 flag(){ echo "public-guard: $1"; hits=$((hits+1)); }
@@ -57,7 +82,7 @@ while IFS= read -r f; do
   esac
 done <<< "$files"
 
-text_files=$(echo "$files" | grep -vE '\.(png|jpg|jpeg|webp|gif|ico|lock|lockb)$' | grep -vxF "${deny_rel:-//none//}" | grep -vxF ".githooks/commit-msg" | grep -vxF "${exempt_rel:-//none//}" || true)   # commit-msg lists the AI-tool names the denylist also bans
+text_files=$(echo "$files" | grep -vE '\.(png|jpg|jpeg|webp|gif|ico|lock|lockb)$' | grep -vxF "${deny_rel:-//none//}" | grep -vxF ".githooks/commit-msg" | grep -vxF "${exempt_rel:-//none//}" | grep -vxF "${public_rel:-//none//}" || true)   # commit-msg lists the AI-tool names the denylist also bans
 if [ -n "$text_files" ]; then
   tmp=$(mktemp "${TMPDIR:-/tmp}/public-guard.XXXXXX")
   # 32-byte hex = possible private key. Allowed only with a marker on the same line, or when every 32-byte hex
@@ -81,4 +106,5 @@ if [ -n "$text_files" ]; then
 fi
 
 if [ "$hits" -gt 0 ]; then echo "public-guard: $hits problem(s). Backend is public, fix before committing."; exit 1; fi
-echo "public-guard: clean (denylist: ${deny_rel:-$deny})"
+if [ "$mode" = "public" ]; then echo "public-guard: clean (public word list: ${public_rel:-$public_words})"
+else echo "public-guard: clean (denylist: ${deny_rel:-$deny}, plus ${public_rel:-$public_words})"; fi

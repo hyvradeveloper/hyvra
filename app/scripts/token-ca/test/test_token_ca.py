@@ -32,7 +32,10 @@ FORK_URL = os.environ.get("TCA_FORK_URL", "")
 DRY = os.environ.get("TCA_DRY_PUSH") == "1"
 COPY = ["contracts/config/99901.json", "README.md", "SECURITY.md", ".github/gitleaks.toml",
         "CHANGELOG.md", ".githooks/pre-commit", ".githooks/commit-msg", ".githooks/public-guard.sh",
-        ".githooks/public-guard.denylist", ".githooks/public-guard.allowlist", ".githooks/public-guard.exempt"]
+        ".githooks/public-guard.public-words", ".githooks/public-guard.denylist", ".githooks/public-guard.allowlist",
+        ".githooks/public-guard.exempt"]
+# Left out of the public copy (the private word list); the sandbox gets a stand-in so its pre-commit hook still runs.
+OPTIONAL_COPY = {".githooks/public-guard.denylist"}
 FILES = ["app/deployments/99901.json", "README.md", "SECURITY.md", ".github/gitleaks.toml", "CHANGELOG.md"]
 OWN_USDC = json.load(open(os.path.join(BACKEND, "contracts/config/99901.json")))["external"]["usdc"]
 MOCK_SOL = """// SPDX-License-Identifier: MIT
@@ -230,6 +233,9 @@ class TokenCA(unittest.TestCase):
         sh(["git", "init", "-q", "-b", "main", self.repo])
         for f in COPY:
             os.makedirs(os.path.dirname(f"{self.repo}/{f}"), exist_ok=True)
+            if f in OPTIONAL_COPY and not os.path.exists(f"{BACKEND}/{f}"):
+                open(f"{self.repo}/{f}", "w").write("sandboxtest" "word\n")
+                continue
             shutil.copy2(f"{BACKEND}/{f}", f"{self.repo}/{f}")
         # the mainnet record exists by launch day (the phase 1 deploy writes it); a stand-in with the same shape
         # built here, not copied from app/deployments/31337.json (gitignored, written by a later ci-local job): a clean
