@@ -19,6 +19,7 @@ cat >"$T/bin/systemctl" <<'EOF'
 echo "$*" >>"$FAKE/systemctl.log"
 case "$1" in
   start) [[ "$2" == hyvra-migrate.service && -e "$FAKE/fail_migrate" ]] && exit 1; exit 0 ;;
+  reload) [[ -e "$FAKE/reload_fail" ]] && exit 1; exit 0 ;;
   show) if [[ -e "$FAKE/worker_loop" ]]; then n=$(( $(cat "$FAKE/ctr" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$FAKE/ctr"; echo "$n"; else echo 4242; fi ;;
   is-active) [[ -e "$FAKE/worker_down" && "$*" == *worker* ]] && { echo failed; exit 3; }; echo active ;;
   *) exit 0 ;;
@@ -197,6 +198,25 @@ check "dr3-L1: the release's own provision.sh never runs" '[[ ! -e "$T/release_p
 check "dr3-L1: the config check runs the release's code as hyvra-api (api, worker, migrate)" '[[ "$(grep -c "^-u hyvra-api " "$T/runuser.log")" == 3 && "$(wc -l <"$T/runuser.log" | tr -d " ")" == 3 ]]'
 check "dr3-L1: deploy.sh never executes a file under the release dir" '! grep -nE "(bash|sh|source) \"?\\\$R/" "$DEPLOY"'
 check "dr3-I1: the migrate unit does not load worker.env (the hot keys)" '! grep -q worker.env "$HERE/systemd/hyvra-migrate.service"'
+
+# ---- F18: provision.sh --enable-caddy validates a copy first and puts the original back when the reload fails
+cat >"$T/bin/caddy" <<'EOF2'
+#!/usr/bin/env bash
+echo "$*" >>"$FAKE/caddy.log"
+[[ "$1" == validate && -e "$FAKE/caddy_invalid" ]] && exit 1
+exit 0
+EOF2
+printf '#!/usr/bin/env bash\nexit 0\n' >"$T/bin/getent"; chmod +x "$T/bin/caddy" "$T/bin/getent"
+CE="$P/etc/caddy"; mkdir -p "$CE"; printf 'example.org {\n\trespond ok\n}\n' >"$CE/Caddyfile"; cp "$CE/Caddyfile" "$T/caddy.orig"
+cp "$HERE/Caddyfile" "$CE/hyvra-api.caddy"
+enable_caddy() { (bash "$HERE/provision.sh" --enable-caddy >"$T/out" 2>&1); }
+touch "$T/caddy_invalid"; enable_caddy; rc=$?; rm -f "$T/caddy_invalid"
+check "F18: a combined config that does not validate leaves /etc/caddy/Caddyfile untouched" '[[ $rc != 0 ]] && cmp -s "$CE/Caddyfile" "$T/caddy.orig" && [[ -z "$(ls -A "$CE" | grep -v -e "^Caddyfile$" -e "^hyvra-api.caddy$")" ]]'
+touch "$T/reload_fail"; enable_caddy; rc=$?; rm -f "$T/reload_fail"
+check "F18: a failed reload puts the original Caddyfile back" '[[ $rc != 0 ]] && cmp -s "$CE/Caddyfile" "$T/caddy.orig" && grep -q "original" "$T/out"'
+enable_caddy; rc=$?; enable_caddy; rc2=$?
+check "F18: success imports the site once (a second run changes nothing)" '[[ $rc == 0 && $rc2 == 0 && "$(grep -c "^import .*/hyvra-api.caddy$" "$CE/Caddyfile")" == 1 ]]'
+check "F18: Caddy configs are validated as the caddy user (no root-owned log file)" 'v="$(grep -vE "^[[:space:]]*#" "$HERE/provision.sh" | grep "caddy validate")"; [[ "$(wc -l <<<"$v" | tr -d " ")" -ge 2 ]] && ! grep -vE "runuser -u caddy --|AS_CADDY" <<<"$v" | grep -q . && grep -q "AS_CADDY=(runuser -u caddy --)" "$HERE/provision.sh"'
 
 # ---- the files around deploy.sh
 check "deploy.sh has the runner's --local mode and a MemoryMax-capped build (install-runner.sh checks)" 'grep -q -- "--local" "$DEPLOY" && grep -q MemoryMax "$DEPLOY"'

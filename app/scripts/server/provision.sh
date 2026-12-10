@@ -35,10 +35,12 @@ case "${1:-}" in
   -h | --help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "provision: unknown argument $1" >&2; exit 2 ;;
 esac
-# HYVRA_TEST_ROOT (tests only, --units-only only, refused as root): the units and hyvra-backup go under that folder
+CADDY_ETC=/etc/caddy; AS_CADDY=(runuser -u caddy --)
+# HYVRA_TEST_ROOT (tests only, --units-only and --enable-caddy only, refused as root): every path goes under that folder
 if [[ -n "${HYVRA_TEST_ROOT:-}" ]]; then
-  [[ "$(id -u)" != 0 && "$MODE" == units ]] || { echo "provision: HYVRA_TEST_ROOT is for --units-only tests, never as root" >&2; exit 1; }
+  [[ "$(id -u)" != 0 && ( "$MODE" == units || "$MODE" == caddy ) ]] || { echo "provision: HYVRA_TEST_ROOT is for --units-only and --enable-caddy tests, never as root" >&2; exit 1; }
   UNITS="$HYVRA_TEST_ROOT/etc/systemd/system"; BACKUP_BIN="$HYVRA_TEST_ROOT/usr/local/sbin/hyvra-backup"; OWN=()
+  CADDY_ETC="$HYVRA_TEST_ROOT/etc/caddy"; AS_CADDY=()
   mkdir -p "$UNITS" "$(dirname "$BACKUP_BIN")"
 else
   [[ "$(id -u)" == 0 ]] || { echo "provision: run as root" >&2; exit 1; }
@@ -89,11 +91,26 @@ EOF
     chmod 0600 "$ETC/rehearsal.env"; say "wrote $ETC/rehearsal.env (rehearsal state ON)"; exit 0 ;;
   reh_off) rm -f "$ETC/rehearsal.env"; say "rehearsal state OFF ($ETC/rehearsal.env removed); restart: systemctl restart hyvra.target"; exit 0 ;;
   caddy)
-    [[ -f /etc/caddy/hyvra-api.caddy ]] || die "the site is not staged: run provision.sh first"
+    # F18: validate a COPY with the import added (as the caddy user, so a log file it creates is caddy's), install it
+    # only when valid, and put the original back when the reload fails: /etc/caddy/Caddyfile never holds a broken import.
+    site="$CADDY_ETC/hyvra-api.caddy"; main="$CADDY_ETC/Caddyfile"; new="$CADDY_ETC/.Caddyfile.hyvra-new"; bak="$CADDY_ETC/Caddyfile.before-hyvra"
+    [[ -f "$site" ]] || die "the site is not staged: run provision.sh first"
     getent ahosts api.get-hyvra.com >/dev/null || die "api.get-hyvra.com does not resolve yet: add the A record first"
-    grep -qx 'import /etc/caddy/hyvra-api.caddy' /etc/caddy/Caddyfile || printf '\nimport /etc/caddy/hyvra-api.caddy\n' >>/etc/caddy/Caddyfile
-    caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile >/dev/null || die "caddy validate failed: fix /etc/caddy/Caddyfile"
-    systemctl reload caddy; say "Caddy serves api.get-hyvra.com (certificate on the first request)"; exit 0 ;;
+    if grep -qx "import /etc/caddy/hyvra-api.caddy" "$main"; then
+      say "the site is already imported in $main"
+    else
+      cp -p "$main" "$new"; printf '\nimport /etc/caddy/hyvra-api.caddy\n' >>"$new"
+      if ! ${AS_CADDY[@]+"${AS_CADDY[@]}"} caddy validate --adapter caddyfile --config "$new" >/dev/null; then
+        rm -f "$new"; die "$main plus the import does not validate: $main is unchanged"
+      fi
+      cp -p "$main" "$bak"; mv -f "$new" "$main"
+    fi
+    if ! systemctl reload caddy; then
+      if [[ -f "$bak" ]]; then mv -f "$bak" "$main"; systemctl reload caddy || true; fi
+      die "caddy reload failed: the original $main is back (journalctl -u caddy -n 50)"
+    fi
+    rm -f "$bak"
+    say "Caddy serves api.get-hyvra.com (certificate on the first request)"; exit 0 ;;
 esac
 
 if [[ "$MODE" == preflight ]]; then
@@ -167,6 +184,7 @@ install_units
 if ! command -v caddy >/dev/null 2>&1; then DEBIAN_FRONTEND=noninteractive apt-get install -y -q caddy >/dev/null; fi
 install -m 0644 -o root -g root "$HERE/Caddyfile" /etc/caddy/hyvra-api.caddy
 install -d -m 0755 -o caddy -g caddy /var/log/caddy
-caddy validate --adapter caddyfile --config /etc/caddy/hyvra-api.caddy >/dev/null 2>&1 || die "the staged Caddyfile does not validate"
+runuser -u caddy -- caddy validate --adapter caddyfile --config /etc/caddy/hyvra-api.caddy >/dev/null 2>&1 || die "the staged Caddyfile does not validate"
+[[ ! -e /var/log/caddy/hyvra-api.log ]] || chown caddy:caddy /var/log/caddy/hyvra-api.log
 say "caddy $(caddy version | cut -d' ' -f1): site staged at /etc/caddy/hyvra-api.caddy (validated, not imported; provision.sh --enable-caddy after DNS)"
 say "done. Next: fill the #OWNER lines in $ETC/api.env and worker.env (or provision.sh --rehearsal-on for a rehearsal), then deploy"
