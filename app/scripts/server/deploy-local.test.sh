@@ -198,6 +198,19 @@ check "dr3-L1: the release's own provision.sh never runs" '[[ ! -e "$T/release_p
 check "dr3-L1: the config check runs the release's code as hyvra-api (api, worker, migrate)" '[[ "$(grep -c "^-u hyvra-api " "$T/runuser.log")" == 3 && "$(wc -l <"$T/runuser.log" | tr -d " ")" == 3 ]]'
 check "dr3-L1: deploy.sh never executes a file under the release dir" '! grep -nE "(bash|sh|source) \"?\\\$R/" "$DEPLOY"'
 check "dr3-I1: the migrate unit does not load worker.env (the hot keys)" '! grep -q worker.env "$HERE/systemd/hyvra-migrate.service"'
+# F19: no *_PRIVATE_KEY name in any file the migrate unit loads (api.env and worker.env from their env.example
+# sections; db.env, rehearsal.env and release.env are written by provision.sh and deploy.sh with no key in them)
+mig_keys=""
+for ef in $(sed -n 's/^EnvironmentFile=-\{0,1\}//p' "$HERE/systemd/hyvra-migrate.service"); do
+  case "$(basename "$ef")" in
+    api.env | worker.env) mig_keys+="$(awk -v w="## file: $(basename "$ef")" '/^## file: /{on=($0==w); next} on' "$HERE/env.example" | grep -oE "^(#OWNER )?[A-Z0-9_]*PRIVATE_KEY=" | tr '\n' ' ')" ;;
+    db.env | rehearsal.env | release.env) ;;
+    *) mig_keys+="unknown:$ef " ;;
+  esac
+done
+check "F19: the migrate unit loads no file holding a *_PRIVATE_KEY${mig_keys:+ (found: $mig_keys)}" '[[ -z "$mig_keys" ]] && grep -q "^EnvironmentFile=/etc/hyvra/db.env$" "$HERE/systemd/hyvra-migrate.service"'
+check "F19: the migrate config check gets the same files as its unit (db.env only, plus rehearsal.env)" 'grep -q "role\" == migrate" "$DEPLOY"'
+check "F19: env.example no longer says migrate reads worker.env" '! grep -q "worker and migrate" "$HERE/env.example"'
 
 # ---- F18: provision.sh --enable-caddy validates a copy first and puts the original back when the reload fails
 cat >"$T/bin/caddy" <<'EOF2'

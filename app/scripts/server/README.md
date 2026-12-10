@@ -21,8 +21,8 @@ root-owned wrapper `hyvra-deploy-release`, which calls the pinned copy of `deplo
 - `/opt/hyvra/releases/<UTC time>-<sha12>` (0755, files 0644), `/opt/hyvra/current` -> the live one, with
   `REVISION` (the sha the runner reads) and `release.env` (`APP_VERSION=<sha>`, so `/health` names the running commit).
 - `/etc/hyvra/db.env` (made by provision.sh, password never printed), `api.env`, `worker.env`: root 0600 (systemd
-  reads them as root). Order, a later file wins: db.env, api.env, worker.env (worker only, not migrate), `rehearsal.env` if
-  present, `release.env`.
+  reads them as root). Order, a later file wins: db.env, api.env (api and worker), worker.env (worker only), `rehearsal.env` if
+  present, `release.env`. The migrate unit reads db.env, `rehearsal.env` and `release.env` only (no key reaches it).
 - `/etc/hyvra/worker-keystore.env` (root 0600, owner-made, optional): `HL_REWARDS_KEYSTORE_PASSWORD` for the
   HyperCore rewards keystore, loaded by `hyvra-worker.service` only. The worker restarts after any exit
   (`Restart=always`) and a startup failure exits 1; `deploy.sh --local --check` fails while it is not active.

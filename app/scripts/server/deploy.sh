@@ -309,9 +309,10 @@ env["APP_VERSION"], env["ROLE"] = sha, role
 os.execvpe(cmd[0], cmd, env)
 '
 for role in api worker migrate; do
-  # each role gets the env files of its unit (migrate: no worker.env, dr3-I1); root reads only root-owned files
+  # each role gets the env files of its unit (migrate: db.env only, dr3-I1 and F19); root reads only root-owned files
   # (/etc/hyvra), APP_VERSION is set from the sha (release.env in the build user's tree is never sourced by root)
-  files=("$ETC/db.env" "$ETC/api.env"); [[ "$role" != worker ]] || files+=("$ETC/worker.env")
+  # F19: migrate gets db.env only, as its unit does (api.env holds the hot keys)
+  files=("$ETC/db.env"); [[ "$role" == migrate ]] || files+=("$ETC/api.env"); [[ "$role" != worker ]] || files+=("$ETC/worker.env")
   [[ -f "$ETC/rehearsal.env" ]] && files+=("$ETC/rehearsal.env")
   # F16: the files are PARSED the way systemd's EnvironmentFile= reads them (never sourced by root's shell)
   (cd "$R/app" && env -i PATH="$(dirname "$BUN"):/usr/sbin:/usr/bin:/sbin:/bin" HOME=/tmp python3 -I -c "$ENV_EXEC" \
