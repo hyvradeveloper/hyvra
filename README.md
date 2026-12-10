@@ -5,7 +5,9 @@ Smart contracts, backend services and the site for Hyvra: a reloadable virtual c
 
 **Token address:** not set yet. The team sends it with /token on launch day and the token bot (`app/scripts/token-ca/`) writes it here.
 
-Reloads go through an on-chain escrow that either fills or refunds before a fixed deadline. Reload fees are split
+The card issue and manual top-ups are paid by the user's own account through Relay, in one passkey-signed operation;
+the team's wallets pay neither. Auto-reloads (off at launch) go through an on-chain escrow that either fills or refunds
+before a fixed deadline. Reload fees are split
 80/10/5/5 between the reward vault, the treasury, staking perks and a burn. Cashback is paid from the reward vault in
 HYPE, kHYPE or USDC, through an owner-less Merkle distributor on Elysium or to a linked HyperCore address.
 
@@ -104,7 +106,7 @@ the environment). `app/.env.example` lists every variable; the main ones:
 | `REWARD_BASE_RATE_BPS` | `100` | Base cashback (1.0% of eligible spend) |
 | `REWARD_MAX_PER_RUN_MICROS` | `2000000000` | Most USDC one daily reward run pays |
 | `REWARD_RUN_ENABLED` | `false` | Turns the daily reward run on |
-| `AUTORELOAD_ENABLED` | `true` | Global switch for the auto-reload keeper |
+| `AUTORELOAD_ENABLED` | `false` | Auto-reload (escrow keeper, settlement float). Off at launch: its routes refuse and `SETTLEMENT_PRIVATE_KEY` may stay empty; on, live mode needs that key |
 | `KEEPER_PRIVATE_KEY`, `FILLER_PRIVATE_KEY`, `RUNNER_PRIVATE_KEY`, ... | empty | Hot keys, set only on the server |
 
 Production checks run at boot (for example `COOKIE_SECURE`, https-only provider URLs, no fork chain ids).

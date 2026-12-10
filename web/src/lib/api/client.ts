@@ -70,7 +70,7 @@ const KINDS: Record<keyof ApiShapes, Kind> = {
   "status.public": "query",
 };
 
-/** `api["reload.quote"]({ amount })`. */
+/** `api["card.topupQuote"]({ amount })`. */
 export const api = new Proxy({} as ApiClient, {
   get: (_t, name: string) => (input?: unknown, opt?: CallOptions) =>
     call(name, KINDS[name as keyof ApiShapes] ?? "query", input, opt),

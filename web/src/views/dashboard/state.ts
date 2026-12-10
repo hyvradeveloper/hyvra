@@ -10,7 +10,6 @@ export function purgeLegacyStorage() {
   try { localStorage.removeItem(["hyvra", "account", "v1"].join("-")); } catch { /* storage unavailable: nothing to purge */ }
 }
 
-export type ReloadPhase = "quoting" | "signing" | "pending" | "filled" | "refunded" | "failed";
 
 export const toLoadable = <T,>(e: unknown): Loadable<T> =>
   e instanceof ApiError && e.offline ? { state: "offline" } : { state: "error", code: e instanceof ApiError ? e.code : "REQUEST_FAILED" };
