@@ -1,5 +1,10 @@
 import type { NextConfig } from "next";
 
+import { assertApiOrigin } from "./src/env";
+
+// F25 follow-up: fail the Vercel production build, not the live site, when the API origin is not set.
+assertApiOrigin(process.env.NEXT_PUBLIC_API_ORIGIN || undefined, process.env.VERCEL_ENV);
+
 const nextConfig: NextConfig = {
   // Drop the `X-Powered-By: Next.js` response header.
   poweredByHeader: false,

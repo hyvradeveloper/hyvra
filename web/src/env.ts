@@ -25,7 +25,10 @@ const optionalUrl = () =>
 
 const publicSchema = z.object({
   NEXT_PUBLIC_SITE_URL: optionalUrl(),
-  /** The API origin; empty means same origin (the vercel.json rewrite). */
+  /**
+   * The API origin (production: https://api.get-hyvra.com). Empty means same origin, for local dev only: vercel.json
+   * has no /api rewrite (F25), so a Vercel production build refuses an empty value (`assertApiOrigin`).
+   */
   NEXT_PUBLIC_API_ORIGIN: optionalUrl(),
   /** 99901 prod, 99801 testnet, 31337 fork. */
   NEXT_PUBLIC_CHAIN_ID: z.preprocess((v) => (v === "" || v === undefined ? 99901 : Number(v)), z.number().int().positive()),
@@ -57,6 +60,18 @@ const serverSchema = z.object({
   BING_SITE_VERIFICATION: optionalString(),
 });
 
+/**
+ * F25 follow-up: with no /api rewrite, a production site without NEXT_PUBLIC_API_ORIGIN would call /api/trpc and get
+ * 404 on every request. A Vercel production build (VERCEL_ENV=production) fails instead. In the browser VERCEL_ENV
+ * is not inlined, so this only ever throws at build time.
+ */
+export function assertApiOrigin(origin: string | undefined, vercelEnv: string | undefined): void {
+  if (vercelEnv === "production" && !origin)
+    throw new Error(
+      "NEXT_PUBLIC_API_ORIGIN must be set for a Vercel production build (https://api.get-hyvra.com): the site has no /api rewrite.",
+    );
+}
+
 /** Public env — safe to read anywhere (server or client). */
 export const publicEnv = publicSchema.parse({
   NEXT_PUBLIC_SITE_URL: process.env.NEXT_PUBLIC_SITE_URL,
@@ -64,6 +79,7 @@ export const publicEnv = publicSchema.parse({
   NEXT_PUBLIC_CHAIN_ID: process.env.NEXT_PUBLIC_CHAIN_ID,
   NEXT_PUBLIC_NOINDEX: process.env.NEXT_PUBLIC_NOINDEX,
 });
+assertApiOrigin(publicEnv.NEXT_PUBLIC_API_ORIGIN, process.env.VERCEL_ENV);
 
 let cachedServerEnv: z.infer<typeof serverSchema> | undefined;
 
