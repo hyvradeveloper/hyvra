@@ -100,6 +100,9 @@ check "--check unhealthy when /health says ok=false" '[[ $rc == 1 ]] && grep -q 
 touch "$T/redis_down"; (bash "$DEPLOY" --local --check >"$T/out" 2>&1); rc=$?; rm -f "$T/redis_down"
 check "--check names the part on a 503 (BACKLOG 89)" '[[ $rc == 1 ]] && grep -q "HTTP 503 down: redis" "$T/out"'
 
+touch "$T/worker_down"; (bash "$DEPLOY" --local --check >"$T/out" 2>&1); rc=$?; rm -f "$T/worker_down"
+check "F14: --check fails when the worker is not active (the API alone is not healthy)" '[[ $rc == 1 ]] && grep -q "FAIL  worker" "$T/out" && grep -q "unhealthy" "$T/out"'
+
 # ---- production state: owner lines and the deployment record are required
 mv "$P/etc/hyvra/rehearsal.env" "$T/rehearsal.env.off"
 S2="$(newsha two)"; sleep 1
@@ -182,6 +185,8 @@ check "F13/F23: Caddy runs no active health check on the single upstream (/healt
 geo_default="$(sed -n "s|^  path: geoEnv.GEOIP_DB_PATH ?? '\\(.*\\)',\$|\\1|p" "$APP/src/modules/risk/geofence.ts")"
 check "F12: provision.sh fetches a pinned DB-IP country database with a sha256 line to the path the app reads" 'grep -qE "^GEOIP_URL=https://download\.db-ip\.com/free/dbip-country-lite-[0-9]{4}-[0-9]{2}\.mmdb\.gz$" "$HERE/provision.sh" && grep -qE "^GEOIP_SHA256=[0-9a-f]{64}$" "$HERE/provision.sh" && grep -q "sha256sum -c" "$HERE/provision.sh" && [[ -n "$geo_default" && "$geo_default" == "$(sed -n "s/^GEOIP_DIR=\([^;]*\); GEOIP_FILE=\(.*\)$/\1\/\2/p" "$HERE/provision.sh")" ]]'
 check "F12: the country reader is pinned to an exact version" 'grep -qE "\"mmdb-lib\": \"[0-9]+\.[0-9]+\.[0-9]+\"" "$APP/package.json"'
+check "F14: the worker restarts after any exit (a startup failure exits 1, and exit 0 must not leave it dead)" 'grep -qx "Restart=always" "$HERE/systemd/hyvra-worker.service"'
+check "F14: the keystore password has a systemd path, root 0600, read by the worker unit only" 'grep -qx "EnvironmentFile=-/etc/hyvra/worker-keystore.env" "$HERE/systemd/hyvra-worker.service" && ! grep -q worker-keystore "$HERE/systemd/hyvra-api.service" "$HERE/systemd/hyvra-migrate.service" && grep -q "worker-keystore.env" "$HERE/env.example" && ! grep -q "owner.s start script" "$HERE/env.example"'
 check "no secret value in env.example (owner lines are empty)" '! grep -E "^(#OWNER )?[A-Z0-9_]*(KEY|SECRET|TOKEN|PASSWORD)=." "$HERE/env.example"'
 awk_api="$(awk -v want="## file: api.env" '/^## file: /{on=($0==want); next} on' "$HERE/env.example")"
 check "provision.sh section split gives api.env without the worker section" '[[ -n "$awk_api" ]] && ! grep -q WORKER_JOBS <<<"$awk_api" && grep -q "^NODE_ENV=production" <<<"$awk_api"'

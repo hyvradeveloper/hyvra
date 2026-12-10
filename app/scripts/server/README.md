@@ -23,6 +23,9 @@ root-owned wrapper `hyvra-deploy-release`, which calls the pinned copy of `deplo
 - `/etc/hyvra/db.env` (made by provision.sh, password never printed), `api.env`, `worker.env`: root 0600 (systemd
   reads them as root). Order, a later file wins: db.env, api.env, worker.env (worker only, not migrate), `rehearsal.env` if
   present, `release.env`.
+- `/etc/hyvra/worker-keystore.env` (root 0600, owner-made, optional): `HL_REWARDS_KEYSTORE_PASSWORD` for the
+  HyperCore rewards keystore, loaded by `hyvra-worker.service` only. The worker restarts after any exit
+  (`Restart=always`) and a startup failure exits 1; `deploy.sh --local --check` fails while it is not active.
 - The token bot (app/scripts/token-ca) writes `HYVR_TOKEN_ADDRESS` into `/etc/hyvra/api.env`, restarts
   `hyvra-api.service` and waits for `http://127.0.0.1:8080/health`; keep PORT=8080. The worker picks the address up at
   its next restart (`systemctl restart hyvra-worker`).

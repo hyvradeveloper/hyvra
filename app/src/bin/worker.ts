@@ -61,7 +61,8 @@ async function start(): Promise<void> {
 }
 
 let shuttingDown = false;
-async function shutdown(): Promise<void> {
+/** failed: a startup failure (F14: exit 1 so systemd restarts the worker and deploy.sh sees it fail). */
+async function shutdown(failed = false): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
   const force = setTimeout(() => {
@@ -75,7 +76,7 @@ async function shutdown(): Promise<void> {
     ...(await Promise.allSettled([sql.end(), closeRedis()])),
   ];
   clearTimeout(force);
-  process.exit(results.some((r) => r.status === 'rejected') ? 1 : 0);
+  process.exit(failed || results.some((r) => r.status === 'rejected') ? 1 : 0);
 }
 
 process.once('SIGTERM', () => void shutdown());
@@ -86,7 +87,7 @@ process.on('unhandledRejection', (reason) => {
 
 start().catch((err) => {
   logger.error({ err }, 'worker startup failed');
-  void shutdown();
+  void shutdown(true);
 });
 
 // Keep the process alive when no queues are registered yet.

@@ -14,11 +14,15 @@ WorkingDirectory=/opt/hyvra/current/app
 EnvironmentFile=/etc/hyvra/db.env
 EnvironmentFile=/etc/hyvra/api.env
 EnvironmentFile=/etc/hyvra/worker.env
+# F14: HL_REWARDS_KEYSTORE_PASSWORD only (root 0600, written by the owner; this unit alone reads it)
+EnvironmentFile=-/etc/hyvra/worker-keystore.env
 EnvironmentFile=-/etc/hyvra/rehearsal.env
 EnvironmentFile=/opt/hyvra/current/release.env
 Environment=ROLE=worker TZ=UTC HOME=/tmp BUN_RUNTIME_TRANSPILER_CACHE_PATH=0
 ExecStart=/opt/hyvra/bin/bun src/bin/worker.ts
-Restart=on-failure
+# F14: always, so a worker that stops for any reason (a startup failure exits 1) comes back; deploy.sh --check and
+# the deploy's settle window fail while it is not active
+Restart=always
 RestartSec=5
 TimeoutStopSec=20
 NoNewPrivileges=yes
