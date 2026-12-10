@@ -193,3 +193,17 @@ test('F7: card issues paid by settlement have a daily count and budget (defaults
     expect(() => loadConfig({ CARD_ISSUE_DAILY_MAX: bad })).toThrow(ConfigError);
   expect(() => loadConfig({ CARD_ISSUE_DAILY_BUDGET_MICROS: '-1' })).toThrow(ConfigError);
 });
+
+test('F3 wiring: the Relay pay window is configurable and the fill start never falls below it', () => {
+  const d = loadConfig({}).config;
+  expect(d.FILL_MIN_PAY_REMAINING_SEC).toBe(360);
+  expect(d.FILL_MIN_REMAINING_SEC).toBe(600);
+  // below 360 every first payment would refuse with too_late_to_pay: refuse at load instead
+  expect(() => loadConfig({ FILL_MIN_REMAINING_SEC: '300' })).toThrow(ConfigError);
+  expect(() => loadConfig({ FILL_MIN_REMAINING_SEC: '400', FILL_MIN_PAY_REMAINING_SEC: '500' })).toThrow(
+    ConfigError,
+  );
+  const c = loadConfig({ FILL_MIN_REMAINING_SEC: '500', FILL_MIN_PAY_REMAINING_SEC: '400' }).config;
+  expect([c.FILL_MIN_REMAINING_SEC, c.FILL_MIN_PAY_REMAINING_SEC]).toEqual([500, 400]);
+  expect(() => loadConfig({ FILL_MIN_PAY_REMAINING_SEC: '100' })).toThrow(ConfigError);
+});

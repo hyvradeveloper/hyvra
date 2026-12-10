@@ -66,9 +66,10 @@ export const fillerDeps = {
   /**
    * F3: least escrow time left (fresh chain read) to send a Relay invoice payment, on a first or resumed attempt and
    * again before the deposit: Relay must deliver and izipay credit the card before the order can refund. No izipay
-   * credit time has been measured yet (chain-facts F31/F33/F37), so this is sized generously: 6 minutes.
+   * credit time has been measured yet (chain-facts F31/F33/F37), so this is sized generously: FILL_MIN_PAY_REMAINING_SEC,
+   * 6 minutes by default.
    */
-  minPaySec: 360n,
+  minPaySec: BigInt(config.FILL_MIN_PAY_REMAINING_SEC),
   /** Stop polling the supplier this long before the deadline. */
   stopBeforeSec: 120n,
   pollMs: 2_000,

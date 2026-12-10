@@ -182,8 +182,16 @@ const envSchema = z
     IZIPAY_WEBHOOK_SECRET: z.string().default(''),
     /** Hot key that calls ReloadEscrow.fill, bindCard and refund (the escrow's immutable `filler`). */
     FILLER_PRIVATE_KEY: optionalHexKey32,
-    /** The filler never starts a reload with less than this many seconds before the order's deadline. */
-    FILL_MIN_REMAINING_SEC: z.coerce.number().int().min(180).max(900).default(600),
+    /**
+     * The filler never starts a reload with less than this many seconds before the order's deadline. At least 360 and
+     * never below FILL_MIN_PAY_REMAINING_SEC: below the pay window every first invoice payment refuses (too_late_to_pay).
+     */
+    FILL_MIN_REMAINING_SEC: z.coerce.number().int().min(360).max(900).default(600),
+    /**
+     * F3: least escrow time left (fresh chain read) to send a Relay invoice payment, first or resumed, and again before
+     * the deposit. Relay must deliver and izipay credit the card before the order can refund.
+     */
+    FILL_MIN_PAY_REMAINING_SEC: z.coerce.number().int().min(180).max(900).default(360),
     /** Card transaction and balance pulls per 60 s pass (KEEP-3). */
     CARD_SYNC_MAX_PER_PASS: z.coerce.number().int().min(1).max(500).default(50),
     /**
@@ -366,6 +374,13 @@ const envSchema = z
         code: 'custom',
         path: ['SPONSOR_DAILY_BUDGET_USD_MICROS'],
         message: 'above the total budget',
+      });
+    // F3: the fill start window holds the whole pay window
+    if (env.FILL_MIN_REMAINING_SEC < env.FILL_MIN_PAY_REMAINING_SEC)
+      ctx.addIssue({
+        code: 'custom',
+        path: ['FILL_MIN_REMAINING_SEC'],
+        message: 'below FILL_MIN_PAY_REMAINING_SEC',
       });
     if (env.NODE_ENV !== 'production') return;
     if (env.BUNDLER_MODE === 'alto')

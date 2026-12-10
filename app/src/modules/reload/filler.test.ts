@@ -206,3 +206,9 @@ describe('filler', () => {
     expect(op?.error).toBe('sandbox_in_production');
   });
 });
+
+test('F3 wiring: the filler pay window comes from FILL_MIN_PAY_REMAINING_SEC', async () => {
+  const { config } = await import('../../config');
+  expect(saved.minPaySec).toBe(BigInt(config.FILL_MIN_PAY_REMAINING_SEC));
+  expect(saved.minRemainingSec >= saved.minPaySec).toBe(true);
+});
