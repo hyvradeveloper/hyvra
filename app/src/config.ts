@@ -21,6 +21,31 @@ const hexKey32 = z.string().regex(/^(0x)?[0-9a-fA-F]{64}$/);
 const optionalHexKey32 = z.union([hexKey32, z.literal('')]).default('');
 const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/);
 const optionalAddress = z.union([address, z.literal('')]).default('');
+/** One izipay cardholder email slot: its 1-based position in the list is the number users see (design 8). */
+export type CardholderEmail = { slot: number; email: string; active: boolean };
+const EMAIL_RE = /^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/;
+/** Ordered, append-only comma list; a leading `-` retires an entry (keeps its number, no new cards). */
+const cardholderEmailList = z
+  .string()
+  .default('')
+  .transform((value, ctx): CardholderEmail[] => {
+    const parts = value.split(',').map((p) => p.trim());
+    if (parts.length === 1 && parts[0] === '') return [];
+    const seen = new Set<string>();
+    const out: CardholderEmail[] = [];
+    for (const [i, raw] of parts.entries()) {
+      const active = !raw.startsWith('-');
+      const email = active ? raw : raw.slice(1).trim();
+      const key = email.toLowerCase();
+      if (email.length > 254 || !EMAIL_RE.test(email) || seen.has(key)) {
+        ctx.addIssue({ code: 'custom', message: 'invalid or repeated entry' });
+        return z.NEVER;
+      }
+      seen.add(key);
+      out.push({ slot: i + 1, email, active });
+    }
+    return out;
+  });
 const micros = (defaultValue: bigint) => z.coerce.bigint().nonnegative().default(defaultValue);
 /** A chain id from a fixed allow list (anything else, such as another project's chain, is refused at boot). */
 const chainId = (defaultId: number, allowed: readonly number[]) =>
@@ -149,6 +174,21 @@ const envSchema = z
       .default('default'),
     /** Live issue needs cardholder_email (required by izipay); one operator inbox for every card. Empty: issue refused. */
     IZIPAY_CARDHOLDER_EMAIL: z.string().max(254).default(''),
+    /** Issue fee design 8: the team cardholder email pool (ordered, `-` retires). Empty: the single email above, if set. */
+    IZIPAY_CARDHOLDER_EMAILS: cardholderEmailList,
+    /** Most cards per active email (0 = no cap). Every active email full: new cards pause with an alert. */
+    IZIPAY_CARDS_PER_EMAIL: z.coerce.number().int().min(0).max(100_000).default(0),
+    /** Open unpaid issue invoices across all accounts; at the cap new cards pause with one ops alert. */
+    CARD_MAX_UNPAID_INVOICES: z.coerce.number().int().min(0).max(100_000).default(10),
+    /** No card pay build with less than this left on the izipay invoice. */
+    CARD_PAY_MIN_INVOICE_LEFT_SEC: z.coerce.number().int().min(60).max(86_400).default(600),
+    /** A paid card payment still not issued or credited after this goes to review with a critical alert. */
+    CARD_PAY_REVIEW_GRACE_SEC: z.coerce.number().int().min(60).max(604_800).default(1800),
+    /** Direct top-up Relay cap: flat micros plus bps of the top-up amount above the invoice. */
+    RELAY_TOPUP_MAX_FEE_MICROS: micros(2_500_000n),
+    RELAY_TOPUP_MAX_FEE_BPS: z.coerce.number().int().min(0).max(10_000).default(100),
+    /** Hyvra fee (the escrow rate) on direct top-ups, paid to FeeSplitter in the same operation. */
+    CARD_DIRECT_FEE_ENABLED: boolean(true),
     /** Default izipay card_type for new cards, and the fallback when a chosen type is refused (403 CARD_TYPE_UNAVAILABLE). */
     IZIPAY_CARD_TYPE: z
       .enum(['mastercard_online', 'visa_online', 'mastercard_5556'])
@@ -198,9 +238,9 @@ const envSchema = z
     /** Card transaction and balance pulls per 60 s pass (KEEP-3). */
     CARD_SYNC_MAX_PER_PASS: z.coerce.number().int().min(1).max(500).default(50),
     /**
-     * BACKLOG 111: hot key of ReloadEscrow's fixed `settlement` address. It pays each live izipay invoice through Relay
-     * from the escrow-released USDC on Elysium (never the izipay account balance). Empty: live invoices are refused and
-     * the orders refund.
+     * BACKLOG 111: hot key of ReloadEscrow's fixed `settlement` address. It pays auto-reload (escrow) izipay invoices
+     * through Relay. Card issue and manual top-ups never use it (the user's account pays). Needed in live mode only with
+     * AUTORELOAD_ENABLED=true. Empty: escrow invoices are refused and the orders refund.
      */
     SETTLEMENT_PRIVATE_KEY: optionalHexKey32,
     /** Price-move headroom added to the live Relay fee in the reload quote (micros); unused headroom stays with settlement. */
@@ -208,10 +248,9 @@ const envSchema = z
     /** Most Relay may take to pay a card issue invoice (micros above the issue price); a dearer quote refuses the issue. */
     RELAY_ISSUE_MAX_FEE_MICROS: micros(2_000_000n),
     /**
-     * F7 (move2 review): card issues the settlement wallet pays per UTC day (count, and USDC at issue fee plus Relay issue
-     * max fee each). Above either, new cards are refused with one ops alert. Defaults (10, 120 USDC) bound what an
-     * account farmer can take from settlement a day; izipay's own limit (50) would let 500 USDC go. The full fix is the
-     * user paying the issue (docs plan issue-fee-design); raise these only with that or the owner's say.
+     * F7 (move2 review): card issues per UTC day (count). Above it new cards are refused with one ops alert. The default
+     * stays 10 (the F7 fix): it now bounds unpaid izipay invoices an account farmer can open a day.
+     * CARD_ISSUE_DAILY_BUDGET_MICROS is still accepted so an old env file boots; nothing reads it (the user pays the issue).
      */
     CARD_ISSUE_DAILY_MAX: z.coerce.number().int().min(0).max(100_000).default(10),
     CARD_ISSUE_DAILY_BUDGET_MICROS: micros(120_000_000n),
@@ -245,8 +284,8 @@ const envSchema = z
     /** A card with no sync for longer than this inside the window uses the spent-reload method. */
     REWARD_FEED_GAP_SEC: z.coerce.number().int().min(60).max(86_400).default(7200),
     // Todo 12: auto-reload keeper (session key, AutoReloadPolicy permission). Defaults live here only.
-    /** Global kill: false makes the keeper send nothing (rules stay installed). */
-    AUTORELOAD_ENABLED: boolean(true),
+    /** Global kill: false makes the keeper send nothing (rules stay installed). Off at launch (BACKLOG 118). */
+    AUTORELOAD_ENABLED: boolean(false),
     AUTORELOAD_PASS_MS: z.coerce.number().int().min(5_000).max(3_600_000).default(60_000),
     /** Session-key UserOps per pass (KEEP-3). */
     AUTORELOAD_MAX_PER_PASS: z.coerce.number().int().min(1).max(500).default(50),
@@ -429,11 +468,16 @@ const envSchema = z
     // F4 + F26 (move2 review): a sandbox key pays from fake balance while real escrow orders fill; never in production
     if (env.IZIPAY_API_KEY.startsWith('izpk_test_'))
       ctx.addIssue({ code: 'custom', path: ['IZIPAY_API_KEY'], message: 'sandbox key in production' });
-    // F15 + F28 (move2 review): live mode cannot issue without a cardholder email or pay without the settlement key
+    // F15 + F28 (move2 review), issue fee design 5: live mode needs an active cardholder email; the settlement key only
+    // pays escrow (auto-reload) invoices, so it is required only with auto-reload on
     if (env.IZIPAY_MODE === 'live') {
-      if (env.IZIPAY_CARDHOLDER_EMAIL === '')
-        ctx.addIssue({ code: 'custom', path: ['IZIPAY_CARDHOLDER_EMAIL'], message: 'required in live mode' });
-      if (env.SETTLEMENT_PRIVATE_KEY === '')
+      if (!activeCardholderEmails(env).length)
+        ctx.addIssue({
+          code: 'custom',
+          path: ['IZIPAY_CARDHOLDER_EMAILS'],
+          message: 'required in live mode',
+        });
+      if (env.AUTORELOAD_ENABLED && env.SETTLEMENT_PRIVATE_KEY === '')
         ctx.addIssue({ code: 'custom', path: ['SETTLEMENT_PRIVATE_KEY'], message: 'required in live mode' });
     }
     if (env.ROLE === 'api' && env.WEBAUTHN_VALIDATOR_ADDRESS === '') {
@@ -449,6 +493,18 @@ const envSchema = z
   });
 
 export type Env = z.infer<typeof envSchema>;
+
+/** The email pool: the list, or the old single email as a list of one. */
+export function cardholderEmails(
+  env: Pick<Env, 'IZIPAY_CARDHOLDER_EMAILS' | 'IZIPAY_CARDHOLDER_EMAIL'>,
+): CardholderEmail[] {
+  if (env.IZIPAY_CARDHOLDER_EMAILS.length) return env.IZIPAY_CARDHOLDER_EMAILS;
+  const one = env.IZIPAY_CARDHOLDER_EMAIL.trim();
+  return one ? [{ slot: 1, email: one, active: true }] : [];
+}
+function activeCardholderEmails(env: Pick<Env, 'IZIPAY_CARDHOLDER_EMAILS' | 'IZIPAY_CARDHOLDER_EMAIL'>) {
+  return cardholderEmails(env).filter((e) => e.active);
+}
 
 const SECRET_KEYS = [
   'KEEPER_PRIVATE_KEY',
@@ -494,6 +550,7 @@ export function loadConfig(env: Record<string, string | undefined>): { config: C
   const parsed = result.data;
   // todo 15: HL_ROUTE_ENABLED (runbook 15) turns the route on for the menu, the engine and the delivery job.
   if (parsed.HL_ROUTE_ENABLED) parsed.HYPERCORE_ROUTE_ENABLED = true;
+  parsed.IZIPAY_CARDHOLDER_EMAILS = cardholderEmails(parsed);
   const secrets = {} as Record<string, unknown>;
   const rest: Record<string, unknown> = { ...parsed };
   for (const key of SECRET_KEYS) {

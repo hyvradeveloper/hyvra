@@ -164,19 +164,20 @@ test('F4 + F26: production refuses an izipay sandbox key (izpk_test_) in any mod
   expect(refusedNames({ ...prod, IZIPAY_API_KEY: 'izpk_live_fake_value_123' })).toEqual([]);
 });
 
-test('F15 + F28: production with IZIPAY_MODE=live needs the cardholder email and the settlement key', () => {
+test('F15 + F28: production with IZIPAY_MODE=live needs the cardholder email, and the settlement key with auto-reload on', () => {
   const live = {
     ...prod,
     IZIPAY_MODE: 'live',
     IZIPAY_API_KEY: 'izpk_live_fake_value_123',
     IZIPAY_CARDHOLDER_EMAIL: 'cards@example.com',
+    AUTORELOAD_ENABLED: 'true',
     SETTLEMENT_PRIVATE_KEY: FAKE_SETTLEMENT_KEY,
   };
   expect(refusedNames(live)).toEqual([]);
-  expect(refusedNames({ ...live, IZIPAY_CARDHOLDER_EMAIL: '' })).toEqual(['IZIPAY_CARDHOLDER_EMAIL']);
+  expect(refusedNames({ ...live, IZIPAY_CARDHOLDER_EMAIL: '' })).toEqual(['IZIPAY_CARDHOLDER_EMAILS']);
   expect(refusedNames({ ...live, SETTLEMENT_PRIVATE_KEY: '' })).toEqual(['SETTLEMENT_PRIVATE_KEY']);
   expect(refusedNames({ ...live, IZIPAY_CARDHOLDER_EMAIL: '', SETTLEMENT_PRIVATE_KEY: '' }).sort()).toEqual([
-    'IZIPAY_CARDHOLDER_EMAIL',
+    'IZIPAY_CARDHOLDER_EMAILS',
     'SETTLEMENT_PRIVATE_KEY',
   ]);
   // mock mode in production (the launch default) and live mode outside production need neither
@@ -241,4 +242,90 @@ test('F12 follow-up: GEOIP_WARN_DAYS (worker alert before the country database g
   expect(loadConfig({}).config.GEOIP_WARN_DAYS).toBe(21);
   expect(loadConfig({ GEOIP_WARN_DAYS: '30' }).config.GEOIP_WARN_DAYS).toBe(30);
   expect(() => loadConfig({ GEOIP_WARN_DAYS: '0' })).toThrow(ConfigError);
+});
+
+test('issue fee: auto-reload is off by default', () => {
+  expect(loadConfig({}).config.AUTORELOAD_ENABLED).toBe(false);
+  expect(loadConfig({ AUTORELOAD_ENABLED: 'true' }).config.AUTORELOAD_ENABLED).toBe(true);
+});
+
+test('issue fee: live with auto-reload on needs the settlement key; live with auto-reload off boots without it', () => {
+  const live = {
+    ...prod,
+    IZIPAY_MODE: 'live',
+    IZIPAY_API_KEY: 'izpk_live_fake_value_123',
+    IZIPAY_CARDHOLDER_EMAILS: 'cards@example.com',
+  };
+  expect(refusedNames(live)).toEqual([]);
+  expect(refusedNames({ ...live, AUTORELOAD_ENABLED: 'true' })).toEqual(['SETTLEMENT_PRIVATE_KEY']);
+  expect(
+    refusedNames({ ...live, AUTORELOAD_ENABLED: 'true', SETTLEMENT_PRIVATE_KEY: FAKE_SETTLEMENT_KEY }),
+  ).toEqual([]);
+});
+
+test('issue fee: the email list rules', () => {
+  const live = { ...prod, IZIPAY_MODE: 'live', IZIPAY_API_KEY: 'izpk_live_fake_value_123' };
+  const d = loadConfig({}).config;
+  expect(d.IZIPAY_CARDHOLDER_EMAILS).toEqual([]);
+  const c = loadConfig({ IZIPAY_CARDHOLDER_EMAILS: ' a@x.io, -b@x.io ,c@x.io' }).config;
+  expect(c.IZIPAY_CARDHOLDER_EMAILS).toEqual([
+    { slot: 1, email: 'a@x.io', active: true },
+    { slot: 2, email: 'b@x.io', active: false },
+    { slot: 3, email: 'c@x.io', active: true },
+  ]);
+  // the old single email is a list of one
+  expect(loadConfig({ IZIPAY_CARDHOLDER_EMAIL: 'one@x.io' }).config.IZIPAY_CARDHOLDER_EMAILS).toEqual([
+    { slot: 1, email: 'one@x.io', active: true },
+  ]);
+  expect(refusedNames({ IZIPAY_CARDHOLDER_EMAILS: 'a@x.io,not-an-email' })).toEqual([
+    'IZIPAY_CARDHOLDER_EMAILS',
+  ]);
+  expect(refusedNames({ IZIPAY_CARDHOLDER_EMAILS: 'a@x.io,A@X.io' })).toEqual(['IZIPAY_CARDHOLDER_EMAILS']);
+  expect(refusedNames({ IZIPAY_CARDHOLDER_EMAILS: 'a@x.io,-a@x.io' })).toEqual(['IZIPAY_CARDHOLDER_EMAILS']);
+  // live mode needs at least one active entry
+  expect(refusedNames(live)).toEqual(['IZIPAY_CARDHOLDER_EMAILS']);
+  expect(refusedNames({ ...live, IZIPAY_CARDHOLDER_EMAILS: '-a@x.io' })).toEqual([
+    'IZIPAY_CARDHOLDER_EMAILS',
+  ]);
+  expect(refusedNames({ ...live, IZIPAY_CARDHOLDER_EMAIL: 'a@x.io' })).toEqual([]);
+});
+
+test('issue fee: new card pay settings and their defaults', () => {
+  const d = loadConfig({}).config;
+  expect(d.IZIPAY_CARDS_PER_EMAIL).toBe(0);
+  expect(d.CARD_MAX_UNPAID_INVOICES).toBe(10);
+  expect(d.CARD_PAY_MIN_INVOICE_LEFT_SEC).toBe(600);
+  expect(d.CARD_PAY_REVIEW_GRACE_SEC).toBe(1800);
+  expect(d.RELAY_TOPUP_MAX_FEE_MICROS).toBe(2_500_000n);
+  expect(d.RELAY_TOPUP_MAX_FEE_BPS).toBe(100);
+  expect(d.CARD_DIRECT_FEE_ENABLED).toBe(true);
+  expect(loadConfig({ CARD_DIRECT_FEE_ENABLED: 'false' }).config.CARD_DIRECT_FEE_ENABLED).toBe(false);
+  for (const [k, bad] of [
+    ['IZIPAY_CARDS_PER_EMAIL', '-1'],
+    ['CARD_MAX_UNPAID_INVOICES', 'x'],
+    ['CARD_PAY_MIN_INVOICE_LEFT_SEC', '1.5'],
+    ['CARD_PAY_REVIEW_GRACE_SEC', '-5'],
+    ['RELAY_TOPUP_MAX_FEE_MICROS', '-1'],
+    ['RELAY_TOPUP_MAX_FEE_BPS', '10001'],
+    ['CARD_DIRECT_FEE_ENABLED', 'yes'],
+  ] as const)
+    expect(refusedNames({ [k]: bad })).toEqual([k]);
+  // still accepted so an old env file boots, no longer read by the issue path
+  expect(loadConfig({ CARD_ISSUE_DAILY_BUDGET_MICROS: '1' }).config.CARD_ISSUE_DAILY_BUDGET_MICROS).toBe(1n);
+});
+
+test('issue fee: every new name has a line in env.example', async () => {
+  const text = await Bun.file(new URL('../scripts/server/env.example', import.meta.url)).text();
+  for (const name of [
+    'IZIPAY_CARDHOLDER_EMAILS',
+    'IZIPAY_CARDS_PER_EMAIL',
+    'CARD_MAX_UNPAID_INVOICES',
+    'CARD_PAY_MIN_INVOICE_LEFT_SEC',
+    'CARD_PAY_REVIEW_GRACE_SEC',
+    'RELAY_TOPUP_MAX_FEE_MICROS',
+    'RELAY_TOPUP_MAX_FEE_BPS',
+    'CARD_DIRECT_FEE_ENABLED',
+    'AUTORELOAD_ENABLED',
+  ])
+    expect(text).toMatch(new RegExp(`^(#OWNER )?${name}=`, 'm'));
 });

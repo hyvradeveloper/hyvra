@@ -95,6 +95,7 @@ describe('session keys', () => {
       pk = decryptForTest(rule);
       expect(loadSessionKey(rule).address.toLowerCase()).toBe(rule.sessionKeyAddress);
       Object.assign(keeperDeps, {
+        enabled: () => true, // auto-reload is off by default since the issue fee change
         escrow: () => f.e,
         installed: async () => true,
         balance: async () => ({ balanceMicros: 0n, at: new Date() }),
