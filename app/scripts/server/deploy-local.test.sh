@@ -153,7 +153,10 @@ TELEGRAM_OPS_CHAT_ID=\$(touch $T/pwned)
 LOG_LEVEL="warn"
 EOF2
 SV="$(newsha env-values)"; sleep 1
+mkdir -p "$P/var/lib/hyvra-geoip"; : >"$P/var/lib/hyvra-geoip/dbip-country-lite.mmdb"; echo 2020-01 >"$P/var/lib/hyvra-geoip/dbip-country-lite.mmdb.built"
 dep "$SV"; rc=$?
+check "F12 follow-up: a deploy names a country database past GEOIP_MAX_AGE_DAYS (cards refused) and the fix" '[[ $rc == 0 ]] && grep -q "country database at .*hyvra-geoip.*(built 2020-01) is STALE.*provision.sh --geoip" "$T/out"'
+rm -rf "$P/var/lib/hyvra-geoip"
 E="$T/config_env.api"
 check "F16: values reach the config check literally (no expansion, no word splitting, quotes stripped)" '[[ $rc == 0 ]] && grep -qx "ALERT_WEBHOOK_URL=https://x/y?wait=true&thread=5" "$E" && grep -qx "ADMIN_ADDRESSES=0xabc, 0xdef" "$E" && grep -qxF "IZIPAY_API_SECRET=ab\$cd#e" "$E" && grep -qx "LOG_LEVEL=warn" "$E"'
 check "F16: a command in a value is never run" '[[ ! -e "$T/pwned" ]] && grep -qF "TELEGRAM_OPS_CHAT_ID=\$(touch" "$E"'
@@ -259,6 +262,7 @@ check "F11/F24: Caddy keeps its own X-Forwarded-For (no delete or set of it) and
 check "F13/F23: Caddy runs no active health check on the single upstream (/health keeps its 503 for deploy.sh and monitors)" '! grep -qE "health_(uri|path|interval|timeout|status)" <<<"$caddy_rules"'
 geo_default="$(sed -n "s|^    GEOIP_DB_PATH: z.string().min(1).default('\\(.*\\)'),\$|\\1|p" "$APP/src/config.ts")"
 check "F12: provision.sh fetches a pinned DB-IP country database with a sha256 line to the path the app reads" 'grep -qE "^GEOIP_URL=https://download\.db-ip\.com/free/dbip-country-lite-[0-9]{4}-[0-9]{2}\.mmdb\.gz$" "$HERE/provision.sh" && grep -qE "^GEOIP_SHA256=[0-9a-f]{64}$" "$HERE/provision.sh" && grep -q "sha256sum -c" "$HERE/provision.sh" && [[ -n "$geo_default" && "$geo_default" == "$(sed -n "s/^GEOIP_DIR=\([^;]*\); GEOIP_FILE=\(.*\)$/\1\/\2/p" "$HERE/provision.sh")" ]]'
+check "F12 follow-up: provision.sh records the pinned build month for deploy.sh, and a dead pinned URL warns without blocking a full provision" 'grep -qF "GEOIP_MONTH\" >\"\$GEOIP_DIR/\$GEOIP_FILE.built" "$HERE/provision.sh" && grep -qx "install_geoip || true" "$HERE/provision.sh" && grep -qF "geoip) install_geoip || exit 1" "$HERE/provision.sh" && ! grep -q "die \"country database" "$HERE/provision.sh"'
 check "F12: the country reader is pinned to an exact version" 'grep -qE "\"mmdb-lib\": \"[0-9]+\.[0-9]+\.[0-9]+\"" "$APP/package.json"'
 check "F14: the worker restarts after any exit (a startup failure exits 1, and exit 0 must not leave it dead)" 'grep -qx "Restart=always" "$HERE/systemd/hyvra-worker.service"'
 check "F14: the keystore password has a systemd path, root 0600, read by the worker unit only" 'grep -qx "EnvironmentFile=-/etc/hyvra/worker-keystore.env" "$HERE/systemd/hyvra-worker.service" && ! grep -q worker-keystore "$HERE/systemd/hyvra-api.service" "$HERE/systemd/hyvra-migrate.service" && grep -q "worker-keystore.env" "$HERE/env.example" && ! grep -q "owner.s start script" "$HERE/env.example"'

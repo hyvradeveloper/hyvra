@@ -259,6 +259,18 @@ else
 fi
 geo="$(envval GEOIP_DB_PATH)"; geo="$P${geo:-/var/lib/hyvra-geoip/dbip-country-lite.mmdb}"
 [[ -f "$geo" ]] || log "WARNING: no country database at $geo: the card geofence is off and production refuses every card order (F12). Install it: bash /usr/local/lib/hyvra-release/provision.sh --geoip"
+# F12 follow-up: provision.sh records the pinned build month; name the days left before the geofence turns off
+geomax="$(envval GEOIP_MAX_AGE_DAYS)"; geowarn="$(envval GEOIP_WARN_DAYS)"
+if [[ -f "$geo" && -f "$geo.built" ]]; then
+  geoleft="$(python3 -c 'import datetime as d, sys
+b = d.datetime.strptime(sys.argv[1].strip() + "-01", "%Y-%m-%d")
+print((b + d.timedelta(days=int(sys.argv[2])) - d.datetime.utcnow()).days)' "$(head -c 7 "$geo.built")" "${geomax:-75}" 2>/dev/null)" || geoleft=""
+  if [[ "$geoleft" =~ ^-?[0-9]+$ ]] && (( geoleft <= ${geowarn:-21} )); then
+    if (( geoleft < 0 )); then geomsg="is STALE: the card geofence is off and production refuses every card order"
+    else geomsg="goes stale in $geoleft days, then production refuses every card order"; fi
+    log "WARNING: the country database at $geo (built $(head -c 7 "$geo.built")) $geomsg (F12). Bump GEOIP_URL/GEOIP_SHA256 in provision.sh to the current month, then: bash /usr/local/lib/hyvra-release/provision.sh --geoip"
+  fi
+fi
 log "preflight ok: chain $CHAIN$([[ "$REHEARSAL" == 1 ]] && echo ' (REHEARSAL)')"
 
 # ---- stage (0755 whatever umask the caller had: incident, sudo-rs keeps the caller's umask)

@@ -25,6 +25,7 @@ BUN_VERSION=1.4.5   # app/package.json packageManager and the CI pin
 GEOIP_URL=https://download.db-ip.com/free/dbip-country-lite-2026-12.mmdb.gz
 GEOIP_SHA256=377db6bea7629904eace4bfc84291d1bf9008bc05c71a1b24af2ffa37b10c521
 GEOIP_DIR=/var/lib/hyvra-geoip; GEOIP_FILE=dbip-country-lite.mmdb
+GEOIP_MONTH="${GEOIP_URL##*dbip-country-lite-}"; GEOIP_MONTH="${GEOIP_MONTH%.mmdb.gz}"
 DB_NAME=hyvra; DB_USER=hyvra; REDIS_DB="${HYVRA_REDIS_DB:-0}"
 BASE=/opt/hyvra; ETC=/etc/hyvra; UNITS=/etc/systemd/system; BACKUP_BIN=/usr/local/sbin/hyvra-backup; OWN=(-o root -g root)
 MODE=full
@@ -61,24 +62,28 @@ install_units() {
 install_geoip() { # the pinned country database, checksum-verified; skipped when that exact file is installed
   local g
   if [[ -f "$GEOIP_DIR/$GEOIP_FILE" && "$(cat "$GEOIP_DIR/$GEOIP_FILE.source" 2>/dev/null)" == "$GEOIP_SHA256" ]]; then
+    printf '%s\n' "$GEOIP_MONTH" >"$GEOIP_DIR/$GEOIP_FILE.built"
     say "country database: $GEOIP_DIR/$GEOIP_FILE is the pinned one"; return 0
   fi
-  install -d -m 0755 -o root -g root "$GEOIP_DIR"
-  g="$(mktemp -d)"
+  install -d -m 0755 -o root -g root "$GEOIP_DIR" || return 1
+  g="$(mktemp -d)" || return 1
   if ! curl -fsSL -o "$g/db.mmdb.gz" "$GEOIP_URL" || ! printf '%s  %s\n' "$GEOIP_SHA256" "$g/db.mmdb.gz" | sha256sum -c - >/dev/null \
     || ! gunzip -c "$g/db.mmdb.gz" >"$g/db.mmdb"; then
-    rm -rf "$g"; die "country database: download or checksum failed ($GEOIP_URL); the card geofence stays off"
+    rm -rf "$g"; say "WARNING: country database: download or checksum failed ($GEOIP_URL); the card geofence stays off (bump the pinned month, then provision.sh --geoip)"
+    return 1
   fi
-  install -m 0644 -o root -g root "$g/db.mmdb" "$GEOIP_DIR/.$GEOIP_FILE.new"
-  mv -f "$GEOIP_DIR/.$GEOIP_FILE.new" "$GEOIP_DIR/$GEOIP_FILE"
+  # called as `install_geoip || true`, where set -e is off: every step checks itself
+  install -m 0644 -o root -g root "$g/db.mmdb" "$GEOIP_DIR/.$GEOIP_FILE.new" && mv -f "$GEOIP_DIR/.$GEOIP_FILE.new" "$GEOIP_DIR/$GEOIP_FILE" \
+    || { rm -rf "$g"; say "WARNING: country database: could not install $GEOIP_DIR/$GEOIP_FILE"; return 1; }
   printf '%s\n' "$GEOIP_SHA256" >"$GEOIP_DIR/$GEOIP_FILE.source"
+  printf '%s\n' "$GEOIP_MONTH" >"$GEOIP_DIR/$GEOIP_FILE.built" # deploy.sh warns before this build ages out
   rm -rf "$g"
   say "country database: $GEOIP_DIR/$GEOIP_FILE installed (sha256 of the download checked; the API picks it up within 10 min)"
 }
 
 case "$MODE" in
   units) install_units; exit 0 ;;
-  geoip) install_geoip; exit 0 ;;
+  geoip) install_geoip || exit 1; exit 0 ;;
   reh_on)
     [[ -d "$ETC" ]] || die "$ETC is missing: run provision.sh first"
     cat >"$ETC/rehearsal.env" <<'EOF'
@@ -174,8 +179,9 @@ for f in api.env worker.env; do
   chown root:root "$ETC/$f"; chmod 0600 "$ETC/$f"
 done
 
-# ---- the card country check's database (F12)
-install_geoip
+# ---- the card country check's database (F12); a dead pinned URL warns (deploy.sh and the worker alert too) but never
+# blocks provisioning a box
+install_geoip || true
 
 # ---- units (installed, not enabled: deploy.sh enables api, worker and the target after the first good release)
 install_units
