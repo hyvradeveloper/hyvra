@@ -204,6 +204,23 @@ function matches(call: Call, shape: Shape, ctx: Ctx): boolean {
 }
 
 /**
+ * card_pay position by position: exactly [approve(depository, X), depositErc20(sender, USDC, X, id) on that same
+ * depository] and at most one [transfer(splitter)] last. No repeats, no other order, approve equal to the deposit.
+ */
+function cardPayRefusal(calls: readonly Call[], ctx: Ctx): string | null {
+  const [approve, deposit, fee] = CARD_PAY_SHAPES as [Shape, Shape, Shape];
+  if (calls.length !== 2 && calls.length !== 3) return 'call_shape';
+  const [a, d, f] = calls as [Call, Call, Call | undefined];
+  if (!matches(a, approve, ctx) || !matches(d, deposit, ctx)) return 'call_shape';
+  if (f && !matches(f, fee, ctx)) return 'call_shape';
+  // approve(address spender, uint256 amount); depositErc20(address, address, uint256 amount, bytes32)
+  const word = (data: Hex, i: number) => data.slice(10 + 64 * i, 10 + 64 * (i + 1)).toLowerCase();
+  if (BigInt(`0x${word(a.data, 0)}`) !== BigInt(d.to)) return 'call_shape';
+  if (word(a.data, 1) !== word(d.data, 2)) return 'call_shape';
+  return null;
+}
+
+/**
  * null when the sponsor may pay for these calls under `purpose`, else a short reason (logged, never shown).
  * `deploy` is only the first op of a counterfactual account (initCode set) with a single call carrying no value and
  * no data (any target: the op exists to deploy the account; its gas is still capped by SPONSOR_MAX_OP_GAS); any other
@@ -222,6 +239,7 @@ export function callShapeRefusal(
     const c = calls[0];
     return op.factory && calls.length === 1 && c && c.value === 0n && c.data === '0x' ? null : 'deploy_shape';
   }
+  if (purpose === 'card_pay') return cardPayRefusal(calls, ctx);
   const shapes = PURPOSE_SHAPES[purpose];
   if (!shapes) return 'purpose';
   return calls.every((c) => shapes.some((s) => matches(c, s, ctx))) ? null : 'call_shape';

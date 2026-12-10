@@ -202,6 +202,20 @@ describe('card_pay call shapes', () => {
     expect(callShapeRefusal('card_pay', [call(A(0xbad), deposit(SENDER, usdc))], op, addrs)).toBe(
       'call_shape',
     );
+    // position by position: exactly approve then deposit of the same amount, then at most one fee transfer
+    const ap = call(usdc, approve(dep));
+    const dp = call(dep, deposit(SENDER, usdc));
+    const fe = call(usdc, toSplitter);
+    for (const bad of [
+      [ap, ap, ap, ap],
+      [ap, dp, dp, fe],
+      [dp, ap],
+      [ap, dp, fe, fe],
+      [ap, fe, dp],
+      [ap],
+      [call(usdc, encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [dep, 11n] })), dp],
+    ])
+      expect(callShapeRefusal('card_pay', bad, op, addrs)).toBe('call_shape');
     // the shapes are card_pay's alone: no other purpose sponsors a Relay deposit
     expect(callShapeRefusal('pay', [call(dep, deposit(SENDER, usdc))], op, addrs)).toBe('call_shape');
     // no splitter or depository known: nothing is sponsored
