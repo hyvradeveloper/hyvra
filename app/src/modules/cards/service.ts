@@ -239,7 +239,8 @@ const releaseIssueSlot = async (slot: string | null): Promise<void> => {
 
 /** card.create answer while the issue invoice waits on the account's own payment (design 3 step 4). */
 export type PendingIssue = {
-  status: 'pending_payment';
+  /** pending_payment: the invoice waits on the account's payment; processing: paid, being bridged or issued. */
+  status: 'pending_payment' | 'processing';
   /** card_payments row id (card.payBuild input). */
   paymentId: string;
   /** Issue fee izipay invoiced, USD micros. */
@@ -250,7 +251,8 @@ export type PendingIssue = {
 };
 
 const pendingOf = (r: typeof cardPayments.$inferSelect): PendingIssue => ({
-  status: 'pending_payment',
+  // as topup's answerOf: only an invoiced row is waiting to be paid (a reload must follow, never rebuild, a paid one)
+  status: r.status === 'invoiced' ? 'pending_payment' : 'processing',
   paymentId: r.id,
   issueFee: r.amount.toString(),
   relayFeeMax: cardSettings.relayIssueMaxFeeMicros.toString(),

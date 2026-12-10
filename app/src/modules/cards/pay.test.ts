@@ -307,13 +307,15 @@ describe('issue fee step 6: card.create opens an invoice the account pays itself
     expect(issues()).toHaveLength(1);
   });
 
-  test('one open issue payment per account', async () => {
+  test('one open issue payment per account; a paid one answers processing, not pending_payment', async () => {
     const acct = await account();
     liveIssue();
     const v = await pending(createCard(acct));
     for (const status of ['deposited', 'processing'] as const) {
       await t.db.update(cardPayments).set({ status }).where(eq(cardPayments.id, v.paymentId));
-      const again = await pending(createCard(acct));
+      // a paid row answers processing (after a reload the site follows it; it never asks to pay again)
+      const again = (await createCard(acct)) as PendingIssue;
+      expect(again.status).toBe('processing');
       expect(again.paymentId).toBe(v.paymentId);
     }
     await t.db.update(cardPayments).set({ status: 'review' }).where(eq(cardPayments.id, v.paymentId));

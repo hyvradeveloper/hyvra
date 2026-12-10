@@ -14,7 +14,7 @@ export type CardCodes = { codes: { code: string; kind: string | null; receivedAt
   /** Issue fee design 8: which team cardholder email (its number, never the address) and the card's last 4. */
   label?: { emailNumber: number | null; last4: string | null } };
 /** Issue fee design 3 step 4: card.create while the issue invoice waits on the account's own payment. USD micros. */
-export type PendingIssue = { status: "pending_payment"; paymentId: string; issueFee: string; relayFeeMax: string; invoiceExpiresAt: string };
+export type PendingIssue = { status: "pending_payment" | "processing"; paymentId: string; issueFee: string; relayFeeMax: string; invoiceExpiresAt: string };
 /** card.payBuild: the one operation that pays a card invoice from the account; `lines` are that operation's own numbers. */
 export type CardPayBuilt = { id: string; userOp: Record<string, unknown>; hash: Hex; challenge: string; sponsored: boolean; notice: BuildNotice | null;
   lines: { issueFee?: string; topupAmount?: string; hyvraFee?: string; relayFee: string; total: string }; invoiceExpiresAt: string };

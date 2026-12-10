@@ -83,7 +83,8 @@ function CardView({ account, refresh, online }: PanelProps) {
   // issue fee design 3: a live issue answers pending_payment; the account then pays the invoice itself (mock and the
   // sandbox still answer the card at once)
   const create = (key: string) => api["card.create"](chosen ? { cardType: chosen } : undefined, { key }).then(async v => {
-    if (isPending(v)) { setPay(await buildPay(v.paymentId, "issue")); return v; }
+    // a paid issue (after a reload) is followed, never built again: card.payBuild refuses a row that is not invoiced
+    if (isPending(v)) { setPay(v.status === "pending_payment" ? await buildPay(v.paymentId, "issue") : { paymentId: v.paymentId, kind: "issue", built: null }); return v; }
     setNotice(v.notice ?? ""); return v;
   });
   if (!card) return <section className="panel"><h2>Virtual card</h2>
@@ -178,7 +179,7 @@ function PayStep({ pay, online, refresh, onReset }: { pay: Paying; online: boole
 /** Pays the card invoice of `paymentId` from the account: one recorded build (card.payBuild), shown before signing. */
 const buildPay = async (paymentId: string, kind: PayKind, hyvraFeeBps?: number): Promise<Paying> =>
   ({ paymentId, kind, hyvraFeeBps, built: await api["card.payBuild"]({ paymentId }) });
-const isPending = (v: unknown): v is PendingIssue => (v as PendingIssue | null)?.status === "pending_payment";
+const isPending = (v: unknown): v is PendingIssue => { const s = (v as PendingIssue | null)?.status; return s === "pending_payment" || s === "processing"; };
 
 /**
  * Issue fee design 4: the account pays a top-up invoice itself (Relay to izipay, the Hyvra fee to FeeSplitter in

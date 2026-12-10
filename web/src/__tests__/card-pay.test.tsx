@@ -50,6 +50,23 @@ describe("card issue pay step", () => {
     expect((pay as HTMLButtonElement).disabled).toBe(true);
     expect(document.querySelector("[data-countdown]")).toBeNull();
   });
+  it("after a reload a paid issue is followed, never built again", async () => {
+    // the row is deposited or processing: card.create answers processing; card.payBuild would refuse it
+    for (const [status, text] of [["deposited", S.paySent], ["processing", S.payIssuing]] as const) {
+      const calls = fakeApi({
+        "card.create": () => ({ ...pending(), status: "processing" }),
+        "card.payBuild": () => { throw new Error("This payment is not waiting for you to pay."); },
+        "card.payment": () => ({ status, kind: "issue", invoiceExpiresAt: expiresIn(1500), supportId: null }),
+      });
+      renderTab("cards", noCard());
+      click(S.getCard);
+      await waitFor(() => screen.getByText(text));
+      expect(calls.some(c => c.proc === "card.payBuild")).toBe(false);
+      expect(calls.find(c => c.proc === "card.payment")!.input).toEqual({ paymentId: PAY_ID });
+      expect(screen.queryByRole("alert")).toBeNull();
+      cleanup();
+    }
+  });
   it("mock and sandbox answer the card at once: no pay step", async () => {
     const calls = fakeApi({ "card.create": () => fixtureAccount().card });
     renderTab("cards", noCard());
