@@ -9,8 +9,9 @@ describe("vercel.json", () => {
   it("skips a build only when web/ is unchanged, and builds when the previous sha is missing (shallow clone)", () => {
     expect(cfg.ignoreCommand).toBe('P=${VERCEL_GIT_PREVIOUS_SHA:-HEAD^}; git cat-file -e "$P^{commit}" 2>/dev/null || exit 1; git diff --quiet "$P" HEAD -- .');
   });
-  it("rewrites /api to the API origin placeholder", () => {
-    expect(cfg.rewrites).toContainEqual({ source: "/api/:path*", destination: "https://API_HOST/:path*" });
+  it("rewrites /api to the live API origin, no placeholder left (BACKLOG 94c)", () => {
+    expect(cfg.rewrites).toContainEqual({ source: "/api/:path*", destination: "https://api.get-hyvra.com/:path*" });
+    expect(JSON.stringify(cfg)).not.toContain("API_HOST");
   });
   it("no-store on the dashboard; status is public and indexable; hashed assets immutable", () => {
     expect(of("/dashboard/(.*)", "Cache-Control")).toBe("no-store");
@@ -22,7 +23,7 @@ describe("vercel.json", () => {
     expect(of("/(.*)", "Referrer-Policy")).toBe("strict-origin-when-cross-origin");
     const csp = of("/(.*)", "Content-Security-Policy")!;
     expect(csp).toContain("default-src 'self'");
-    expect(csp).toContain("connect-src 'self' https://API_HOST");
+    expect(csp).toContain("connect-src 'self' https://api.get-hyvra.com");
     expect(csp).not.toMatch(/\*|http:\/\/(?!localhost)/);
     expect(csp).toContain("frame-ancestors 'none'");
   });
