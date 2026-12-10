@@ -171,7 +171,7 @@ describe('geofence', () => {
     expect(cardCountryAllowed(null)).toBe(false);
     expect(await allowCardOrder({ ipCountry: null, accountId: a.id })).toEqual({
       ok: false,
-      reason: 'country',
+      reason: 'country_unknown',
     });
     expect(await allowCardOrder({ ipCountry: 'FR', accountId: a.id })).toEqual({ ok: true });
     geoSettings.cardFailClosed = false;

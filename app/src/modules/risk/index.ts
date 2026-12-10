@@ -149,20 +149,23 @@ export async function allowFundingSource(
   return hit ? { ok: false, reason: hit } : { ok: true };
 }
 
-/** R7: card ordering. Unknown country is allowed and logged. */
+/**
+ * R7: card ordering. A blocked country is refused ('country'). An unknown country (no database answer) is refused
+ * with 'country_unknown' when the geofence fails closed (F12: the default in production), else allowed and logged.
+ */
 export async function allowCardOrder(
   ctx: Ctx & { accountId?: string | null },
-): Promise<{ ok: true } | { ok: false; reason: 'country' | 'program_paused' }> {
+): Promise<{ ok: true } | { ok: false; reason: 'country' | 'country_unknown' | 'program_paused' }> {
   const st = await getProgramState();
   if (st.ordersPaused || st.active === 'paused') return { ok: false, reason: 'program_paused' };
   if (!cardCountryAllowed(ctx.ipCountry)) {
     await db.insert(riskEvents).values({
       accountId: ctx.accountId ?? null,
-      kind: 'geo_blocked',
+      kind: ctx.ipCountry === null ? 'geo_unknown' : 'geo_blocked',
       detail: { country: ctx.ipCountry, for: 'card_order' },
       action: 'blocked',
     });
-    return { ok: false, reason: 'country' };
+    return { ok: false, reason: ctx.ipCountry === null ? 'country_unknown' : 'country' };
   }
   if (ctx.ipCountry === null)
     await db.insert(riskEvents).values({

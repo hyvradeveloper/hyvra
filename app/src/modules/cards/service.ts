@@ -192,14 +192,18 @@ export async function createCard(
     throw new AppError('VALIDATION', 'That card type is not offered.');
   // todo 16: geofence (a) and the BIN action: refuse before any supplier I/O
   const order = await allowCardOrder({ ...ctx, accountId });
-  if (!order.ok)
-    throw new AppError(
-      order.reason === 'country' ? 'FORBIDDEN' : 'UPSTREAM_UNAVAILABLE',
-      order.reason === 'country'
-        ? 'Cards are not available in your region.'
-        : 'New cards are paused. Please try again later.',
-      order.reason === 'country' ? 403 : 503,
-    );
+  if (!order.ok) {
+    if (order.reason === 'country')
+      throw new AppError('FORBIDDEN', 'Cards are not available in your region.', 403);
+    // F12: fail closed on an unknown country names the real cause, not a blocked region
+    if (order.reason === 'country_unknown')
+      throw new AppError(
+        'FORBIDDEN',
+        'We could not confirm which country you are in, so a card cannot be issued right now.',
+        403,
+      );
+    throw new AppError('UPSTREAM_UNAVAILABLE', 'New cards are paused. Please try again later.', 503);
+  }
   // R12: live mode with writes off refuses before any I/O
   assertWritesAllowed();
   // F4 + F26: a sandbox key in production never issues (fake-balance cards for real users)

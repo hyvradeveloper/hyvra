@@ -15,6 +15,7 @@ import {
   relaySettings,
 } from '../relay/client';
 import { payDeps, payStateKey } from '../reload/invoicePay';
+import { geoSettings } from '../risk/geofence';
 import { type CardAdapter, mockAdapter, setAdapter } from './adapter';
 import type { StoredInvoice } from './domain';
 import { ProviderError } from './provider';
@@ -431,5 +432,25 @@ describe('F30: the card.create lock covers the payment, and a young sending row 
     expect(alerts.join('\n')).toContain('invoice payment outcome unknown');
     expect(new Set(iz.issues.map((i) => i.key)).size).toBe(1);
     expect(sends).toBe(0);
+  });
+});
+
+describe('F12: an unknown country under fail closed', () => {
+  test('refuses with its own message, not the blocked-region one, before any supplier call', async () => {
+    const acct = await account();
+    const real = geoSettings.cardFailClosed;
+    geoSettings.cardFailClosed = true;
+    try {
+      const unknown = await refused(createCard(acct, { ipCountry: null }));
+      expect(unknown.status).toBe(403);
+      expect(unknown.message).toBe(
+        'We could not confirm which country you are in, so a card cannot be issued right now.',
+      );
+      const blocked = await refused(createCard(acct, { ipCountry: 'IR' }));
+      expect(blocked.message).toBe('Cards are not available in your region.');
+      expect(iz.issues).toHaveLength(0);
+    } finally {
+      geoSettings.cardFailClosed = real;
+    }
   });
 });
