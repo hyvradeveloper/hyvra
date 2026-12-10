@@ -298,3 +298,54 @@ describe('F5 + F22: the payer is checked first, and a dead issue invoice is retr
     expect(iz.byKey.size).toBe(1);
   });
 });
+
+describe('F6: the issue attempt is recorded before paying and reused whatever type is picked next', () => {
+  for (const retryType of [undefined, 'mastercard_applepay'] as const) {
+    test(`Apple Pay fell back, payment timed out; a retry picking ${retryType ?? 'the default'} replays that card`, async () => {
+      const acct = await account();
+      iz.unavailable.add('mastercard_applepay');
+      relayState = 'pending'; // Relay has not filled within the 45 s wait
+      expect((await refused(createCard(acct, { ipCountry: null }, 'mastercard_applepay'))).status).toBe(503);
+      // the attempt is in the database before the user retries: card, key and payment id
+      const [rec] = await t.db
+        .select()
+        .from(kv)
+        .where(eq(kv.key, `cards:issue:izipay:live:${cardSettings.accountRef}:${acct}`));
+      expect(rec?.value).toMatchObject({
+        attempt: 0,
+        providerCardId: 'card_fake_1',
+        paymentId: 'pay_fake_1',
+        cardType: 'mastercard_online',
+        fellBack: true,
+      });
+      // Apple Pay reopens and Relay delivers; the retry must not open (and pay) a second card
+      iz.unavailable.clear();
+      relayState = 'success';
+      const v = await createCard(acct, { ipCountry: null }, retryType);
+      expect(iz.byKey.size).toBe(1);
+      expect(sends).toBe(1);
+      expect([v.cardType, v.notice]).toEqual(['mastercard_online', FALLBACK_MESSAGE]);
+      expect((await cardRows())[0]?.providerCardId).toBe('card_fake_1');
+    });
+  }
+
+  test('the record is written before the supplier call: a lost izipay answer is replayed under the same key and type', async () => {
+    const acct = await account();
+    const real = fakeIzipay.createCard;
+    fakeIzipay.createCard = async (a, k, ty) => {
+      await real(a, k, ty);
+      throw new ProviderError('unknown', 'unavailable'); // izipay issued, the answer was lost
+    };
+    try {
+      expect(
+        await createCard(acct, { ipCountry: null }, 'mastercard_applepay').catch((e) => e),
+      ).toBeInstanceOf(ProviderError);
+    } finally {
+      fakeIzipay.createCard = real;
+    }
+    const v = await createCard(acct); // default type picked this time
+    expect(iz.byKey.size).toBe(1);
+    expect(iz.issues.map((i) => i.type)).toEqual(['mastercard_applepay', 'mastercard_applepay']);
+    expect(v.cardType).toBe('mastercard_applepay');
+  });
+});

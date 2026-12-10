@@ -68,11 +68,17 @@ async function requireCard(accountId: string): Promise<CardRow> {
 }
 
 /**
- * F5 + F22 (move2 review): the account's current issue attempt, kept in the kv table (no migration). Each attempt has
+ * F5 + F22 + F6 (move2 review): the account's current issue attempt, kept in the kv table (no migration). It is
+ * written before the supplier call and before paying, so a retry replays the same card whatever type is picked. Each attempt has
  * its own deterministic izipay key; attempt 0 keeps the original key so cards issued before this change replay.
  */
 export type IssueAttempt = {
   attempt: number;
+  /** izipay X-Idempotency-Key and client_card_ref of this attempt (the fallback type's own key after a fallback). */
+  key: string;
+  /** Type asked for under `key`; a retry reuses it whatever type the user picks next (F6). */
+  cardType: string;
+  fellBack: boolean;
   providerCardId: string | null;
   paymentId: string | null;
   expiresAt: string | null;
@@ -149,45 +155,66 @@ export async function createCard(
   if ((await getRedis().set(lock, '1', 'EX', 60, 'NX')) !== 'OK')
     throw new AppError('CONFLICT', 'Your card is being created. Try again in a moment.');
   try {
-    // F5 + F22: a dead issue invoice (refunded, failed, or expired unpaid) starts a fresh attempt with a new key
+    // F5 + F22: a dead issue invoice (refunded, failed, or expired unpaid) starts a fresh attempt with a new key.
+    // F6: otherwise the recorded attempt is reused as is (key and type), whatever type the user picks this time.
     const prev = await readIssueAttempt(accountId);
-    const attempt = prev && (await attemptIsDead(prev)) ? prev.attempt + 1 : (prev?.attempt ?? 0);
-    const live = prev?.attempt === attempt ? prev : null;
+    let rec: IssueAttempt;
+    if (prev && !(await attemptIsDead(prev))) rec = prev;
+    else {
+      const attempt = prev ? prev.attempt + 1 : 0;
+      rec = {
+        attempt,
+        key: issueKey(accountId, attempt),
+        cardType: chosen,
+        fellBack: false,
+        providerCardId: null,
+        paymentId: null,
+        expiresAt: null,
+      };
+    }
     // F5 + F22: before any supplier call, the settlement wallet must be able to pay the issue (as the filler does);
     // skipped only when this attempt's invoice already has a payment under way or done
     const budget = cardSettings.issueFeeMicros + cardSettings.relayIssueMaxFeeMicros;
-    if (!(live?.paymentId && (await payStateOf(live.paymentId)))) {
+    if (!(rec.paymentId && (await payStateOf(rec.paymentId)))) {
       const ready = await payerReady(budget);
       if (!ready.ok) {
         logger.warn({ accountId, code: ready.reason }, 'cards: issue refused before the supplier call');
         throw new AppError('UPSTREAM_UNAVAILABLE', 'New cards are paused. Please try again later.', 503);
       }
     }
-    // deterministic key per attempt: a retried create replays the same card at the supplier
-    const key = issueKey(accountId, attempt);
-    let issuedType = chosen;
-    let fellBack = false;
+    // F6: recorded before the supplier call, so even a lost izipay answer is replayed under this key and type
+    if (rec !== prev) await writeIssueAttempt(accountId, rec);
     let issued: Awaited<ReturnType<ReturnType<typeof adapter>['createCard']>>;
     try {
-      issued = await adapter().createCard(accountId, key, chosen);
+      issued = await adapter().createCard(accountId, rec.key, rec.cardType);
     } catch (err) {
       // BACKLOG 108: izipay refused the chosen type (403 CARD_TYPE_UNAVAILABLE; nothing issued, nothing charged):
-      // issue the default type. Its own key, still deterministic, so a retried create replays the same card.
+      // issue the default type under its own deterministic key, recorded first so every retry replays this card.
       if (
         !(err instanceof ProviderError && err.code === 'CARD_TYPE_UNAVAILABLE') ||
-        chosen === cardSettings.cardType
+        rec.cardType === cardSettings.cardType
       )
         throw err;
-      issuedType = cardSettings.cardType;
-      fellBack = true;
-      issued = await adapter().createCard(accountId, issueKey(accountId, attempt, issuedType), issuedType);
+      const fallbackType = cardSettings.cardType;
+      rec = {
+        ...rec,
+        key: issueKey(accountId, rec.attempt, fallbackType),
+        cardType: fallbackType,
+        fellBack: true,
+      };
+      await writeIssueAttempt(accountId, rec);
+      issued = await adapter().createCard(accountId, rec.key, rec.cardType);
     }
-    await writeIssueAttempt(accountId, {
-      attempt,
+    // F6: card id and payment id are in the database before any payment is sent
+    rec = {
+      ...rec,
       providerCardId: issued.providerCardId,
       paymentId: issued.invoice?.paymentId ?? null,
       expiresAt: issued.invoice?.expiresAt ?? null,
-    });
+    };
+    await writeIssueAttempt(accountId, rec);
+    const issuedType = rec.cardType;
+    const fellBack = rec.fellBack;
     // BACKLOG 111: a live issue waits on its per-card BSC USDT invoice, paid through Relay from the settlement wallet
     // (never the izipay balance). Refused: no card row is written; a retry replays the same izipay card and invoice
     // while it can still be paid, or opens a fresh attempt once it cannot (F5 + F22).
