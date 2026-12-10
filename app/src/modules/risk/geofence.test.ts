@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { setupTestDb, type TestDb } from '../../../test/db-setup';
+import { config } from '../../config';
 import { eligibility, riskEvents } from '../../db/schema';
 import { closeRedis } from '../../lib/redis';
 import {
@@ -183,4 +184,10 @@ describe('geofence', () => {
     expect(f.opened()).toBe(1);
     expect(f.gets()).toBe(1);
   });
+});
+
+test('F12 wiring: the geofence reads its database settings from config', () => {
+  expect(geoipSettings.path).toBe(config.GEOIP_DB_PATH);
+  expect(geoipSettings.maxAgeDays).toBe(config.GEOIP_MAX_AGE_DAYS);
+  expect(realFailClosed).toBe(config.CARD_GEO_FAIL_CLOSED ?? config.NODE_ENV === 'production');
 });

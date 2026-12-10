@@ -207,3 +207,25 @@ test('F3 wiring: the Relay pay window is configurable and the fill start never f
   expect([c.FILL_MIN_REMAINING_SEC, c.FILL_MIN_PAY_REMAINING_SEC]).toEqual([500, 400]);
   expect(() => loadConfig({ FILL_MIN_PAY_REMAINING_SEC: '100' })).toThrow(ConfigError);
 });
+
+test('F12 wiring: the geofence database settings are declared config names', () => {
+  const d = loadConfig({}).config;
+  expect(d.GEOIP_DB_PATH).toBe('/var/lib/hyvra-geoip/dbip-country-lite.mmdb');
+  expect(d.GEOIP_MAX_AGE_DAYS).toBe(75);
+  // unset: the geofence decides by NODE_ENV (fail closed in production)
+  expect(d.CARD_GEO_FAIL_CLOSED).toBeNull();
+  const c = loadConfig({
+    GEOIP_DB_PATH: '/srv/geo.mmdb',
+    GEOIP_MAX_AGE_DAYS: '30',
+    CARD_GEO_FAIL_CLOSED: 'false',
+  }).config;
+  expect([c.GEOIP_DB_PATH, c.GEOIP_MAX_AGE_DAYS, c.CARD_GEO_FAIL_CLOSED]).toEqual([
+    '/srv/geo.mmdb',
+    30,
+    false,
+  ]);
+  expect(loadConfig({ CARD_GEO_FAIL_CLOSED: 'true' }).config.CARD_GEO_FAIL_CLOSED).toBe(true);
+  expect(() => loadConfig({ GEOIP_MAX_AGE_DAYS: '0' })).toThrow(ConfigError);
+  expect(() => loadConfig({ GEOIP_DB_PATH: '' })).toThrow(ConfigError);
+  expect(() => loadConfig({ CARD_GEO_FAIL_CLOSED: 'yes' })).toThrow(ConfigError);
+});

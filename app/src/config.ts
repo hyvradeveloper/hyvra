@@ -305,6 +305,15 @@ const envSchema = z
           .filter(Boolean),
       ),
     // todo 16: risk, geofences, notifier. Country lists are ISO 3166 alpha-2, upper case.
+    /** F12: the country database (DB-IP Lite, mmdb) that provision.sh --geoip installs on the box. */
+    GEOIP_DB_PATH: z.string().min(1).default('/var/lib/hyvra-geoip/dbip-country-lite.mmdb'),
+    /** F12: a database built longer ago than this is stale and the geofence turns off (re-pin provision.sh monthly). */
+    GEOIP_MAX_AGE_DAYS: z.coerce.number().int().min(1).max(365).default(75),
+    /** F12: an unknown card country refuses the order. Unset: true in production, false elsewhere. */
+    CARD_GEO_FAIL_CLOSED: z
+      .enum(['', 'true', 'false'])
+      .default('')
+      .transform((v) => (v === '' ? null : v === 'true')),
     /** Card ordering refused here: the OFAC comprehensively sanctioned set plus RU, BY until the program list is known (spec gap). */
     CARD_BLOCKED_COUNTRIES: z
       .string()

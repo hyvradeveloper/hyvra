@@ -9,15 +9,10 @@ import { CLOUDFLARE_RANGES } from './cloudflare';
 /** OFAC comprehensively sanctioned regions (todo 16 R7/R8). Regions inside Ukraine are not country codes: not covered. */
 export const SANCTIONED_COUNTRIES = ['CU', 'IR', 'KP', 'SY'] as const;
 
-// F12: the settings below are read from config.ts once it declares them (GEOIP_DB_PATH, GEOIP_MAX_AGE_DAYS,
-// CARD_GEO_FAIL_CLOSED); until then the defaults apply. The path is where provision.sh installs the database.
-const geoEnv = config as typeof config &
-  Partial<{ GEOIP_DB_PATH: string; GEOIP_MAX_AGE_DAYS: number; CARD_GEO_FAIL_CLOSED: boolean }>;
-
 export const geoSettings = {
   trustProxy: config.TRUST_PROXY,
   /** F12: unknown country refuses a card (default: on in production). */
-  cardFailClosed: geoEnv.CARD_GEO_FAIL_CLOSED ?? config.NODE_ENV === 'production',
+  cardFailClosed: config.CARD_GEO_FAIL_CLOSED ?? config.NODE_ENV === 'production',
   cardBlocked: new Set<string>(config.CARD_BLOCKED_COUNTRIES),
   stockClosed: new Set<string>([...config.STOCK_CLOSED_COUNTRIES, ...SANCTIONED_COUNTRIES]),
   stockRoute: config.STOCK_ROUTE as string,
@@ -95,9 +90,9 @@ export type CountryDb = {
 };
 
 export const geoipSettings = {
-  path: geoEnv.GEOIP_DB_PATH ?? '/var/lib/hyvra-geoip/dbip-country-lite.mmdb',
+  path: config.GEOIP_DB_PATH,
   /** Older than this (by the database's own build date) counts as stale: the geofence is off. */
-  maxAgeDays: geoEnv.GEOIP_MAX_AGE_DAYS ?? 75,
+  maxAgeDays: config.GEOIP_MAX_AGE_DAYS,
   /** How often the file is looked at again (a newer copy is picked up without a restart). */
   recheckMs: 10 * 60_000,
   cacheSize: 10_000,

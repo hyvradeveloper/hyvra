@@ -257,7 +257,7 @@ check "Caddy proxies api.get-hyvra.com to the API port" 'grep -q "^api.get-hyvra
 caddy_rules="$(grep -vE '^[[:space:]]*#' "$HERE/Caddyfile")"
 check "F11/F24: Caddy keeps its own X-Forwarded-For (no delete or set of it) and strips client-sent CF-Connecting-IP and True-Client-IP" '! grep -qiE "header_up +-?X-Forwarded-For" <<<"$caddy_rules" && grep -qE "^[[:space:]]*header_up -CF-Connecting-IP$" <<<"$caddy_rules" && grep -qE "^[[:space:]]*header_up -True-Client-IP$" <<<"$caddy_rules" && ! grep -q trusted_proxies <<<"$caddy_rules"'
 check "F13/F23: Caddy runs no active health check on the single upstream (/health keeps its 503 for deploy.sh and monitors)" '! grep -qE "health_(uri|path|interval|timeout|status)" <<<"$caddy_rules"'
-geo_default="$(sed -n "s|^  path: geoEnv.GEOIP_DB_PATH ?? '\\(.*\\)',\$|\\1|p" "$APP/src/modules/risk/geofence.ts")"
+geo_default="$(sed -n "s|^    GEOIP_DB_PATH: z.string().min(1).default('\\(.*\\)'),\$|\\1|p" "$APP/src/config.ts")"
 check "F12: provision.sh fetches a pinned DB-IP country database with a sha256 line to the path the app reads" 'grep -qE "^GEOIP_URL=https://download\.db-ip\.com/free/dbip-country-lite-[0-9]{4}-[0-9]{2}\.mmdb\.gz$" "$HERE/provision.sh" && grep -qE "^GEOIP_SHA256=[0-9a-f]{64}$" "$HERE/provision.sh" && grep -q "sha256sum -c" "$HERE/provision.sh" && [[ -n "$geo_default" && "$geo_default" == "$(sed -n "s/^GEOIP_DIR=\([^;]*\); GEOIP_FILE=\(.*\)$/\1\/\2/p" "$HERE/provision.sh")" ]]'
 check "F12: the country reader is pinned to an exact version" 'grep -qE "\"mmdb-lib\": \"[0-9]+\.[0-9]+\.[0-9]+\"" "$APP/package.json"'
 check "F14: the worker restarts after any exit (a startup failure exits 1, and exit 0 must not leave it dead)" 'grep -qx "Restart=always" "$HERE/systemd/hyvra-worker.service"'
