@@ -21,6 +21,7 @@ import { fillerDeps, fillOne, lateCreditPass } from './filler';
 import {
   type PayError,
   payDeps,
+  payerReady,
   payInvoice,
   payStateKey,
   payStateOf,
@@ -760,5 +761,14 @@ describe('F10 (move2 review): the in-flight count filters on status in the query
       .insert(kv)
       .values({ key: 'relay:payx', value: { status: 'sent', paymentId: 'not_a_payment' } });
     expect((await relayPaymentsInFlight()).map((s) => s.paymentId)).toEqual(['live_1']);
+  });
+});
+
+describe('F4 + F26: a sandbox izipay key in production is never ready to pay', () => {
+  test('payerReady refuses a sandbox key in production and keeps the sandbox confirm path elsewhere', async () => {
+    Object.assign(cardSettings, { apiKey: 'izpk_test_x', nodeEnv: 'production' });
+    expect(await payerReady(1n)).toEqual({ ok: false, reason: 'PAYER_SANDBOX_IN_PRODUCTION' });
+    cardSettings.nodeEnv = 'development';
+    expect(await payerReady(1n)).toEqual({ ok: true });
   });
 });

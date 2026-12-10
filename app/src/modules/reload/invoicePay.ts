@@ -11,7 +11,7 @@ import { getRedis } from '../../lib/redis';
 import { rpc } from '../../lib/rpcPool';
 import { appChain, publicClient } from '../../lib/viem';
 import type { StoredInvoice } from '../cards/domain';
-import { cardSettings, izipaySandbox } from '../cards/settings';
+import { cardSettings, izipaySandbox, sandboxInProduction } from '../cards/settings';
 import {
   assertInvoiceQuoteIsSafe,
   InvoiceQuoteRefused,
@@ -37,6 +37,7 @@ export type PayCode =
   | 'PAYER_NOT_SETTLEMENT'
   | 'PAYER_UNKNOWN'
   | 'PAYER_LOW'
+  | 'PAYER_SANDBOX_IN_PRODUCTION'
   | 'INVOICE_EXPIRED'
   | 'QUOTE_SHORT'
   | 'QUOTE_REFUSED'
@@ -208,12 +209,14 @@ async function sendQuote(q: RelayQuote, canPay?: CanPay): Promise<Hex[]> {
 
 /**
  * Before any supplier call: can the settlement wallet pay an invoice of up to `budgetMicros`? Mock and the izipay
- * sandbox need no payer (the sandbox confirm path). Live: the payer key is set, is the escrow's settlement address,
- * and holds at least the budget in USDC on Elysium. Any read failure refuses (the order refunds).
+ * sandbox need no payer (the sandbox confirm path), except a sandbox key in production (F4, F26), which is refused.
+ * Live: the payer key is set, is the escrow's settlement address, and holds at least the budget in USDC on Elysium.
+ * Any read failure refuses (the order refunds).
  */
 export async function payerReady(
   budgetMicros: bigint,
 ): Promise<{ ok: true } | { ok: false; reason: PayCode }> {
+  if (sandboxInProduction()) return { ok: false, reason: 'PAYER_SANDBOX_IN_PRODUCTION' };
   if (cardSettings.mode === 'mock' || izipaySandbox()) return { ok: true };
   const payer = payDeps.payerAddress();
   if (!payer) return { ok: false, reason: 'PAYER_NOT_CONFIGURED' };
