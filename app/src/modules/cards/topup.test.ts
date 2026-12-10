@@ -207,6 +207,7 @@ beforeEach(async () => {
     nonceAt: async () => ({ nonce: chain.nonce, block: 100n }),
     opEventSeen: async () => false,
     depositSeen: async () => true,
+    refundSeen: async () => true,
   });
 });
 afterAll(async () => {

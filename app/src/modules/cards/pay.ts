@@ -55,6 +55,7 @@ import { feeCreditOf, relayTopupCap } from './topup';
 const DEPOSIT_ABI = parseAbi([
   'function depositErc20(address depositor, address token, uint256 amount, bytes32 id)',
 ]);
+const USDC_TRANSFER = parseAbiItem('event Transfer(address indexed from, address indexed to, uint256 value)');
 const USER_OP_EVENT = parseAbiItem(
   'event UserOperationEvent(bytes32 indexed userOpHash, address indexed sender, address indexed paymaster, uint256 nonce, bool success, uint256 actualGasCost, uint256 actualGasUsed)',
 );
@@ -113,6 +114,27 @@ export const cardPayDeps = {
         return false;
       }
     });
+  },
+  /**
+   * Design 7 row 14: true when at least `min` USDC came back into the account on Elysium (one Transfer to `to` from
+   * another address) at or after the deposit transaction's block. A Relay refund to izipay's pay address on the
+   * destination chain never shows here. A read error is false (the row waits, then goes to review).
+   */
+  async refundSeen(txHash: Hex, to: Address, min: bigint): Promise<boolean> {
+    try {
+      const r = await publicClient.getTransactionReceipt({ hash: txHash });
+      const logs = await publicClient.getLogs({
+        address: getAddress(relaySettings.usdc),
+        event: USDC_TRANSFER,
+        args: { to },
+        fromBlock: r.blockNumber,
+      });
+      return logs.some(
+        (l) => !!l.args.from && l.args.from.toLowerCase() !== to.toLowerCase() && (l.args.value ?? 0n) >= min,
+      );
+    } catch {
+      return false;
+    }
   },
 };
 
@@ -476,7 +498,25 @@ export async function advancePayment(row: PayRow): Promise<PayRow['status']> {
     const st = await cardPayDeps.relayStatus(landed.relayRequestId);
     if (st === 'success' && (await move(row, { from: 'deposited', to: 'processing' })))
       return advancePayment({ ...row, status: 'processing', updatedAt: new Date(now) });
-    if (st === 'refund' && (await move(row, { from: 'deposited', to: 'refunded' }))) return 'refunded';
+    if (st === 'refund') {
+      // design 7 row 14: refunded only once the USDC is back in the account; Relay may refund on the destination
+      // chain to izipay's pay address (the order's refunds name it), which leaves the user's money at izipay
+      if (landed.txHash && (await cardPayDeps.refundSeen(landed.txHash, sender, invoiceMicros(row))))
+        return (await move(row, { from: 'deposited', to: 'refunded' })) ? 'refunded' : row.status;
+      if (graceOver) {
+        await move(
+          row,
+          toReview(
+            'deposited',
+            'relay refund not back in the account',
+            'card_pay:relay_refund',
+            'Relay reported a refund that did not come back to the account (it may be at the izipay pay address)',
+          ),
+        );
+        return 'review';
+      }
+      return row.status;
+    }
     if (st === 'failure') {
       await move(
         row,

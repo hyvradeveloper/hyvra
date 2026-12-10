@@ -66,6 +66,8 @@ const chain = {
   receipts: new Map<string, { success: boolean; txHash: Hex; actualGasCost: bigint }>(),
   eventSeen: false,
   depositSeen: true,
+  /** the Relay refund came back into the account on Elysium (design 7 row 14) */
+  refundSeen: true,
   prepared: [] as Prepared[],
   quote: (p: QuoteIn) => invoiceRelayQuote({ ...p, amountIn: 10_050_000n }),
   n: 0,
@@ -138,6 +140,7 @@ beforeEach(async () => {
     receipts: new Map(),
     eventSeen: false,
     depositSeen: true,
+    refundSeen: true,
     prepared: [],
     quote: (p: QuoteIn) => invoiceRelayQuote({ ...p, amountIn: 10_050_000n }),
     n: 0,
@@ -171,6 +174,7 @@ beforeEach(async () => {
     nonceAt: async () => ({ nonce: chain.nonce, block: 100n }),
     opEventSeen: async () => chain.eventSeen,
     depositSeen: async () => chain.depositSeen,
+    refundSeen: async () => chain.refundSeen,
   });
 });
 afterAll(async () => {
@@ -621,6 +625,23 @@ describe('issue fee step 8: job cards:pay settles builds, Relay and izipay', () 
     const v = await pending(createCard(acct));
     expect(v.paymentId).not.toBe(paymentId);
     expect(new Set(keys).size).toBe(2);
+  });
+
+  test('relay refund that never comes back to the account goes to review with relay_refund (failure mode 14)', async () => {
+    const { paymentId, hash } = await built();
+    land(hash);
+    chain.relay = 'refund';
+    // the refund went to izipay's pay address on the destination chain: no USDC came back on Elysium
+    chain.refundSeen = false;
+    await payPass();
+    expect(await status(paymentId)).toBe('deposited');
+    clock += 1801_000;
+    await payPass();
+    await payPass();
+    expect(await status(paymentId)).toBe('review');
+    const hits = alerts.filter((a) => a.includes('card_pay:relay_refund'));
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.startsWith('[hyvra critical]')).toBe(true);
   });
 
   test('relay failure goes to review with a critical alert', async () => {
