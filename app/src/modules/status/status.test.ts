@@ -3,6 +3,7 @@ import { setupTestDb, type TestDb } from '../../../test/db-setup';
 import { call, data, testApp } from '../../api/testing';
 import { accounts, epochRoutes, epochs, floats, reloadOrders } from '../../db/schema';
 import { closeRedis } from '../../lib/redis';
+import { geoipSettings, geoSettings, resetGeoip } from '../risk/geofence';
 import { makeAccount } from '../risk/testkit';
 import { getPublicStatus, type PublicStatus, resetStatusCache, statusDeps } from './status';
 
@@ -153,5 +154,33 @@ describe('status', () => {
       postedTx: `0x${'ab'.repeat(32)}`,
       leavesUrl: '/v1/epochs/4/leaves.json',
     });
+  });
+});
+
+describe('F12: the public status names the card geofence state', () => {
+  const realGeoip = { ...geoipSettings };
+  const realFailClosed = geoSettings.cardFailClosed;
+  afterAll(() => {
+    Object.assign(geoipSettings, realGeoip);
+    geoSettings.cardFailClosed = realFailClosed;
+    resetGeoip();
+  });
+  test('off with its reason when the database is missing, on with its build date when it is fresh', async () => {
+    geoipSettings.mtime = () => {
+      throw new Error('ENOENT');
+    };
+    geoSettings.cardFailClosed = true;
+    resetGeoip();
+    const off = await call(app, 'status.public', undefined, { type: 'query' });
+    expect(data<PublicStatus>(off).geofence).toEqual({ on: false, reason: 'missing', cardsFailClosed: true });
+
+    const builtAt = new Date(clock.getTime() - 3 * 86_400_000);
+    geoipSettings.mtime = () => 1;
+    geoipSettings.open = () => ({ get: () => null, metadata: { buildEpoch: builtAt } });
+    geoSettings.cardFailClosed = false;
+    resetGeoip();
+    resetStatusCache();
+    const on = await getPublicStatus();
+    expect(on.geofence).toEqual({ on: true, builtAt: builtAt.toISOString(), cardsFailClosed: false });
   });
 });

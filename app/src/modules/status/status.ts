@@ -9,6 +9,7 @@ import { defaultLimits, utcDay } from '../accounts/sponsor';
 import { readStatus } from '../indexer/cursor';
 import { escrow, utcDayOf } from '../reload/escrow';
 import { relayPaymentsInFlight } from '../reload/invoicePay';
+import { geofenceState, geoSettings } from '../risk/geofence';
 import { getProgramState } from '../risk/state';
 
 export type PublicStatus = {
@@ -21,6 +22,11 @@ export type PublicStatus = {
   sponsor: { leftToday: string };
   /** BACKLOG 111: izipay invoices sent through Relay and not yet settled (count and USDC in, micros). */
   relayPayments: { inFlight: number; usdcIn: string };
+  /**
+   * F12: the card geofence. Off (missing, unreadable or stale country database) means the country of a card order is
+   * unknown; with cardsFailClosed every card order is then refused.
+   */
+  geofence: ReturnType<typeof geofenceState> & { cardsFailClosed: boolean };
   /** The $HYVR token address once the team has set HYVR_TOKEN_ADDRESS; null before. */
   token: { address: string | null };
   /** Seconds since the indexer's last pass; -1 when it has never run. */
@@ -213,6 +219,7 @@ async function build(now: Date): Promise<PublicStatus> {
       ...(stale.caps ? { stale: true as const } : {}),
     },
     sponsor: { leftToday: (sponsorLeft > 0n ? sponsorLeft : 0n).toString() },
+    geofence: { ...geofenceState(), cardsFailClosed: geoSettings.cardFailClosed },
     token: { address: statusDeps.tokenAddress() },
     indexerLagSec: ix.lagMs === null ? -1 : Math.round(ix.lagMs / 1000),
     generatedAt: iso(now),
