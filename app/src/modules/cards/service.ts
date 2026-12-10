@@ -167,13 +167,16 @@ async function reserveIssueBudget(costMicros: bigint): Promise<boolean> {
 }
 
 /**
- * F30 (move2 review): the card.create lock outlives the worst case it guards: two supplier calls (12 s each), payer and
- * quote reads, two settlement transactions waiting up to 120 s each for a receipt, and the 45 s Relay wait (about
- * 330 s); doubled for slack. Released by compare-and-delete so a slow request never drops a newer holder's lock.
+ * F30 (move2 review): the card.create lock lasts as long as the request that holds it (worst case about 330 s: two
+ * supplier calls, two 120 s receipt waits, the 45 s Relay wait). money re-review (3): it is a short TTL renewed every
+ * quarter of it while the request runs, so a crashed API frees it within `ttlMs` (not 10 minutes of 409s). Released
+ * and renewed by compare-and-set so a slow request never drops or extends a newer holder's lock.
  */
-const CREATE_LOCK_SEC = 600;
+export const createLockSettings = { ttlMs: 60_000 };
 const RELEASE_OWN_LOCK =
   "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0";
+const RENEW_OWN_LOCK =
+  "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('pexpire', KEYS[1], ARGV[2]) end return 0";
 /** A 'sending' pay row younger than this (two 120 s receipt waits plus a minute) is a payment still in progress. */
 const SENDING_YOUNG_MS = 2 * 120_000 + 60_000;
 const beingCreated = () =>
@@ -210,7 +213,13 @@ export async function createCard(
   if (cardSettings.mode === 'live' && sandboxInProduction()) throw unavailable();
   const lock = `cards:create:${accountId}`;
   const token = randomUUID();
-  if ((await getRedis().set(lock, token, 'EX', CREATE_LOCK_SEC, 'NX')) !== 'OK') throw beingCreated();
+  const { ttlMs } = createLockSettings;
+  if ((await getRedis().set(lock, token, 'PX', ttlMs, 'NX')) !== 'OK') throw beingCreated();
+  const renew = setInterval(() => {
+    getRedis()
+      .eval(RENEW_OWN_LOCK, 1, lock, token, String(ttlMs))
+      .catch(() => {});
+  }, ttlMs / 4);
   try {
     // F5 + F22: a dead issue invoice (refunded, failed, or expired unpaid) starts a fresh attempt with a new key.
     // F6: otherwise the recorded attempt is reused as is (key and type), whatever type the user picks this time.
@@ -320,6 +329,7 @@ export async function createCard(
     const view = viewOf(row, await cardTypeOf(row.id));
     return fellBack && !view.notice ? { ...view, notice: FALLBACK_MESSAGE } : view;
   } finally {
+    clearInterval(renew);
     // F30: release only our own lock (a lock that expired and was taken by another request stays theirs)
     await getRedis().eval(RELEASE_OWN_LOCK, 1, lock, token);
   }

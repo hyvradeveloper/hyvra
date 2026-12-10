@@ -19,7 +19,7 @@ import { geoSettings } from '../risk/geofence';
 import { type CardAdapter, mockAdapter, setAdapter } from './adapter';
 import type { StoredInvoice } from './domain';
 import { ProviderError } from './provider';
-import { createCard, FALLBACK_MESSAGE } from './service';
+import { createCard, createLockSettings, FALLBACK_MESSAGE } from './service';
 import { cardSettings, sandboxInProduction } from './settings';
 import { clearCardKeys, FAKE_SETTLEMENT, resetCardSettings } from './testkit';
 
@@ -389,20 +389,36 @@ describe('F7: a daily count and budget for card issues paid by the settlement wa
 });
 
 describe('F30: the card.create lock covers the payment, and a young sending row is "being created"', () => {
-  test('the lock lasts the worst-case payment time and is released only by its holder', async () => {
+  test('the lock lasts the whole payment (renewed) and is released only by its holder', async () => {
     const acct = await account();
     const lock = `cards:create:${acct}`;
-    let ttl = -1;
+    const savedLock = { ...createLockSettings };
+    createLockSettings.ttlMs = 200;
+    let pttl = -1;
+    let heldAfter: string | null = null;
     payDeps.send = async () => {
       sends++;
-      ttl = await getRedis().ttl(lock);
+      pttl = await getRedis().pttl(lock);
+      await new Promise((r) => setTimeout(r, 500)); // a payment longer than the TTL: renewal keeps the lock
+      heldAfter = await getRedis().get(lock);
       // the lock is lost and another request takes it while this one is still paying
       await getRedis().set(lock, 'someone-else', 'EX', 600);
       return ['0x01'] as Hex[];
     };
-    await createCard(acct);
-    expect(ttl).toBeGreaterThanOrEqual(2 * 120 + 45);
+    try {
+      await createCard(acct);
+    } finally {
+      Object.assign(createLockSettings, savedLock);
+    }
+    expect(pttl).toBeGreaterThan(0);
+    expect(pttl).toBeLessThanOrEqual(200);
+    expect(heldAfter).not.toBeNull();
+    expect(heldAfter).not.toBe('someone-else');
     expect(await getRedis().get(lock)).toBe('someone-else');
+  });
+
+  test('money re-review (3): a crashed request frees the lock within a minute, not ten', () => {
+    expect(createLockSettings.ttlMs).toBeLessThanOrEqual(60_000);
   });
 
   test('a sending row younger than the receipt window answers 409 being created, with no critical alert', async () => {
