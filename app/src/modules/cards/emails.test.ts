@@ -2,12 +2,13 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:tes
 import { eq } from 'drizzle-orm';
 import { setupTestDb, type TestDb } from '../../../test/db-setup';
 import { call, data, signIn, testApp } from '../../api/testing';
-import { cardEmails, cards } from '../../db/schema';
+import { cardEmails, cards, kv } from '../../db/schema';
 import { alertSettings } from '../../lib/alerts';
 import { closeRedis } from '../../lib/redis';
 import { type CardAdapter, mockAdapter, mockCode, setAdapter } from './adapter';
 import { cardPoolBootCheck, emailHash } from './emails';
 import { ProviderError } from './provider';
+import { issueAttemptKey } from './service';
 import { cardSettings } from './settings';
 import { clearCardKeys, resetCardSettings } from './testkit';
 
@@ -118,6 +119,47 @@ describe('card email pool', () => {
     expect(JSON.stringify(third.body)).toContain('New cards are paused.');
     expect(sentEmails).toHaveLength(2);
     expect(alerts.some((a) => a.includes('card_email:full'))).toBe(true);
+  });
+
+  test('an attempt that holds an izipay card but no row yet keeps its email slot', async () => {
+    cardSettings.cardholderEmails = pool('one@team.test');
+    cardSettings.cardsPerEmail = 1;
+    // A's create got a card from izipay and recorded it, then stopped before its card or payment row was written
+    const a = await signIn(t.db);
+    const attempt = (accountId: string, providerCardId: string) => ({
+      key: issueAttemptKey(accountId),
+      value: {
+        attempt: 0,
+        key: `k-${accountId}`,
+        cardType: 'virtual',
+        fellBack: false,
+        providerCardId,
+        paymentId: null,
+        expiresAt: null,
+        emailSlot: 1,
+      },
+    });
+    await t.db.insert(kv).values(attempt(a.accountId as string, 'izi-A'));
+    const b = await create((await signIn(t.db)).cookie);
+    expect(b.status).toBe(503);
+    expect(JSON.stringify(b.body)).toContain('New cards are paused.');
+    expect(sentEmails).toHaveLength(0);
+    // once A's card and its email row exist the attempt is not counted twice
+    cardSettings.cardsPerEmail = 2;
+    const [card] = await t.db
+      .insert(cards)
+      .values({
+        accountId: a.accountId as string,
+        provider: 'mock',
+        providerCardId: 'izi-A',
+        status: 'issued',
+      })
+      .returning();
+    await t.db
+      .insert(cardEmails)
+      .values({ cardId: card?.id as string, slot: 1, emailHash: emailHash('one@team.test') });
+    expect((await create((await signIn(t.db)).cookie)).status).toBe(200);
+    expect((await create((await signIn(t.db)).cookie)).status).toBe(503);
   });
 
   test('a moved or edited email pauses new cards', async () => {

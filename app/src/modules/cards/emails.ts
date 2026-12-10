@@ -87,7 +87,8 @@ export async function cardPoolBootCheck(): Promise<boolean> {
 }
 
 /**
- * Picks the least used active slot (cards plus open issue payments plus attempts still waiting on izipay), lowest number
+ * Picks the least used active slot (cards plus open issue payments plus attempts not yet replaced by a payment row or
+ * a card with its email row: an attempt that already holds an izipay card still counts until that row exists), lowest number
  * on a tie, inside one transaction under an advisory lock, and lets `record` write the attempt with the slot in that
  * same transaction, so concurrent picks see each other.
  */
@@ -106,7 +107,11 @@ export async function pickEmailSlot(record: (tx: Tx, slot: number) => Promise<vo
         union all
         select (value->>'emailSlot')::int as slot from kv
           where key like 'cards:issue:%' and value ? 'emailSlot' and jsonb_typeof(value->'emailSlot') = 'number'
-            and value->>'providerCardId' is null
+            and not exists (select 1 from card_payments p where p.izipay_card_id = kv.value->>'providerCardId')
+            and not exists (
+              select 1 from cards c join card_emails e on e.card_id = c.id
+                where c.provider_card_id = kv.value->>'providerCardId'
+            )
       ) used group by slot
     `)) as unknown as { slot: number; n: number }[];
     const used = new Map(rows.map((r) => [Number(r.slot), Number(r.n)]));
