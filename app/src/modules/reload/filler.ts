@@ -16,6 +16,8 @@ import { planForOrder } from './plan';
 
 const invoiceKey = (providerRef: string) => `reload:invoice:${providerRef}`;
 const SUPPLIER_BELOW_QUOTE = 'supplier_below_quote';
+/** money re-review (5): a live izipay invoice answered without its fee lines; the on-card amount is unknown. */
+const SUPPLIER_FEE_UNKNOWN = 'supplier_fee_unknown';
 
 /**
  * BACKLOG 111: pays the top-up's izipay invoice through Relay from the settlement wallet, spending at most the order
@@ -167,7 +169,8 @@ async function fillLocked(e: Escrow, orderId: bigint): Promise<FillResult> {
   let now = await e.chainNow();
   const op0 = await opFor(orderId);
   // F9: izipay offered less on the card than the quote showed; its invoice is never paid (the order refunds)
-  if (op0?.status === 'skipped' && op0.error === SUPPLIER_BELOW_QUOTE) return 'skipped';
+  if (op0?.status === 'skipped' && (op0.error === SUPPLIER_BELOW_QUOTE || op0.error === SUPPLIER_FEE_UNKNOWN))
+    return 'skipped';
   // a credit already made (crash after reloadCard) skips the time gate: only the deadline matters for fill
   if (!op0?.providerTxnId && order.deadline - now < fillerDeps.minRemainingSec) return 'too_late';
   if (now >= order.deadline) return 'too_late';
@@ -246,6 +249,19 @@ async function fillLocked(e: Escrow, orderId: bigint): Promise<FillResult> {
         await setOp(op.id, { providerTxnId: providerRef });
         return skip(orderId, SUPPLIER_BELOW_QUOTE, op.id);
       }
+    } else if (adapter().kind === 'izipay' && res.state === 'pending' && res.invoice) {
+      // money re-review (5): izipay documents the fee lines on every top-up; without them F9 cannot check the on-card
+      // amount, so the invoice is never paid (not stored) and the order refunds at its deadline
+      await sendAlert(
+        'reload:supplier-fee-missing',
+        'critical',
+        'izipay top-up answer has no fee lines: not paid',
+        {
+          orderId: orderId.toString(),
+        },
+      );
+      await setOp(op.id, { providerTxnId: providerRef });
+      return skip(orderId, SUPPLIER_FEE_UNKNOWN, op.id);
     }
     state = res.state;
     await setOp(op.id, { providerTxnId: providerRef, status: state });

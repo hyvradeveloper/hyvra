@@ -353,10 +353,12 @@ async function liveOrder(invoiceOver: Partial<StoredInvoice> = {}) {
     kind: 'izipay',
     async reloadCard(_id, amount) {
       topups.push(amount);
+      const { network: _n, ...supplier } = supplierFeeOf(amount); // izipay's fee lines, as quoted
       return {
         providerRef: 'ctopup_1',
         state: 'pending',
         invoice: tronInvoice({ payAmount: '18.65', ...invoiceOver }),
+        supplier,
       };
     },
     reloadStatus: async () => state,
@@ -731,6 +733,25 @@ describe('F9 (move2 review): an izipay on-card amount below the quote is never p
     expect(o.f.state.fills).toEqual([]);
     const [op] = await t.db.select().from(cardOperations);
     expect(op?.error).toBe('supplier_below_quote');
+    expect(await getRedis().get('reload:invoice:ctopup_1')).toBeNull();
+    setAdapter(undefined);
+  });
+
+  test('money re-review (5): a live izipay answer without fee lines is never paid', async () => {
+    const o = await liveOrder();
+    const live = adapter();
+    setAdapter({
+      ...live,
+      async reloadCard(id, amount, key) {
+        const { supplier: _s, ...r } = await live.reloadCard(id, amount, key);
+        return r;
+      },
+    });
+    expect(await fillOne(o.id)).toBe('skipped');
+    expect(await fillOne(o.id)).toBe('skipped');
+    expect(sends).toHaveLength(0);
+    const [op] = await t.db.select().from(cardOperations);
+    expect(op?.error).toBe('supplier_fee_unknown');
     expect(await getRedis().get('reload:invoice:ctopup_1')).toBeNull();
     setAdapter(undefined);
   });
