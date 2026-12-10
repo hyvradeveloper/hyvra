@@ -19,8 +19,8 @@ const cardJobs: JobModule = async (ctx) => {
 export default cardJobs;
 
 /**
- * Issue fee design 3 step 7: job cards:pay (every 10 s) settles direct card payments. Exported for the job registry
- * (lib/modules.ts, another lane): wire it as its own module, and add 'cards:pay' to reload/jobs.test.ts's list.
+ * Issue fee design 3 step 7: job cards:pay (every 10 s) settles direct card payments. Registered with the `cards` job
+ * in lib/modules.ts, so any worker that runs `cards` (the default runs every job) follows card payments too.
  */
 export const cardPayJobs: JobModule = async (ctx) => {
   ctx.process('cards', 'cards:pay', () => payPass());

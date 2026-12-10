@@ -4,7 +4,7 @@ import accountJobs from '../modules/accounts/jobs';
 // Todo 12: auto-reload keeper.
 import autoreloadJobs from '../modules/autoreload/jobs';
 import cardWebhooks from '../modules/card-webhooks/routes';
-import cardJobs from '../modules/cards/jobs';
+import cardJobs, { cardPayJobs } from '../modules/cards/jobs';
 import health from '../modules/health/routes';
 // todo 15
 import hyperJobs from '../modules/hyper/jobs';
@@ -40,7 +40,11 @@ export const JOBS = {
   money: moneyJobs,
   accounts: accountJobs,
   indexer: indexerJobs,
-  cards: cardJobs,
+  // issue fee: cards:pay rides with the cards job (one WORKER_JOBS name), registered after sync and bind
+  cards: async (ctx) => {
+    await cardJobs(ctx);
+    await cardPayJobs(ctx);
+  },
   // Todo 12: after money (KEEP-4).
   autoreload: autoreloadJobs,
   // todo 14
