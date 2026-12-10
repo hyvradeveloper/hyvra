@@ -516,7 +516,7 @@ export async function createCard(
 export async function finishIssue(
   row: typeof cardPayments.$inferSelect,
   last4: string | null,
-): Promise<'done' | 'skipped'> {
+): Promise<'done' | 'skipped' | 'mismatch'> {
   if (row.kind !== 'issue' || row.status !== 'processing' || !row.izipayCardId) return 'skipped';
   const rec = await readIssueAttempt(row.accountId);
   const cardType = rec?.providerCardId === row.izipayCardId ? rec.cardType : cardSettings.cardType;
@@ -532,17 +532,8 @@ export async function finishIssue(
     })
     .onConflictDoNothing();
   const card = await cardOf(row.accountId);
-  if (!card || card.providerCardId !== row.izipayCardId) {
-    await sendAlert(
-      'card_pay:review',
-      'critical',
-      'card_pay:review: issued card does not match the account card',
-      {
-        paymentRow: row.id,
-      },
-    );
-    return 'skipped';
-  }
+  // the caller moves the row to review with one alert (a paid issue never stays in processing with no card)
+  if (!card || card.providerCardId !== row.izipayCardId) return 'mismatch';
   await db.insert(cardTypes).values({ cardId: card.id, cardType }).onConflictDoNothing();
   await recordCardEmail(db, card.id, row.emailSlot ?? null);
   await bindOne(card).catch((err) =>

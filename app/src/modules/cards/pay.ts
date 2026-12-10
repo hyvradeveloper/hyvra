@@ -556,7 +556,15 @@ export async function advancePayment(row: PayRow): Promise<PayRow['status']> {
     const a = adapter();
     if (!a.cardStatus) return row.status;
     const c = await a.cardStatus(row.izipayCardId);
-    if (c.status === 'issued') return (await finishIssue(row, c.last4)) === 'done' ? 'done' : row.status;
+    if (c.status === 'issued') {
+      const fin = await finishIssue(row, c.last4);
+      if (fin === 'mismatch') {
+        // the user paid for this card but the account holds another one: review with a support id
+        await move(row, toReview('processing', 'issued card does not match the account card'));
+        return 'review';
+      }
+      return fin === 'done' ? 'done' : row.status;
+    }
     if (c.status === 'failed') {
       await move(row, toReview('processing', 'izipay reported the issue failed'));
       return 'review';

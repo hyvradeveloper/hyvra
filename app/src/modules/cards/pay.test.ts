@@ -673,6 +673,28 @@ describe('issue fee step 8: job cards:pay settles builds, Relay and izipay', () 
     expect(settlementCalls).toEqual([]);
   });
 
+  test('a paid issue whose izipay card is not the account card goes to review once, not processing forever', async () => {
+    const { acct, paymentId, hash } = await built();
+    land(hash);
+    chain.relay = 'success';
+    await payPass();
+    expect(await status(paymentId)).toBe('processing');
+    // an earlier attempt finished first with its own card (owner moved it back, izipay delivered late)
+    await t.db
+      .insert(cards)
+      .values({ accountId: acct, provider: 'izipay', providerCardId: 'card_other', status: 'issued' });
+    izCard = 'issued';
+    await payPass();
+    await payPass();
+    await payPass();
+    expect(await status(paymentId)).toBe('review');
+    const [row] = await t.db.select().from(cardPayments).where(eq(cardPayments.id, paymentId));
+    expect(row?.error).toBe('issued card does not match the account card');
+    const hits = alerts.filter((a) => a.includes('card_pay:review'));
+    expect(hits).toHaveLength(1);
+    expect(hits[0]).toContain('issued card does not match the account card');
+  });
+
   test('paid past the grace time goes to review with one alert', async () => {
     const { paymentId, hash } = await built();
     land(hash);
