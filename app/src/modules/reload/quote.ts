@@ -121,13 +121,19 @@ export async function quoteReload(
   const plan = await reloadPlan(amountMicros);
   const { network: _network, ...supplier } = supplierFeeOf(plan.topupMicros);
   // izipay refuses a top-up under $5 (live): the filler would refund it, so the quote says so up front
-  if (cardSettings.mode === 'live' && plan.topupMicros < IZIPAY_MIN_TOPUP_MICROS)
+  if (cardSettings.mode === 'live' && plan.topupMicros < IZIPAY_MIN_TOPUP_MICROS) {
+    // F29: with a Relay leg the smallest amount that works is izipay's minimum plus the Relay fee line (to the cent)
+    const fee = plan.relayFeeMicros;
+    const smallest = ((IZIPAY_MIN_TOPUP_MICROS + fee + 9_999n) / 10_000n) * 10_000n;
     throw new AppError(
       'VALIDATION',
-      `The smallest reload is ${usdc(IZIPAY_MIN_TOPUP_MICROS)} USDC.`,
+      fee > 0n
+        ? `The smallest reload is ${usdc(smallest)} USDC: ${usdc(IZIPAY_MIN_TOPUP_MICROS)} USDC on the card plus the ${usdc(fee)} USDC Relay fee.`
+        : `The smallest reload is ${usdc(IZIPAY_MIN_TOPUP_MICROS)} USDC.`,
       400,
       caps,
     );
+  }
   if (supplier.onCardMicros <= 0n)
     throw new AppError('VALIDATION', 'This amount does not cover the card top-up fees.', 400, caps);
   await rememberPlan(address, plan);

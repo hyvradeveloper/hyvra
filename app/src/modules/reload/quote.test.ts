@@ -7,6 +7,7 @@ import { seedRefund } from '../accounts/testkit';
 import { cardSettings } from '../cards/settings';
 import { clearCardKeys, fakeEscrow, resetCardSettings, seedCard } from '../cards/testkit';
 import { setEscrow } from './escrow';
+import { planDeps } from './plan';
 import { feeOf, quoteDeps, quoteReload } from './quote';
 
 let t: TestDb;
@@ -138,6 +139,32 @@ test('BACKLOG 108: live mode refuses a reload under izipay $5 minimum in the quo
     expect(err.message).toBe('The smallest reload is 5 USDC.');
     expect((await quoteReload(accountId, 5_000_000n)).supplier.onCardMicros).toBe(4_750_000n);
   } finally {
+    resetCardSettings();
+  }
+});
+
+test('F29: live with a Relay leg, the smallest-reload message states 5 USDC plus the Relay fee', async () => {
+  const { accountId } = await seedCard(t.db);
+  f.state.limits = { ...f.state.limits, minReload: 1_000_000n };
+  const savedQuote = planDeps.quote;
+  try {
+    Object.assign(cardSettings, { mode: 'live', apiKey: 'izpk_live_not_real' });
+    // Relay charges 1.293462 USDC over the output (chain-facts F37 shape), whatever the amount
+    planDeps.quote = (async (p: { outUnits: bigint }) => ({
+      details: {
+        currencyIn: { amount: (6_000_000n + 1_293_462n).toString() },
+        currencyOut: { amount: p.outUnits.toString() },
+      },
+    })) as unknown as typeof planDeps.quote;
+    const fee = 1_300_000n + cardSettings.relayHeadroomMicros;
+    const total = ((5_000_000n + fee + 9_999n) / 10_000n) * 10_000n;
+    const usd = (m: bigint) => (Number(m) / 1e6).toString();
+    const err = await refusal(quoteReload(accountId, 6_000_000n));
+    expect(err.message).toBe(
+      `The smallest reload is ${usd(total)} USDC: 5 USDC on the card plus the ${usd(fee)} USDC Relay fee.`,
+    );
+  } finally {
+    planDeps.quote = savedQuote;
     resetCardSettings();
   }
 });
