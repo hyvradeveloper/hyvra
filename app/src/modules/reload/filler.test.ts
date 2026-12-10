@@ -79,6 +79,34 @@ describe('filler', () => {
     expect(f.state.fills).toEqual([id]);
   });
 
+  test('money re-review (4): rows left pending for good cannot hide a newer late credit (rotating window)', async () => {
+    await getRedis().del('reload:latecredit:cursor');
+    const { id, accountId } = await cardWithOrder();
+    // 120 older reload ops that stay pending for good (paid, outcome unknown), written ahead of the real one
+    await t.db.insert(cardOperations).values(
+      Array.from({ length: 120 }, () => ({
+        accountId,
+        kind: 'reload',
+        status: 'pending',
+        providerTxnId: null,
+      })),
+    );
+    mockControl.nextReloadState = 'pending';
+    fillerDeps.sleep = async () => {
+      f.state.now += 100n;
+    };
+    expect(await fillOne(id)).toBe('not_credited');
+    f.state.now += 1_000n;
+    await f.e.refund(id);
+    const [op] = await t.db.select().from(cardOperations).where(eq(cardOperations.reloadOrderId, id));
+    await mockSettle(op?.providerTxnId as string, 'credited');
+    let losses = 0;
+    // 121 rows in windows of 100: every row is seen within two passes
+    for (let i = 0; i < 2; i++) losses += (await lateCreditPass()).losses;
+    expect(losses).toBe(1);
+    expect(fillerDeps.lateCreditBatch).toBe(100);
+  });
+
   test('rejected credit does not fill', async () => {
     const { id } = await cardWithOrder();
     mockControl.nextReloadState = 'rejected';

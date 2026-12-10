@@ -1,4 +1,4 @@
-import { and, eq, getTableColumns, gt, inArray, isNotNull } from 'drizzle-orm';
+import { and, asc, desc, eq, getTableColumns, gt, inArray, isNotNull } from 'drizzle-orm';
 import { getAddress, type Hex, keccak256, toHex } from 'viem';
 import { config } from '../../config';
 import { db } from '../../db/client';
@@ -72,6 +72,8 @@ export const fillerDeps = {
   minPaySec: BigInt(config.FILL_MIN_PAY_REMAINING_SEC),
   /** Stop polling the supplier this long before the deadline. */
   stopBeforeSec: 120n,
+  /** Reload operations the late credit check reads per pass (a rotating window, see lateCreditPass). */
+  lateCreditBatch: 100,
   pollMs: 2_000,
   sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)),
   /** Todo 16: a frozen account or a paused card program skips the fill, and the escrow refunds. */
@@ -315,14 +317,30 @@ async function fillLocked(e: Escrow, orderId: bigint): Promise<FillResult> {
  * R10: an order the supplier credits AFTER it refunded is a float loss: recorded and alerted, nothing else touched
  * (never a claw-back from the user).
  */
+const LATE_CREDIT_CURSOR = 'reload:latecredit:cursor';
+
 export async function lateCreditPass(): Promise<{ losses: number }> {
   const e = fillerDeps.escrow();
   if (!e) return { losses: 0 };
+  // money re-review (4): a window of LATE_CREDIT_BATCH rows above a stored cursor (by id), wrapping to the start once
+  // a window comes back short, so rows that stay pending for good (F1: paid, outcome unknown) cannot hide a newer loss
+  const redis = getRedis();
+  const after = (await redis.get(LATE_CREDIT_CURSOR)) ?? '';
   const rows = await db
     .select(opCols)
     .from(cardOperations)
-    .where(and(eq(cardOperations.kind, 'reload'), inArray(cardOperations.status, ['pending', 'credited'])))
-    .limit(100);
+    .where(
+      and(
+        eq(cardOperations.kind, 'reload'),
+        inArray(cardOperations.status, ['pending', 'credited']),
+        after ? gt(cardOperations.id, after) : undefined,
+      ),
+    )
+    .orderBy(asc(cardOperations.id))
+    .limit(fillerDeps.lateCreditBatch);
+  const lastRow = rows[rows.length - 1];
+  if (rows.length < fillerDeps.lateCreditBatch || !lastRow) await redis.del(LATE_CREDIT_CURSOR);
+  else await redis.set(LATE_CREDIT_CURSOR, lastRow.id);
   // F1: a skipped op whose invoice was nevertheless paid (an older build skipped after the send) is pending again
   const skipped = await db
     .select(opCols)
@@ -335,7 +353,8 @@ export async function lateCreditPass(): Promise<{ losses: number }> {
         gt(cardOperations.updatedAt, new Date(Date.now() - 8 * 86_400_000)),
       ),
     )
-    .limit(100);
+    .orderBy(desc(cardOperations.updatedAt))
+    .limit(fillerDeps.lateCreditBatch);
   for (const op of skipped) {
     try {
       const raw = op.providerTxnId ? await getRedis().get(invoiceKey(op.providerTxnId)) : null;
