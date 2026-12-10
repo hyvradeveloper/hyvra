@@ -31,9 +31,11 @@ vendors, the Hyperliquid and Elysium chains themselves, Kyber's router, and thir
   itself after 15 minutes. The refund keeper (`refunder.ts`, every 30 s) reads the escrow directly, so refunds run
   with the filler and the indexer both down; `refund` is also callable by anyone.
 - Card supplier (izipay, mock until the team confirms the account, BACKLOG 7). In live mode the backend trusts its
-  `credited` answer before sending USDC to the settlement address. Card numbers and CVV never reach the backend:
-  `card.secrets` returns the supplier's hosted reveal link (fresh passkey, `cache-control: no-store`), and a test
-  greps the database, Redis and logs of a full card and reload run for 13 to 19 digit runs.
+  `credited` answer before sending USDC to the settlement address. The backend relays the card number, expiry and
+  CVV in memory only: `card.secrets` (fresh passkey, the caller's own card, 10/min per account) fetches them from the
+  supplier and returns them with `cache-control: no-store`; they are never stored in the database or Redis, and the
+  logger redacts `number` and `cvv` fields. A test greps the database, Redis and logs of a full card and reload run
+  for 13 to 19 digit runs.
 - Settlement wallet (BACKLOG 111). Each `fill` sends the order amount to ReloadEscrow's fixed settlement address. Live
   card issue and top-up ask izipay for a per-card crypto invoice (issue: BSC USDT, top-up: Tron USDT) and the settlement
   key (`SETTLEMENT_PRIVATE_KEY`) pays it through Relay from its USDC on Elysium (chain-facts F37), never from the izipay
@@ -137,6 +139,7 @@ Assets: escrowed USDC, the reward pool, reward assets held in the distributor, l
 | Burn keeper       | swap up to `maxPerCall` burn USDC through the fixed router, then burn all HYVR held   | send USDC or HYVR anywhere but the router (exact approval) and DEAD |
 | Guardian Safe     | pause and veto                                                                        | withdraw, upgrade or change caps                                 |
 | Session key (keeper) | sign UserOps that call `ReloadEscrow.open` for the user's own card, from `minReload` up to `min(maxPerReload, target)` each and `dailyCap` a day, until expiry, sponsored by the configured paymaster | call any other contract or selector, batch, delegatecall, send value, change modules, sign ERC-1271 messages, reload another card, act after uninstall, or make the account pay gas from its own HYPE (unsponsored or zero-amount ops fail validation) |
+| Settlement key (`SETTLEMENT_PRIVATE_KEY`, hot, on the API and the worker) | pay izipay's per-card crypto invoices through Relay from the USDC that fills send to the escrow's settlement address | pay any recipient but the invoice's payAddress through a quote that passes the checks above, or touch escrow funds before a fill |
 | Card supplier     | receive filled reloads                                                                | affect refunds                                                   |
 | Elysium sequencer | reorder or delay                                                                      | forge state                                                      |
 
@@ -250,7 +253,10 @@ return 401 and that non-admin sessions get 403 on admin procedures.
 | `account.submit`, `account.opStatus` | authed | 60/min per IP /64 |
 | `card.create` | authed (one card per account; refused before any I/O when live writes are off) | 5/min per account |
 | `card.get`, `card.freeze` | authed | |
-| `card.secrets` | fresh (answer is `cache-control: no-store`, never stored or logged) | 10/min per account |
+| `card.types` | authed (the card types offered at issue and the default) | |
+| `card.issueQuote` | authed (issue price: izipay issue fee plus the live Relay fee that pays its invoice) | |
+| `card.secrets` | fresh (own card; number, expiry and CVV relayed from the supplier in memory, answer `cache-control: no-store`, never stored or logged) | 10/min per account |
+| `card.otp`, `card.applePayCode` | authed (own card only; recent email OTP codes, or the Apple Pay code for Apple Pay cards; `cache-control: no-store`) | 12/min per account (one supplier request each) |
 | `card.unfreeze` | fresh | |
 | `reload.quote` | authed (fee and caps read from the escrow) | |
 | `reload.build` | authed (own issued card only; exact approve) | 20/min per account |
@@ -433,6 +439,7 @@ from a team-group admin into the off-chain launch steps, once. Runbook 24 (owner
 | Risk | Why accepted | Mitigation |
 | ---- | ------------ | ---------- |
 | ReloadEscrow filler key stolen | The filler must be a hot key to fill reloads within 15 minutes | It can only fill Open orders early (money still goes to the fixed settlement address and fee splitter) and bind new cardRefs; it cannot redirect funds or block refunds. The guardian Safe pauses `open`; a new escrow is deployed (no setter by design) |
+| Settlement key stolen (F27) | Live card issue and top-up must pay a fresh izipay invoice within minutes, so the payer is a hot key on the API and worker hosts | It holds only the USDC fills have sent to the settlement address and not yet paid out; the escrow's other funds are out of its reach; payments go only to an invoice payAddress through a checked Relay quote; admins can stop new cards at once (`pauseCardOrders`) |
 | ReloadEscrow filler key lost | No setter by design | Every Open order refunds to its opener after the 15-minute timeout; deploy a new escrow |
 | Supplier credits a reload after its order refunded (late credit) | The supplier settles on its own clock; the escrow's 15 min deadline is final | The filler stops polling 120 s before the deadline and never fills late; a credit seen after a refund writes `risk_events` `float_loss` and alerts ops; the user is never clawed back. Loss bounded by one order (250 USDC) |
 | Settlement USDC below the next order | The first reloads need settlement USDC before their own fills replenish it (runbook 11) | The filler skips (`PAYER_LOW`) and alerts; the order refunds in full |
