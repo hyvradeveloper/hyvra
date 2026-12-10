@@ -383,3 +383,53 @@ describe('F7: a daily count and budget for card issues paid by the settlement wa
     expect(alerts).toHaveLength(0);
   });
 });
+
+describe('F30: the card.create lock covers the payment, and a young sending row is "being created"', () => {
+  test('the lock lasts the worst-case payment time and is released only by its holder', async () => {
+    const acct = await account();
+    const lock = `cards:create:${acct}`;
+    let ttl = -1;
+    payDeps.send = async () => {
+      sends++;
+      ttl = await getRedis().ttl(lock);
+      // the lock is lost and another request takes it while this one is still paying
+      await getRedis().set(lock, 'someone-else', 'EX', 600);
+      return ['0x01'] as Hex[];
+    };
+    await createCard(acct);
+    expect(ttl).toBeGreaterThanOrEqual(2 * 120 + 45);
+    expect(await getRedis().get(lock)).toBe('someone-else');
+  });
+
+  test('a sending row younger than the receipt window answers 409 being created, with no critical alert', async () => {
+    const acct = await account();
+    payDeps.quote = async () => {
+      throw new Error('relay down');
+    };
+    expect((await refused(createCard(acct))).status).toBe(503);
+    const sending = (ageMs: number) => ({
+      status: 'sending',
+      paymentId: 'pay_fake_1',
+      network: 'bsc',
+      payAddress: BSC_ADDR,
+      payAmount: '10',
+      requestId: REQUEST_ID,
+      amountIn: '10500000',
+      at: new Date(clock - ageMs).toISOString(),
+    });
+    await t.db.insert(kv).values({ key: payStateKey('pay_fake_1'), value: sending(30_000) });
+    const e = await refused(createCard(acct));
+    expect([e.code, e.status]).toEqual(['CONFLICT', 409]);
+    expect(e.message).toContain('being created');
+    expect(alerts).toHaveLength(0);
+    // an old sending row stays outcome unknown for ops (never paid again, never rotated)
+    await t.db
+      .update(kv)
+      .set({ value: sending(10 * 60_000) })
+      .where(eq(kv.key, payStateKey('pay_fake_1')));
+    expect((await refused(createCard(acct))).status).toBe(503);
+    expect(alerts.join('\n')).toContain('invoice payment outcome unknown');
+    expect(new Set(iz.issues.map((i) => i.key)).size).toBe(1);
+    expect(sends).toBe(0);
+  });
+});

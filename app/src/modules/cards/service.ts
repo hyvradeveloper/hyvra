@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { and, eq, inArray } from 'drizzle-orm';
 import { getAddress, zeroAddress } from 'viem';
 import { db } from '../../db/client';
@@ -165,6 +166,19 @@ async function reserveIssueBudget(costMicros: bigint): Promise<boolean> {
   return ok;
 }
 
+/**
+ * F30 (move2 review): the card.create lock outlives the worst case it guards: two supplier calls (12 s each), payer and
+ * quote reads, two settlement transactions waiting up to 120 s each for a receipt, and the 45 s Relay wait (about
+ * 330 s); doubled for slack. Released by compare-and-delete so a slow request never drops a newer holder's lock.
+ */
+const CREATE_LOCK_SEC = 600;
+const RELEASE_OWN_LOCK =
+  "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0";
+/** A 'sending' pay row younger than this (two 120 s receipt waits plus a minute) is a payment still in progress. */
+const SENDING_YOUNG_MS = 2 * 120_000 + 60_000;
+const beingCreated = () =>
+  new AppError('CONFLICT', 'Your card is being created. Try again in a moment.', 409);
+
 /** One card per account at launch (R16): a second create returns the existing card. */
 export async function createCard(
   accountId: string,
@@ -191,8 +205,8 @@ export async function createCard(
   // F4 + F26: a sandbox key in production never issues (fake-balance cards for real users)
   if (cardSettings.mode === 'live' && sandboxInProduction()) throw unavailable();
   const lock = `cards:create:${accountId}`;
-  if ((await getRedis().set(lock, '1', 'EX', 60, 'NX')) !== 'OK')
-    throw new AppError('CONFLICT', 'Your card is being created. Try again in a moment.');
+  const token = randomUUID();
+  if ((await getRedis().set(lock, token, 'EX', CREATE_LOCK_SEC, 'NX')) !== 'OK') throw beingCreated();
   try {
     // F5 + F22: a dead issue invoice (refunded, failed, or expired unpaid) starts a fresh attempt with a new key.
     // F6: otherwise the recorded attempt is reused as is (key and type), whatever type the user picks this time.
@@ -214,7 +228,11 @@ export async function createCard(
     // F5 + F22: before any supplier call, the settlement wallet must be able to pay the issue (as the filler does);
     // skipped only when this attempt's invoice already has a payment under way or done
     const budget = cardSettings.issueFeeMicros + cardSettings.relayIssueMaxFeeMicros;
-    if (!(rec.paymentId && (await payStateOf(rec.paymentId)))) {
+    const paying = rec.paymentId ? await payStateOf(rec.paymentId) : null;
+    // F30: a payment still inside its receipt window is in progress, not outcome unknown (no false critical alert)
+    if (paying?.status === 'sending' && payDeps.now() - Date.parse(paying.at) < SENDING_YOUNG_MS)
+      throw beingCreated();
+    if (!paying) {
       const ready = await payerReady(budget);
       if (!ready.ok) {
         logger.warn({ accountId, code: ready.reason }, 'cards: issue refused before the supplier call');
@@ -296,7 +314,8 @@ export async function createCard(
     const view = viewOf(row, await cardTypeOf(row.id));
     return fellBack && !view.notice ? { ...view, notice: FALLBACK_MESSAGE } : view;
   } finally {
-    await getRedis().del(lock);
+    // F30: release only our own lock (a lock that expired and was taken by another request stays theirs)
+    await getRedis().eval(RELEASE_OWN_LOCK, 1, lock, token);
   }
 }
 
