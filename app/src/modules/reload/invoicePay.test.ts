@@ -25,6 +25,7 @@ import {
   payStateOf,
   relayPaymentsInFlight,
   sendDeps,
+  withSettlementLock,
 } from './invoicePay';
 import { planDeps, planForOrder, reloadPlan, rememberPlan } from './plan';
 
@@ -594,5 +595,73 @@ describe('F3 (move2 review): the Relay payment has its own minimum-time gate', (
     const [op] = await t.db.select().from(cardOperations);
     expect(op?.error).toBe('PAY_TOO_LATE');
     setAdapter(undefined);
+  });
+});
+
+const tick = () => new Promise<void>((r) => setTimeout(r, 10));
+
+describe('F2 + F21 (move2 review): settlement key payments are serialised and failures classed exactly', () => {
+  test('F21: pays two invoices at once: each approve + deposit runs as one critical section', async () => {
+    const sent = chainSend({
+      broadcast: async (raw: Hex) => {
+        await tick();
+        sent.push(raw === '0xaa' ? 'approve' : 'deposit');
+        return (raw === '0xaa' ? `0x${'a1'.repeat(32)}` : `0x${'d1'.repeat(32)}`) as Hex;
+      },
+      receipt: async () => {
+        await tick();
+        return 'success' as const;
+      },
+    });
+    const both = await Promise.all([pay(), pay(tronInvoice({ paymentId: 'pay_t2' }))]);
+    expect(both.map((r) => r.requestId)).toEqual([REQUEST_ID, REQUEST_ID]);
+    expect(sent).toEqual(['approve', 'deposit', 'approve', 'deposit']);
+  });
+
+  test('F2: a payment waits for the shared settlement lock (the card issue path pays through the same payInvoice)', async () => {
+    let release = () => {};
+    const held = withSettlementLock(() => new Promise<void>((r) => (release = r)), 1_000);
+    await tick();
+    const p = pay();
+    await tick();
+    await tick();
+    expect(sends).toHaveLength(0);
+    release();
+    await held;
+    await p;
+    expect(sends).toHaveLength(1);
+  });
+
+  test('F2: a mined reverted deposit is a definite failure, not an unknown outcome', async () => {
+    chainSend({ receipt: async (h: Hex) => (h.startsWith('0xd1') ? 'reverted' : 'success') });
+    expect(await code(pay())).toBe('RELAY_FAILED');
+    expect((await payStateOf('pay_t1'))?.status).toBe('failure');
+  });
+
+  test('F2: a deposit that fails before broadcast (gas estimate, signing) is a definite failure', async () => {
+    chainSend({
+      sign: async (tx: { to: string }) => {
+        if (tx.to.toLowerCase() !== relaySettings.usdc) throw new Error('execution reverted: estimateGas');
+        return '0xaa' as Hex;
+      },
+    });
+    expect(await code(pay())).toBe('RELAY_FAILED');
+    expect((await payStateOf('pay_t1'))?.status).toBe('failure');
+  });
+
+  test('F2: a node rejection of the deposit is definite; a lost broadcast answer stays unknown', async () => {
+    const sent = chainSend();
+    sendDeps.broadcast = async (raw: Hex) => {
+      sent.push(raw === '0xaa' ? 'approve' : 'deposit');
+      if (raw === '0xdd') throw new Error('insufficient funds for gas * price + value');
+      return `0x${'a1'.repeat(32)}` as Hex;
+    };
+    expect(await code(pay())).toBe('RELAY_FAILED');
+    sendDeps.broadcast = async (raw: Hex) => {
+      if (raw === '0xdd') throw new Error('request timed out');
+      return `0x${'a1'.repeat(32)}` as Hex;
+    };
+    expect(await code(pay(tronInvoice({ paymentId: 'pay_t2' })))).toBe('PAY_OUTCOME_UNKNOWN');
+    expect((await payStateOf('pay_t2'))?.status).toBe('sending');
   });
 });

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { eq, like } from 'drizzle-orm';
 import { type Address, createWalletClient, custom, erc20Abi, getAddress, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -6,6 +7,7 @@ import { db } from '../../db/client';
 import { kv } from '../../db/schema';
 import { sendAlert } from '../../lib/alerts';
 import { logger } from '../../lib/logger';
+import { getRedis } from '../../lib/redis';
 import { rpc } from '../../lib/rpcPool';
 import { appChain, publicClient } from '../../lib/viem';
 import type { StoredInvoice } from '../cards/domain';
@@ -43,6 +45,7 @@ export type PayCode =
   | 'RELAY_FAILED'
   | 'RELAY_TIMEOUT'
   | 'PAY_TOO_LATE'
+  | 'PAYER_BUSY'
   | 'PAY_OUTCOME_UNKNOWN';
 
 export class PayError extends Error {
@@ -137,6 +140,38 @@ export const sendDeps = {
   },
 };
 
+/** Node answers that mean the transaction was refused before it was accepted (as lib/keeper.ts). */
+const DEFINITE_REJECT =
+  /insufficient funds|intrinsic gas too low|exceeds block gas limit|invalid sender|invalid chain id|nonce too low/i;
+
+/**
+ * F2/F21: one cross-process lock (Redis, shared by the API's card issue and the worker's filler) around every
+ * settlement-key payment, from the balance check through the deposit receipt: no nonce or allowance race between
+ * two payments. Renewed while `fn` runs; a wait past `waitMs` refuses with PAYER_BUSY (nothing sent).
+ */
+export const SETTLEMENT_LOCK_KEY = 'reload:settlement:pay-lock';
+const LOCK_TTL_MS = 60_000;
+const RELEASE_LUA = `if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end`;
+const RENEW_LUA = `if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('pexpire', KEYS[1], ARGV[2]) else return 0 end`;
+export async function withSettlementLock<T>(fn: () => Promise<T>, waitMs: number): Promise<T> {
+  const redis = getRedis();
+  const token = randomUUID();
+  const until = Date.now() + Math.max(0, waitMs);
+  while ((await redis.set(SETTLEMENT_LOCK_KEY, token, 'PX', LOCK_TTL_MS, 'NX')) !== 'OK') {
+    if (Date.now() >= until) throw new PayError('PAYER_BUSY');
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  const timer = setInterval(() => {
+    redis.eval(RENEW_LUA, 1, SETTLEMENT_LOCK_KEY, token, String(LOCK_TTL_MS)).catch(() => {});
+  }, LOCK_TTL_MS / 4);
+  try {
+    return await fn();
+  } finally {
+    clearInterval(timer);
+    await redis.eval(RELEASE_LUA, 1, SETTLEMENT_LOCK_KEY, token).catch(() => {});
+  }
+}
+
 async function sendQuote(q: RelayQuote, canPay?: CanPay): Promise<Hex[]> {
   const out: Hex[] = [];
   const usdc = relaySettings.usdc;
@@ -144,16 +179,29 @@ async function sendQuote(q: RelayQuote, canPay?: CanPay): Promise<Hex[]> {
     const isDeposit = tx.to.toLowerCase() !== usdc;
     // F3: the approve can take minutes to mine; never send the deposit once the pay window has closed
     if (isDeposit && !(await stillInWindow(canPay))) throw new PaySendError(false, true);
+    // nothing broadcast yet: a failure to build or sign (gas estimate included) moved no funds
+    let raw: Hex;
     try {
-      const raw = await sendDeps.sign(tx);
-      const hash = await sendDeps.broadcast(raw);
-      if ((await sendDeps.receipt(hash)) !== 'success') throw new PaySendError(false);
-      out.push(hash);
+      raw = await sendDeps.sign(tx);
+    } catch {
+      throw new PaySendError(false);
+    }
+    let hash: Hex;
+    try {
+      hash = await sendDeps.broadcast(raw);
     } catch (err) {
-      if (err instanceof PaySendError && !isDeposit) throw err;
-      // a deposit whose send or receipt failed may still land: never pay this invoice again
+      // the node refused it outright: definite; any other answer (timeout, dropped connection) may still land
+      throw new PaySendError(isDeposit && !DEFINITE_REJECT.test((err as Error)?.message ?? ''));
+    }
+    let status: 'success' | 'reverted';
+    try {
+      status = await sendDeps.receipt(hash);
+    } catch {
       throw new PaySendError(isDeposit);
     }
+    // a mined revert moved no funds
+    if (status !== 'success') throw new PaySendError(false);
+    out.push(hash);
   }
   return out;
 }
@@ -205,6 +253,81 @@ async function writeState(s: PayState): Promise<void> {
     .onConflictDoUpdate({ target: kv.key, set: { value, updatedAt: new Date() } });
 }
 
+/** Under the settlement lock: the state again (another process may have just paid), then quote and send once. */
+async function sendLocked(
+  invoice: StoredInvoice,
+  maxInMicros: bigint,
+  opts: { untilMs: number; canPay?: CanPay },
+): Promise<PayState> {
+  const found = await readState(invoice.paymentId);
+  if (found) return found;
+  const expires = invoice.expiresAt ? Date.parse(invoice.expiresAt) : Number.NaN;
+  if (!Number.isFinite(expires) || expires - payDeps.now() < payDeps.minInvoiceLeftMs)
+    throw new PayError('INVOICE_EXPIRED');
+  const ready = await payerReady(maxInMicros);
+  if (!ready.ok) throw new PayError(ready.reason);
+  const payer = payDeps.payerAddress() as Address;
+  let outUnits: bigint;
+  let q: RelayQuote;
+  let amountIn: bigint;
+  try {
+    outUnits = invoiceUnits(invoice.payAmount, invoice.network);
+    q = await payDeps.quote({
+      user: payer,
+      recipient: invoice.payAddress,
+      network: invoice.network,
+      outUnits,
+    });
+    amountIn = assertInvoiceQuoteIsSafe(q, {
+      user: payer,
+      recipient: invoice.payAddress,
+      network: invoice.network,
+      outUnits,
+      maxInMicros,
+    });
+  } catch (err) {
+    if (err instanceof InvoiceQuoteRefused)
+      throw new PayError(err.why.startsWith('quote short') ? 'QUOTE_SHORT' : 'QUOTE_REFUSED');
+    throw new PayError('RELAY_UNAVAILABLE');
+  }
+  const requestId = quoteRequestId(q);
+  if (!requestId) throw new PayError('QUOTE_REFUSED');
+  let st: PayState = {
+    status: 'sending',
+    paymentId: invoice.paymentId,
+    network: invoice.network,
+    payAddress: invoice.payAddress,
+    payAmount: invoice.payAmount,
+    requestId,
+    amountIn: amountIn.toString(),
+    at: '',
+  };
+  // F3: a fresh chain time read right before the first transaction
+  if (!(await stillInWindow(opts.canPay))) throw new PayError('PAY_TOO_LATE');
+  // written before the first transaction: a crash from here on is never paid a second time
+  await writeState(st);
+  try {
+    const txs = await payDeps.send(q, opts.canPay);
+    st = { ...st, status: 'sent', txs };
+    await writeState(st);
+  } catch (err) {
+    if (err instanceof PaySendError && !err.depositMayBeSent) {
+      st = { ...st, status: 'failure' };
+      await writeState(st);
+      throw new PayError(err.tooLate ? 'PAY_TOO_LATE' : 'RELAY_FAILED');
+    }
+    await sendAlert(`relay:pay:unknown:${invoice.paymentId}`, 'critical', 'invoice payment outcome unknown', {
+      paymentId: invoice.paymentId,
+    });
+    throw new PayError('PAY_OUTCOME_UNKNOWN');
+  }
+  logger.info(
+    { paymentId: invoice.paymentId, requestId, amountIn: st.amountIn },
+    'relay: invoice paid, waiting',
+  );
+  return st;
+}
+
 /**
  * Pays `invoice` exactly through Relay (EXACT_OUTPUT to the invoice payAddress) spending at most `maxInMicros` of USDC.
  * Idempotent per izipay paymentId: a paid invoice is never paid twice, and a send whose outcome is unknown is never
@@ -216,85 +339,20 @@ export async function payInvoice(
   opts: { untilMs: number; canPay?: CanPay },
 ): Promise<{ requestId: string; amountIn: bigint }> {
   let st = await readState(invoice.paymentId);
-  if (st?.status === 'sending') {
+  // F2/F21: the payment itself runs under the settlement lock; the state is read again inside it
+  if (!st)
+    st = await withSettlementLock(
+      () => sendLocked(invoice, maxInMicros, opts),
+      Math.min(opts.untilMs - payDeps.now(), 5 * 60_000),
+    );
+  if (st.status === 'sending') {
     await sendAlert(`relay:pay:unknown:${invoice.paymentId}`, 'critical', 'invoice payment outcome unknown', {
       paymentId: invoice.paymentId,
     });
     throw new PayError('PAY_OUTCOME_UNKNOWN');
   }
-  if (st?.status === 'refund') throw new PayError('RELAY_REFUNDED');
-  if (st?.status === 'failure') throw new PayError('RELAY_FAILED');
-  if (!st) {
-    const expires = invoice.expiresAt ? Date.parse(invoice.expiresAt) : Number.NaN;
-    if (!Number.isFinite(expires) || expires - payDeps.now() < payDeps.minInvoiceLeftMs)
-      throw new PayError('INVOICE_EXPIRED');
-    const ready = await payerReady(maxInMicros);
-    if (!ready.ok) throw new PayError(ready.reason);
-    const payer = payDeps.payerAddress() as Address;
-    let outUnits: bigint;
-    let q: RelayQuote;
-    let amountIn: bigint;
-    try {
-      outUnits = invoiceUnits(invoice.payAmount, invoice.network);
-      q = await payDeps.quote({
-        user: payer,
-        recipient: invoice.payAddress,
-        network: invoice.network,
-        outUnits,
-      });
-      amountIn = assertInvoiceQuoteIsSafe(q, {
-        user: payer,
-        recipient: invoice.payAddress,
-        network: invoice.network,
-        outUnits,
-        maxInMicros,
-      });
-    } catch (err) {
-      if (err instanceof InvoiceQuoteRefused)
-        throw new PayError(err.why.startsWith('quote short') ? 'QUOTE_SHORT' : 'QUOTE_REFUSED');
-      throw new PayError('RELAY_UNAVAILABLE');
-    }
-    const requestId = quoteRequestId(q);
-    if (!requestId) throw new PayError('QUOTE_REFUSED');
-    st = {
-      status: 'sending',
-      paymentId: invoice.paymentId,
-      network: invoice.network,
-      payAddress: invoice.payAddress,
-      payAmount: invoice.payAmount,
-      requestId,
-      amountIn: amountIn.toString(),
-      at: '',
-    };
-    // F3: a fresh chain time read right before the first transaction
-    if (!(await stillInWindow(opts.canPay))) throw new PayError('PAY_TOO_LATE');
-    // written before the first transaction: a crash from here on is never paid a second time
-    await writeState(st);
-    try {
-      const txs = await payDeps.send(q, opts.canPay);
-      st = { ...st, status: 'sent', txs };
-      await writeState(st);
-    } catch (err) {
-      if (err instanceof PaySendError && !err.depositMayBeSent) {
-        st = { ...st, status: 'failure' };
-        await writeState(st);
-        throw new PayError(err.tooLate ? 'PAY_TOO_LATE' : 'RELAY_FAILED');
-      }
-      await sendAlert(
-        `relay:pay:unknown:${invoice.paymentId}`,
-        'critical',
-        'invoice payment outcome unknown',
-        {
-          paymentId: invoice.paymentId,
-        },
-      );
-      throw new PayError('PAY_OUTCOME_UNKNOWN');
-    }
-    logger.info(
-      { paymentId: invoice.paymentId, requestId, amountIn: st.amountIn },
-      'relay: invoice paid, waiting',
-    );
-  }
+  if (st.status === 'refund') throw new PayError('RELAY_REFUNDED');
+  if (st.status === 'failure') throw new PayError('RELAY_FAILED');
   if (st.status === 'success') return { requestId: st.requestId, amountIn: BigInt(st.amountIn) };
   // sent: wait for Relay to fill (about 1 s, chain-facts F37) or refund
   for (;;) {
