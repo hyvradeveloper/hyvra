@@ -161,3 +161,23 @@ test('F4 + F26: production refuses an izipay sandbox key (izpk_test_) in any mod
   expect(loadConfig({ IZIPAY_MODE: 'live', IZIPAY_API_KEY: sandboxKey }).secrets.IZIPAY_API_KEY).toBe(sandboxKey);
   expect(refusedNames({ ...prod, IZIPAY_API_KEY: 'izpk_live_fake_value_123' })).toEqual([]);
 });
+
+test('F15 + F28: production with IZIPAY_MODE=live needs the cardholder email and the settlement key', () => {
+  const live = {
+    ...prod,
+    IZIPAY_MODE: 'live',
+    IZIPAY_API_KEY: 'izpk_live_fake_value_123',
+    IZIPAY_CARDHOLDER_EMAIL: 'cards@example.com',
+    SETTLEMENT_PRIVATE_KEY: FAKE_SETTLEMENT_KEY,
+  };
+  expect(refusedNames(live)).toEqual([]);
+  expect(refusedNames({ ...live, IZIPAY_CARDHOLDER_EMAIL: '' })).toEqual(['IZIPAY_CARDHOLDER_EMAIL']);
+  expect(refusedNames({ ...live, SETTLEMENT_PRIVATE_KEY: '' })).toEqual(['SETTLEMENT_PRIVATE_KEY']);
+  expect(refusedNames({ ...live, IZIPAY_CARDHOLDER_EMAIL: '', SETTLEMENT_PRIVATE_KEY: '' }).sort()).toEqual([
+    'IZIPAY_CARDHOLDER_EMAIL',
+    'SETTLEMENT_PRIVATE_KEY',
+  ]);
+  // mock mode in production (the launch default) and live mode outside production need neither
+  expect(refusedNames(prod)).toEqual([]);
+  expect(loadConfig({ IZIPAY_MODE: 'live' }).config.IZIPAY_MODE).toBe('live');
+});

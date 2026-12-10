@@ -389,6 +389,13 @@ const envSchema = z
     // F4 + F26 (move2 review): a sandbox key pays from fake balance while real escrow orders fill; never in production
     if (env.IZIPAY_API_KEY.startsWith('izpk_test_'))
       ctx.addIssue({ code: 'custom', path: ['IZIPAY_API_KEY'], message: 'sandbox key in production' });
+    // F15 + F28 (move2 review): live mode cannot issue without a cardholder email or pay without the settlement key
+    if (env.IZIPAY_MODE === 'live') {
+      if (env.IZIPAY_CARDHOLDER_EMAIL === '')
+        ctx.addIssue({ code: 'custom', path: ['IZIPAY_CARDHOLDER_EMAIL'], message: 'required in live mode' });
+      if (env.SETTLEMENT_PRIVATE_KEY === '')
+        ctx.addIssue({ code: 'custom', path: ['SETTLEMENT_PRIVATE_KEY'], message: 'required in live mode' });
+    }
     if (env.ROLE === 'api' && env.WEBAUTHN_VALIDATOR_ADDRESS === '') {
       ctx.addIssue({ code: 'custom', path: ['WEBAUTHN_VALIDATOR_ADDRESS'], message: 'required' });
     }
