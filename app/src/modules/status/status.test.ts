@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { setupTestDb, type TestDb } from '../../../test/db-setup';
 import { call, data, testApp } from '../../api/testing';
-import { accounts, epochRoutes, epochs, floats, reloadOrders } from '../../db/schema';
+import { accounts, cardPayments, epochRoutes, epochs, floats, reloadOrders } from '../../db/schema';
 import { closeRedis } from '../../lib/redis';
 import { geoipSettings, geoSettings, resetGeoip } from '../risk/geofence';
 import { makeAccount } from '../risk/testkit';
@@ -182,5 +182,36 @@ describe('F12: the public status names the card geofence state', () => {
     resetStatusCache();
     const on = await getPublicStatus();
     expect(on.geofence).toEqual({ on: true, builtAt: builtAt.toISOString(), cardsFailClosed: false });
+  });
+
+  test('card payment counts by state', async () => {
+    let n = 0;
+    const pay = async (status: string) => {
+      const a = await makeAccount(t.db, 900 + ++n);
+      await t.db.insert(cardPayments).values({
+        accountId: a.id,
+        kind: 'issue',
+        status,
+        amount: '10000000',
+        network: 'bsc',
+        paymentId: `pay_status_${n}`,
+        payAddress: '0x1234567890abcdef1234567890abcdef12345678',
+        payAmount: '10',
+        invoiceExpiresAt: clock,
+      });
+    };
+    for (const s of ['invoiced', 'invoiced', 'review', 'done', 'done', 'done', 'expired']) await pay(s);
+    const s = await getPublicStatus();
+    expect(s.cardPayments).toEqual({
+      invoiced: 2,
+      deposited: 0,
+      processing: 0,
+      done: 3,
+      expired: 1,
+      refunded: 0,
+      review: 1,
+    });
+    // aggregate counts only: no payment, invoice or account id in the answer
+    expect(JSON.stringify(s)).not.toContain('pay_status_');
   });
 });

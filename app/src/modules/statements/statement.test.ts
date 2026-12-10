@@ -1,7 +1,15 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { parseUnits } from 'viem';
 import { setupTestDb, type TestDb } from '../../../test/db-setup';
-import { accountTransfers, cards, cardTxns, reloadOrders, rewardLeaves } from '../../db/schema';
+import {
+  accountTransfers,
+  cardPayments,
+  cardPayOps,
+  cards,
+  cardTxns,
+  reloadOrders,
+  rewardLeaves,
+} from '../../db/schema';
 import { closeRedis } from '../../lib/redis';
 import { DEADLINE_SEC } from '../reload/quote';
 import { rewardSettings } from '../rewards/tiers';
@@ -223,5 +231,73 @@ describe('statements', () => {
     } finally {
       rewardSettings.launchEpochStart = saved;
     }
+  });
+
+  test('a direct payment is listed once with its fees', async () => {
+    const a = await makeAccount(t.db, 7);
+    const T = Date.parse('2026-12-12T10:00:00Z');
+    const [card] = await t.db
+      .insert(cards)
+      .values({ accountId: a.id, provider: 'mock', status: 'issued' })
+      .returning();
+    const [pay] = await t.db
+      .insert(cardPayments)
+      .values({
+        accountId: a.id,
+        cardId: card?.id as string,
+        kind: 'topup',
+        status: 'done',
+        amount: '10000000',
+        onCardAmount: '7750000',
+        feeDue: '150000',
+        feePaid: '150000',
+        network: 'tron',
+        paymentId: 'pay_st1',
+        payAddress: 'TKzxdSv2FZKQrEqkKVgp5DcwEXBEKMg2Ax',
+        payAmount: '10',
+        invoiceExpiresAt: new Date(T + 1800_000),
+      })
+      .returning();
+    const TX = `0x${'ab'.repeat(32)}` as const;
+    const OTHER = `0x${'cd'.repeat(32)}` as const;
+    const build = (hash: string, result: string | null, txHash: `0x${string}` | null) => ({
+      paymentId: pay?.id as string,
+      userOpHash: hash as `0x${string}`,
+      nonce: '0',
+      relayRequestId: `req_${hash.slice(-4)}`,
+      amountIn: '11330000',
+      fee: '150000',
+      result,
+      txHash,
+      createdAt: new Date(T),
+    });
+    // one build landed; a rebuild of the same nonce that never landed lists nothing
+    await t.db
+      .insert(cardPayOps)
+      .values([build(`0x${'e1'.repeat(32)}`, 'landed', TX), build(`0x${'e2'.repeat(32)}`, 'dead', null)]);
+    // the indexer saw the landed operation's USDC sends as plain sends (to the Relay depository); and one real send
+    const send = (txHash: string, logIndex: number, amount: string) => ({
+      chainId: 99901,
+      txHash,
+      logIndex,
+      accountId: a.id,
+      kind: 'pay_out',
+      counterparty: addr(0x4cd),
+      amount,
+      blockNumber: 10,
+      at: new Date(T + 5_000),
+    });
+    await t.db
+      .insert(accountTransfers)
+      .values([send(TX, 1, '11330000'), send(TX, 3, '150000'), send(OTHER, 0, '2000000')]);
+    const rows = await statementRows(a.id, new Date(T - 60_000), new Date(T + 3600_000));
+    expect(rows.map((r) => [r.kind, r.raw])).toEqual([
+      ['card_topup', -10_000_000n],
+      ['card_pay_fee', -150_000n],
+      ['relay_fee', -1_330_000n],
+      ['pay_out', -2_000_000n],
+    ]);
+    expect(rows.filter((r) => r.ref.includes(TX))).toHaveLength(3);
+    expect(rows.find((r) => r.kind === 'card_topup')?.status).toBe('done');
   });
 });

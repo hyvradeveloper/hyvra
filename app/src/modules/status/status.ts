@@ -2,7 +2,15 @@ import { and, count, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import { type Address, erc20Abi, getAddress } from 'viem';
 import { config } from '../../config';
 import { db } from '../../db/client';
-import { epochRoutes, epochs, floats, reloadOrders, sponsorBudget } from '../../db/schema';
+import {
+  CARD_PAYMENT_STATUSES,
+  cardPayments,
+  epochRoutes,
+  epochs,
+  floats,
+  reloadOrders,
+  sponsorBudget,
+} from '../../db/schema';
 import { contractAddresses } from '../../lib/contracts';
 import { publicClient } from '../../lib/viem';
 import { defaultLimits, utcDay } from '../accounts/sponsor';
@@ -22,6 +30,8 @@ export type PublicStatus = {
   sponsor: { leftToday: string };
   /** BACKLOG 111: izipay invoices sent through Relay and not yet settled (count and USDC in, micros). */
   relayPayments: { inFlight: number; usdcIn: string };
+  /** Issue fee step 11: direct card payments (issue and top-up) by state, counts only. */
+  cardPayments: Record<(typeof CARD_PAYMENT_STATUSES)[number], number>;
   /**
    * F12: the card geofence. Off (missing, unreadable or stale country database) means the country of a card order is
    * unknown; with cardsFailClosed every card order is then refused.
@@ -161,6 +171,13 @@ async function build(now: Date): Promise<PublicStatus> {
     postedTx = r?.tx ?? null;
   }
   const [open] = await db.select({ n: count() }).from(reloadOrders).where(eq(reloadOrders.status, 'open'));
+  const payCounts = await db
+    .select({ status: cardPayments.status, n: count() })
+    .from(cardPayments)
+    .groupBy(cardPayments.status);
+  const cardPaymentCounts = Object.fromEntries(
+    CARD_PAYMENT_STATUSES.map((st) => [st, payCounts.find((r) => r.status === st)?.n ?? 0]),
+  ) as PublicStatus['cardPayments'];
   const lim = defaultLimits();
   const budgets = await db
     .select()
@@ -205,6 +222,7 @@ async function build(now: Date): Promise<PublicStatus> {
       inFlight: relayRows.length,
       usdcIn: relayRows.reduce((sum, r) => sum + BigInt(r.amountIn || '0'), 0n).toString(),
     },
+    cardPayments: cardPaymentCounts,
     escrow: {
       openOrders: open?.n ?? 0,
       openUsdc: (last.escrowUsdc?.value ?? 0n).toString(),

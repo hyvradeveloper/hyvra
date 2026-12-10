@@ -1,6 +1,6 @@
 import { and, asc, eq, gte, lt, lte } from 'drizzle-orm';
 import { db } from '../../db/client';
-import { cardBalances, cardOperations, cards, cardTxns, reloadOrders } from '../../db/schema';
+import { cardBalances, cardOperations, cardPayments, cards, cardTxns, reloadOrders } from '../../db/schema';
 import type { Tx } from '../../db/types';
 import { rewardSettings } from './tiers';
 import type { EpochWindow, SpendMethod } from './types';
@@ -188,7 +188,24 @@ export async function cardSpend(
         lt(cardOperations.updatedAt, w.end),
       ),
     );
-  const reloads = rl.map((r) => ({ at: r.at, amount: BigInt(r.amount) }));
+  // issue fee step 11: a completed direct top-up (paid from the account through Relay) loaded its on-card amount at
+  // its done time
+  const direct = await q
+    .select({ at: cardPayments.doneAt, amount: cardPayments.onCardAmount })
+    .from(cardPayments)
+    .where(
+      and(
+        eq(cardPayments.cardId, cardId),
+        eq(cardPayments.kind, 'topup'),
+        eq(cardPayments.status, 'done'),
+        gte(cardPayments.doneAt, w.start),
+        lt(cardPayments.doneAt, w.end),
+      ),
+    );
+  const reloads = [
+    ...rl.map((r) => ({ at: r.at, amount: BigInt(r.amount) })),
+    ...direct.flatMap((d) => (d.at && d.amount !== null ? [{ at: d.at, amount: BigInt(d.amount) }] : [])),
+  ];
   return { micros: afterCarry(spentReloadFallback(balances, reloads), carry), method: 'spent_reload' };
 }
 

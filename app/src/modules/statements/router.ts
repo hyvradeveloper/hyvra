@@ -34,6 +34,10 @@ const TITLE: Record<RawRow['kind'], string> = {
   pay_in: 'Payment received',
   pay_out: 'Payment sent',
   fund_in: 'Funds added',
+  card_issue: 'Card issue (izipay)',
+  card_topup: 'Card top-up (izipay)',
+  relay_fee: 'Relay bridge fee',
+  card_pay_fee: 'Hyvra fee',
 };
 const CATEGORY: Record<RawRow['kind'], string> = {
   reload: 'Card reload',
@@ -47,6 +51,10 @@ const CATEGORY: Record<RawRow['kind'], string> = {
   pay_in: 'Payment',
   pay_out: 'Payment',
   fund_in: 'Funding',
+  card_issue: 'Card',
+  card_topup: 'Card',
+  relay_fee: 'Card',
+  card_pay_fee: 'Card',
 };
 const STATUS: Record<string, string> = {
   filled: 'Completed',
@@ -58,6 +66,12 @@ const STATUS: Record<string, string> = {
   pending: 'Pending',
   posted: 'Claimable',
   refunded: 'Refunded',
+  // direct card payments (issue fee step 11)
+  done: 'Completed',
+  deposited: 'Pending',
+  processing: 'Pending',
+  invoiced: 'Pending',
+  review: 'Pending',
 };
 
 /** The site's activity row (web/src/lib/api/types.ts StatementRow), newest first, plus the statement fields. */

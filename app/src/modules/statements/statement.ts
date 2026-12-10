@@ -1,8 +1,17 @@
 import { and, eq, gte, lt } from 'drizzle-orm';
 import { formatUnits } from 'viem';
 import { db } from '../../db/client';
-import { accountTransfers, cards, cardTxns, reloadOrders, rewardLeaves } from '../../db/schema';
+import {
+  accountTransfers,
+  cardPayments,
+  cardPayOps,
+  cards,
+  cardTxns,
+  reloadOrders,
+  rewardLeaves,
+} from '../../db/schema';
 import { AppError } from '../../lib/errors';
+import { invoiceMicros } from '../cards/pay';
 import { DEADLINE_SEC } from '../reload/quote';
 import { windowFor } from '../rewards/engine';
 
@@ -18,6 +27,11 @@ export const STATEMENT_KINDS = [
   'pay_in',
   'pay_out',
   'fund_in',
+  // issue fee step 11: a card issue or top-up paid from the account through Relay, its Relay fee and Hyvra fee
+  'card_issue',
+  'card_topup',
+  'relay_fee',
+  'card_pay_fee',
 ] as const;
 export type StatementKind = (typeof STATEMENT_KINDS)[number];
 export type StatementRow = {
@@ -187,6 +201,42 @@ export async function statementRows(accountId: string, from: Date, to: Date): Pr
     });
   }
 
+  // issue fee step 11: each direct card payment once, at its landed build: the izipay amount, the Relay fee and the
+  // Hyvra fee. The same transaction's USDC sends are not listed again as plain sends.
+  const direct = await db
+    .select({ p: cardPayments, o: cardPayOps })
+    .from(cardPayOps)
+    .innerJoin(cardPayments, eq(cardPayments.id, cardPayOps.paymentId))
+    .where(
+      and(
+        eq(cardPayments.accountId, accountId),
+        eq(cardPayOps.result, 'landed'),
+        gte(cardPayOps.createdAt, from),
+        lt(cardPayOps.createdAt, to),
+      ),
+    )
+    .limit(cap);
+  const paidTx = new Set<string>();
+  for (const { p, o } of direct) {
+    const tx = (o.txHash ?? '').toLowerCase();
+    if (tx) paidTx.add(tx);
+    const at = o.createdAt.toISOString();
+    const amountIn = BigInt(o.amountIn);
+    const owed = invoiceMicros(p);
+    const izipay = owed < amountIn ? owed : amountIn;
+    const base = { at, decimals: 6, asset: 'USDC', status: p.status };
+    push({
+      ...base,
+      kind: p.kind === 'issue' ? 'card_issue' : 'card_topup',
+      raw: -izipay,
+      ref: `card_pay:${p.id}:${tx}`,
+    });
+    if (amountIn > izipay)
+      push({ ...base, kind: 'relay_fee', raw: -(amountIn - izipay), ref: `relay_fee:${p.id}:${tx}` });
+    const fee = BigInt(o.fee);
+    if (fee > 0n) push({ ...base, kind: 'card_pay_fee', raw: -fee, ref: `card_pay_fee:${p.id}:${tx}` });
+  }
+
   const transfers = await db
     .select()
     .from(accountTransfers)
@@ -198,7 +248,8 @@ export async function statementRows(accountId: string, from: Date, to: Date): Pr
       ),
     )
     .limit(cap);
-  for (const x of transfers)
+  for (const x of transfers) {
+    if (x.kind === 'pay_out' && paidTx.has(x.txHash.toLowerCase())) continue;
     push({
       at: x.at.toISOString(),
       kind: x.kind as StatementKind,
@@ -208,6 +259,7 @@ export async function statementRows(accountId: string, from: Date, to: Date): Pr
       ref: `${x.txHash}:${x.logIndex}`,
       status: 'confirmed',
     });
+  }
 
   return sortRows(rows);
 }
