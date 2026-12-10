@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { eq, like } from 'drizzle-orm';
+import { and, eq, like, sql } from 'drizzle-orm';
 import { type Address, createWalletClient, custom, erc20Abi, getAddress, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { secrets } from '../../config';
@@ -377,6 +377,12 @@ export async function payInvoice(
 
 /** Relay invoice payments sent and not yet settled (status page line, BACKLOG 111 rule 4). */
 export async function relayPaymentsInFlight(): Promise<PayState[]> {
-  const rows = await db.select().from(kv).where(like(kv.key, 'relay:pay:%')).limit(500);
+  // F10: the status filter runs in the query (settled rows are never deleted, so a bare limit would drop live ones)
+  const rows = await db
+    .select()
+    .from(kv)
+    .where(and(like(kv.key, 'relay:pay:%'), sql`${kv.value}->>'status' in ('sending', 'sent')`))
+    .orderBy(kv.key)
+    .limit(500);
   return rows.map((r) => r.value as PayState).filter((s) => s.status === 'sending' || s.status === 'sent');
 }

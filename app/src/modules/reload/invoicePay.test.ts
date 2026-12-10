@@ -745,3 +745,20 @@ describe('F9 (move2 review): an izipay on-card amount below the quote is never p
     setAdapter(undefined);
   });
 });
+
+describe('F10 (move2 review): the in-flight count filters on status in the query', () => {
+  test('F10: a sent payment is listed after more than 500 settled ones', async () => {
+    const settled = Array.from({ length: 600 }, (_, i) => ({
+      key: payStateKey(`old_${i}`),
+      value: { status: 'success', paymentId: `old_${i}` },
+    }));
+    await t.db.insert(kv).values(settled);
+    await t.db
+      .insert(kv)
+      .values({ key: payStateKey('live_1'), value: { status: 'sent', paymentId: 'live_1' } });
+    await t.db
+      .insert(kv)
+      .values({ key: 'relay:payx', value: { status: 'sent', paymentId: 'not_a_payment' } });
+    expect((await relayPaymentsInFlight()).map((s) => s.paymentId)).toEqual(['live_1']);
+  });
+});
