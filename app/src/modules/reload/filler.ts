@@ -123,6 +123,23 @@ async function floatLoss(order: EscrowOrder, orderId: bigint, op: OpRow, provide
   );
 }
 
+/**
+ * The fill's kill switches (todo 16, R12): a frozen card or account, mock in production, live writes off, or a risk
+ * refusal. Checked before the first supplier call and again before a resumed invoice payment (F8). Null: go on.
+ */
+async function killSwitch(
+  card: typeof cards.$inferSelect,
+  acct: typeof accounts.$inferSelect,
+  amount: bigint,
+): Promise<string | null> {
+  if (card.status === 'frozen' || acct.frozen) return 'frozen';
+  if (mockInProduction()) return 'mock_in_production';
+  // R12: live writes off refuses before any supplier I/O
+  if (liveWritesBlocked()) return 'live_writes_off';
+  if (!(await fillerDeps.allowReload(card.accountId, amount))) return 'risk';
+  return null;
+}
+
 /** R8: never with less than FILL_MIN_REMAINING_SEC left; R9: chain read before every step; R10: late credit. */
 export async function fillOne(orderId: bigint): Promise<FillResult> {
   const e = fillerDeps.escrow();
@@ -169,11 +186,8 @@ async function fillLocked(e: Escrow, orderId: bigint): Promise<FillResult> {
   }
   if (!op) return 'skipped';
   if (!op.providerTxnId) {
-    if (card.status === 'frozen' || acct.frozen) return skip(orderId, 'frozen', op.id);
-    if (mockInProduction()) return skip(orderId, 'mock_in_production', op.id);
-    // R12: live writes off refuses before any supplier I/O
-    if (liveWritesBlocked()) return skip(orderId, 'live_writes_off', op.id);
-    if (!(await fillerDeps.allowReload(card.accountId, order.amount))) return skip(orderId, 'risk', op.id);
+    const refused = await killSwitch(card, acct, order.amount);
+    if (refused) return skip(orderId, refused, op.id);
     // BACKLOG 111: the settlement wallet must be able to pay the invoice through Relay (never the izipay balance)
     const ready = await payerReady(order.amount);
     if (!ready.ok) {
@@ -230,7 +244,13 @@ async function fillLocked(e: Escrow, orderId: bigint): Promise<FillResult> {
     // a crash after the top-up request: pay (or keep waiting on) the same invoice, never a second one
     const raw = state === 'pending' ? await getRedis().get(invoiceKey(providerRef)) : null;
     if (raw) {
-      const refused = await payTopup(e, orderId, JSON.parse(raw) as StoredInvoice, order, op.id);
+      const invoice = JSON.parse(raw) as StoredInvoice;
+      // F8: an invoice not paid yet passes the kill switches again (they may have changed since the first pass)
+      if (!(await payStateOf(invoice.paymentId))) {
+        const stop = await killSwitch(card, acct, order.amount);
+        if (stop) return skip(orderId, stop, op.id);
+      }
+      const refused = await payTopup(e, orderId, invoice, order, op.id);
       if (refused) return refused;
     }
   }

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:tes
 import { eq } from 'drizzle-orm';
 import { encodeFunctionData, erc20Abi, type Hex, parseAbi } from 'viem';
 import { setupTestDb, type TestDb } from '../../../test/db-setup';
-import { cardOperations, cards, kv, riskEvents } from '../../db/schema';
+import { accounts, cardOperations, cards, kv, riskEvents } from '../../db/schema';
 import { alertSettings } from '../../lib/alerts';
 import { closeRedis, getRedis } from '../../lib/redis';
 import { type CardAdapter, mockAdapter, setAdapter } from '../cards/adapter';
@@ -663,5 +663,42 @@ describe('F2 + F21 (move2 review): settlement key payments are serialised and fa
     };
     expect(await code(pay(tronInvoice({ paymentId: 'pay_t2' })))).toBe('PAY_OUTCOME_UNKNOWN');
     expect((await payStateOf('pay_t2'))?.status).toBe('sending');
+  });
+});
+
+describe('F8 (move2 review): kill switches are re-checked before a resumed payment', () => {
+  async function unpaidResume() {
+    const o = await liveOrder();
+    fillerDeps.sleep = async () => {
+      o.f.state.now += 100n; // izipay never credits: the poll ends at deadline - 120 s
+    };
+    // the first attempt stops before any pay state (short quote); the invoice is kept for a resume
+    nextIn = 20_000_001n;
+    expect(await fillOne(o.id)).toBe('skipped');
+    nextIn = 19_700_000n;
+    return o;
+  }
+  const lastError = async () => (await t.db.select().from(cardOperations))[0]?.error;
+
+  test('F8: a frozen account is not paid on resume', async () => {
+    const o = await unpaidResume();
+    await t.db.update(accounts).set({ frozen: true }).where(eq(accounts.id, o.s.accountId));
+    expect(await fillOne(o.id)).toBe('skipped');
+    expect(sends).toHaveLength(0);
+    expect(await lastError()).toBe('frozen');
+    setAdapter(undefined);
+  });
+
+  test('F8: live writes turned off, or a risk refusal, stop a resumed payment', async () => {
+    const o = await unpaidResume();
+    cardSettings.liveWrites = false;
+    expect(await fillOne(o.id)).toBe('skipped');
+    expect(await lastError()).toBe('live_writes_off');
+    cardSettings.liveWrites = true;
+    fillerDeps.allowReload = async () => false;
+    expect(await fillOne(o.id)).toBe('skipped');
+    expect(await lastError()).toBe('risk');
+    expect(sends).toHaveLength(0);
+    setAdapter(undefined);
   });
 });
