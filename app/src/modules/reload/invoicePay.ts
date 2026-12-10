@@ -151,24 +151,48 @@ const DEFINITE_REJECT =
  * two payments. Renewed while `fn` runs; a wait past `waitMs` refuses with PAYER_BUSY (nothing sent).
  */
 export const SETTLEMENT_LOCK_KEY = 'reload:settlement:pay-lock';
-const LOCK_TTL_MS = 60_000;
+/** Lock timing (tests shrink it). A send step starts only while the lock is surely held for `marginMs` more. */
+export const settlementLockSettings = { ttlMs: 60_000, marginMs: 5_000 };
 const RELEASE_LUA = `if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end`;
 const RENEW_LUA = `if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('pexpire', KEYS[1], ARGV[2]) else return 0 end`;
+/**
+ * money re-review (1): this process's hold on the lock. A renewal that fails (Redis down past the TTL) or finds the
+ * key gone marks it lost, and sendQuote refuses to sign the next step: no nonce or allowance race after a lapse.
+ */
+let held: { token: string; validUntil: number; lost: boolean } | null = null;
+export function settlementLockLapsed(now = Date.now()): boolean {
+  return !!held && (held.lost || now + settlementLockSettings.marginMs >= held.validUntil);
+}
 export async function withSettlementLock<T>(fn: () => Promise<T>, waitMs: number): Promise<T> {
   const redis = getRedis();
   const token = randomUUID();
+  const { ttlMs } = settlementLockSettings;
   const until = Date.now() + Math.max(0, waitMs);
-  while ((await redis.set(SETTLEMENT_LOCK_KEY, token, 'PX', LOCK_TTL_MS, 'NX')) !== 'OK') {
+  for (;;) {
+    const at = Date.now();
+    if ((await redis.set(SETTLEMENT_LOCK_KEY, token, 'PX', ttlMs, 'NX')) === 'OK') {
+      held = { token, validUntil: at + ttlMs, lost: false };
+      break;
+    }
     if (Date.now() >= until) throw new PayError('PAYER_BUSY');
     await new Promise((r) => setTimeout(r, 50));
   }
+  const mine = held;
   const timer = setInterval(() => {
-    redis.eval(RENEW_LUA, 1, SETTLEMENT_LOCK_KEY, token, String(LOCK_TTL_MS)).catch(() => {});
-  }, LOCK_TTL_MS / 4);
+    const at = Date.now();
+    redis
+      .eval(RENEW_LUA, 1, SETTLEMENT_LOCK_KEY, token, String(ttlMs))
+      .then((r) => {
+        if (Number(r) === 1) mine.validUntil = at + ttlMs;
+        else mine.lost = true;
+      })
+      .catch(() => {}); // validUntil runs out on its own
+  }, ttlMs / 4);
   try {
     return await fn();
   } finally {
     clearInterval(timer);
+    if (held === mine) held = null;
     await redis.eval(RELEASE_LUA, 1, SETTLEMENT_LOCK_KEY, token).catch(() => {});
   }
 }
@@ -180,6 +204,8 @@ async function sendQuote(q: RelayQuote, canPay?: CanPay): Promise<Hex[]> {
     const isDeposit = tx.to.toLowerCase() !== usdc;
     // F3: the approve can take minutes to mine; never send the deposit once the pay window has closed
     if (isDeposit && !(await stillInWindow(canPay))) throw new PaySendError(false, true);
+    // money re-review (1): the settlement lock lapsed (renewal failed): send nothing more in this payment
+    if (settlementLockLapsed()) throw new PaySendError(false);
     // nothing broadcast yet: a failure to build or sign (gas estimate included) moved no funds
     let raw: Hex;
     try {

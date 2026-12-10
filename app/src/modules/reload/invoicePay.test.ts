@@ -26,7 +26,9 @@ import {
   payStateKey,
   payStateOf,
   relayPaymentsInFlight,
+  SETTLEMENT_LOCK_KEY,
   sendDeps,
+  settlementLockSettings,
   withSettlementLock,
 } from './invoicePay';
 import { planDeps, planForOrder, reloadPlan, rememberPlan } from './plan';
@@ -634,6 +636,29 @@ describe('F2 + F21 (move2 review): settlement key payments are serialised and fa
     await held;
     await p;
     expect(sends).toHaveLength(1);
+  });
+
+  test('money re-review (1): a lapsed settlement lock (renewal finds it gone) sends no deposit', async () => {
+    const savedLock = { ...settlementLockSettings };
+    Object.assign(settlementLockSettings, { ttlMs: 200, marginMs: 20 });
+    try {
+      const sent = chainSend({
+        receipt: async (h: Hex) => {
+          if (h.startsWith('0xa1')) {
+            // a slow approve: the lock lapses meanwhile and another process takes it
+            await getRedis().set(SETTLEMENT_LOCK_KEY, 'someone-else', 'PX', 5_000);
+            await new Promise((r) => setTimeout(r, 120));
+          }
+          return 'success' as const;
+        },
+      });
+      expect(await code(pay())).toBe('RELAY_FAILED');
+      expect(sent).toEqual(['approve']);
+      expect(await getRedis().get(SETTLEMENT_LOCK_KEY)).toBe('someone-else'); // never released by the loser
+    } finally {
+      Object.assign(settlementLockSettings, savedLock);
+      await getRedis().del(SETTLEMENT_LOCK_KEY);
+    }
   });
 
   test('F2: a mined reverted deposit is a definite failure, not an unknown outcome', async () => {
