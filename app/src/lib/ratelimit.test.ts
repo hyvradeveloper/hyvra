@@ -66,14 +66,26 @@ describe('L-2: clientIp', () => {
     }) as unknown as Context;
   const spoof = { 'cf-connecting-ip': '1.2.3.4', 'x-forwarded-for': '5.6.7.8' };
 
-  test('proxy headers are believed from the local tunnel, direct or over the Docker bridge', () => {
-    expect(clientIp(ctx(spoof, '127.0.0.1'))).toBe('1.2.3.4');
-    expect(clientIp(ctx(spoof, '172.18.0.1'))).toBe('1.2.3.4');
-    expect(clientIp(ctx({ 'x-forwarded-for': '5.6.7.8, 9.9.9.9' }, '::1'))).toBe('5.6.7.8');
+  test('F11/F24: only X-Forwarded-For from a loopback proxy (Caddy) is believed, its last hop', () => {
+    expect(clientIp(ctx({ 'x-forwarded-for': '5.6.7.8' }, '127.0.0.1'))).toBe('5.6.7.8');
+    expect(clientIp(ctx({ 'x-forwarded-for': '5.6.7.8' }, '::ffff:127.0.0.1'))).toBe('5.6.7.8');
+    // a client-sent X-Forwarded-For that a proxy appended to: the hop the proxy saw, never the client's own claim
+    expect(clientIp(ctx({ 'x-forwarded-for': '5.6.7.8, 9.9.9.9' }, '::1'))).toBe('9.9.9.9');
+  });
+  test('F11/F24: a spoofed CF-Connecting-IP or True-Client-IP from a loopback peer changes nothing', () => {
+    const real = clientIp(ctx({ 'x-forwarded-for': '5.6.7.8' }, '127.0.0.1'));
+    for (const h of ['cf-connecting-ip', 'true-client-ip']) {
+      expect(clientIp(ctx({ [h]: '1.2.3.4', 'x-forwarded-for': '5.6.7.8' }, '127.0.0.1'))).toBe(real);
+      // without X-Forwarded-For the loopback peer itself, never the header
+      expect(clientIp(ctx({ [h]: '1.2.3.4' }, '127.0.0.1'))).toBe('127.0.0.1');
+    }
   });
   test('a client reaching the origin directly cannot pick its own bucket', () => {
     expect(clientIp(ctx(spoof, '203.0.113.9'))).toBe('203.0.113.9');
     expect(clientIp(ctx(spoof, '172.32.0.1'))).toBe('172.32.0.1');
+    // F11: a private but not loopback peer (another host on the network, the Docker bridge) is not our proxy
+    expect(clientIp(ctx(spoof, '172.18.0.1'))).toBe('172.18.0.1');
+    expect(clientIp(ctx(spoof, '10.0.0.5'))).toBe('10.0.0.5');
   });
   test('TRUST_PROXY=false ignores the headers from any peer', () => {
     proxySettings.trust = false;

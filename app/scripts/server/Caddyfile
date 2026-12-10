@@ -4,10 +4,14 @@
 # which adds "import /etc/caddy/hyvra-api.caddy" to /etc/caddy/Caddyfile, validates and reloads Caddy.
 api.get-hyvra.com {
 	encode zstd gzip
-	# the API sees the client address in X-Forwarded-For (TRUST_PROXY=true in /etc/hyvra/api.env)
+	# F11/F24: the API reads the client address only from X-Forwarded-For on a loopback peer (TRUST_PROXY=true in
+	# /etc/hyvra/api.env). With no trusted_proxies Caddy REPLACES a client-sent X-Forwarded-For with the address it saw:
+	# never touch that header here (a delete runs after Caddy writes it and leaves the API with none). DNS only, no
+	# Cloudflare in front: a CF-Connecting-IP, True-Client-IP or CF-IPCountry header is the client's own, so drop them.
 	reverse_proxy 127.0.0.1:8080 {
-		header_up -X-Forwarded-For
-		header_up X-Forwarded-For {remote_host}
+		header_up -CF-Connecting-IP
+		header_up -True-Client-IP
+		header_up -CF-IPCountry
 		health_uri /health
 		health_interval 30s
 		health_timeout 5s

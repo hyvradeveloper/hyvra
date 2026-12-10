@@ -63,24 +63,20 @@ export function rateLimit(opts: RateLimitOptions): MiddlewareHandler<Env> {
   };
 }
 
-/** Loopback or a private range: the local tunnel, directly or through the Docker bridge. */
-export function isPrivatePeer(ip: string): boolean {
+/** Loopback only: the proxy in front of the API is Caddy on the same host (F11). A private range is another host. */
+export function isLoopbackPeer(ip: string): boolean {
   const v4 = ip.replace(/^::ffff:/i, '');
-  return (
-    ip === '::1' ||
-    /^f[cd]/i.test(ip) ||
-    /^(127|10)\./.test(v4) ||
-    /^192\.168\./.test(v4) ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(v4)
-  );
+  return ip === '::1' || /^127\./.test(v4);
 }
 
 export const proxySettings = { trust: config.TRUST_PROXY };
 
 /**
- * The client's IP. Proxy headers are only believed from a peer that can be our own proxy: anyone reaching the
- * origin directly could otherwise pick their own rate-limit bucket. Without a socket address (tests calling the
- * app directly) there is no peer to distrust.
+ * The client's IP. F11/F24: a proxy header is only believed from a loopback peer (Caddy on this host, which replaces
+ * any client-sent X-Forwarded-For with the address it saw and strips CF-Connecting-IP and True-Client-IP), and only
+ * X-Forwarded-For, its last hop (the one our proxy wrote). CF-Connecting-IP and True-Client-IP are never read: no
+ * Cloudflare sits in front of the API (DNS only), so any value in them is the client's own. Without a socket address
+ * (tests calling the app directly) there is no peer to distrust.
  */
 export function clientIp(c: Context): string {
   let peer: string | undefined;
@@ -89,10 +85,8 @@ export function clientIp(c: Context): string {
   } catch {
     peer = undefined;
   }
-  if (proxySettings.trust && (!peer || isPrivatePeer(peer))) {
-    const cf = c.req.header('cf-connecting-ip')?.trim();
-    if (cf) return cf;
-    const xff = c.req.header('x-forwarded-for')?.split(',')[0]?.trim();
+  if (proxySettings.trust && (!peer || isLoopbackPeer(peer))) {
+    const xff = c.req.header('x-forwarded-for')?.split(',').pop()?.trim();
     if (xff) return xff;
   }
   return peer ?? 'unknown';
