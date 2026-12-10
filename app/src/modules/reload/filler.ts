@@ -8,7 +8,7 @@ import { logger } from '../../lib/logger';
 import { getRedis } from '../../lib/redis';
 import { adapter, IZIPAY_MIN_TOPUP_MICROS, type ReloadState, type StoredInvoice } from '../cards/adapter';
 import { supplierFeeOf } from '../cards/fees';
-import { liveWritesBlocked, mockInProduction } from '../cards/settings';
+import { liveWritesBlocked, mockInProduction, sandboxInProduction } from '../cards/settings';
 import { allowFill } from '../risk';
 import { type Escrow, type EscrowOrder, escrow, FILLED, OPEN, REFUNDED } from './escrow';
 import { PayError, payDeps, payerReady, payInvoice, payStateOf, SENT_PAY_STATES } from './invoicePay';
@@ -125,8 +125,8 @@ async function floatLoss(order: EscrowOrder, orderId: bigint, op: OpRow, provide
 }
 
 /**
- * The fill's kill switches (todo 16, R12): a frozen card or account, mock in production, live writes off, or a risk
- * refusal. Checked before the first supplier call and again before a resumed invoice payment (F8). Null: go on.
+ * The fill's kill switches (todo 16, R12): a frozen card or account, mock or a sandbox key in production (F4, F26), live
+ * writes off, or a risk refusal. Checked before the first supplier call and again before a resumed invoice payment (F8). Null: go on.
  */
 async function killSwitch(
   card: typeof cards.$inferSelect,
@@ -135,6 +135,8 @@ async function killSwitch(
 ): Promise<string | null> {
   if (card.status === 'frozen' || acct.frozen) return 'frozen';
   if (mockInProduction()) return 'mock_in_production';
+  // F4 + F26: a sandbox key is paid from fake balance while the escrow holds real USDC
+  if (sandboxInProduction()) return 'sandbox_in_production';
   // R12: live writes off refuses before any supplier I/O
   if (liveWritesBlocked()) return 'live_writes_off';
   if (!(await fillerDeps.allowReload(card.accountId, amount))) return 'risk';

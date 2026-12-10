@@ -5,6 +5,7 @@ import { cardOperations, reloadOrders, riskEvents } from '../../db/schema';
 import { alertSettings } from '../../lib/alerts';
 import { closeRedis, getRedis } from '../../lib/redis';
 import { mockAdapter, mockControl, mockSettle, setAdapter } from '../cards/adapter';
+import { cardSettings } from '../cards/settings';
 import { clearCardKeys, fakeEscrow, resetCardSettings, seedCard } from '../cards/testkit';
 import { fillerDeps, fillOne, fillPass, lateCreditPass } from './filler';
 
@@ -188,5 +189,20 @@ describe('filler', () => {
     expect(mockControl.credits).toBe(0);
     const [op] = await t.db.select().from(cardOperations);
     expect(op?.error).toBe('frozen');
+  });
+
+  test('a sandbox izipay key in production is skipped before any supplier call and refunds (F4, F26)', async () => {
+    const { id } = await cardWithOrder();
+    Object.assign(cardSettings, {
+      mode: 'live',
+      liveWrites: true,
+      apiKey: 'izpk_test_x',
+      nodeEnv: 'production',
+    });
+    expect(await fillOne(id)).toBe('skipped');
+    expect(mockControl.credits).toBe(0);
+    expect(f.state.fills).toEqual([]);
+    const [op] = await t.db.select().from(cardOperations);
+    expect(op?.error).toBe('sandbox_in_production');
   });
 });
