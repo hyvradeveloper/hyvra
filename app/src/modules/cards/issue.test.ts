@@ -1,0 +1,201 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { eq } from 'drizzle-orm';
+import { encodeFunctionData, erc20Abi, type Hex, parseAbi } from 'viem';
+import { setupTestDb, type TestDb } from '../../../test/db-setup';
+import { signIn } from '../../api/testing';
+import { cards, kv } from '../../db/schema';
+import { alertSettings } from '../../lib/alerts';
+import { AppError } from '../../lib/errors';
+import { closeRedis, getRedis } from '../../lib/redis';
+import { payDeps, payStateKey } from '../reload/invoicePay';
+import { INVOICE_DEST, type InvoiceNetwork, type RelayQuote, type RelayRequestState, relaySettings } from '../relay/client';
+import { type CardAdapter, mockAdapter, setAdapter } from './adapter';
+import type { StoredInvoice } from './domain';
+import { ProviderError } from './provider';
+import { createCard, FALLBACK_MESSAGE } from './service';
+import { cardSettings, sandboxInProduction } from './settings';
+import { clearCardKeys, FAKE_SETTLEMENT, resetCardSettings } from './testkit';
+
+// move2 review 2026-12-10 (cards lane): live card issue guards. izipay, Relay and the chain are fakes: no network, no
+// keys, nothing broadcast. Every id, address and key below is a FAKE test value.
+
+const BSC_ADDR = '0x1234567890abcdef1234567890abcdef12345678';
+const DEPOSITORY = '0x4cd00e387622c35bddb9b4c962c136462338bc31';
+const ORDER_ID = `0x${'ab'.repeat(32)}` as Hex;
+const REQUEST_ID = `0x${'cd'.repeat(32)}`;
+
+/** A Relay EXACT_OUTPUT quote in the live shape (same as reload/invoicePay.test.ts). */
+function relayQuote(p: { network: InvoiceNetwork; recipient: string; outUnits: bigint; amountIn: bigint }): RelayQuote {
+  const dest = INVOICE_DEST[p.network];
+  const usdc = relaySettings.usdc;
+  const approve = encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [DEPOSITORY as Hex, p.amountIn] });
+  const deposit = encodeFunctionData({
+    abi: parseAbi(['function depositErc20(address depositor, address token, uint256 amount, bytes32 id)']),
+    functionName: 'depositErc20',
+    args: [FAKE_SETTLEMENT, usdc as Hex, p.amountIn, ORDER_ID],
+  });
+  const item = (to: string, data: string) => ({ data: { to, data, value: '0', chainId: 99901 } });
+  return {
+    steps: [
+      { id: 'approve', kind: 'transaction', requestId: REQUEST_ID, items: [item(usdc, approve)] },
+      { id: 'deposit', kind: 'transaction', requestId: REQUEST_ID, items: [item(DEPOSITORY, deposit)] },
+    ],
+    fees: {},
+    details: {
+      recipient: p.recipient,
+      currencyIn: { amount: p.amountIn.toString() },
+      currencyOut: { amount: p.outUnits.toString() },
+    },
+    protocol: {
+      v2: {
+        orderId: ORDER_ID,
+        hubType: 'onchain',
+        orderData: {
+          inputs: [
+            {
+              payment: { chainId: 'elysium', currency: usdc, amount: p.amountIn.toString() },
+              refunds: [
+                { chainId: 'elysium', recipient: FAKE_SETTLEMENT, currency: usdc },
+                { chainId: dest.relayChain, recipient: p.recipient, currency: dest.currency },
+              ],
+            },
+          ],
+          output: {
+            chainId: dest.relayChain,
+            payments: [{ recipient: p.recipient, currency: dest.currency, minimumAmount: p.outUnits.toString() }],
+            calls: [],
+          },
+        },
+        paymentDetails: { chainId: 'elysium', depository: DEPOSITORY, currency: usdc, amount: p.amountIn.toString() },
+      },
+    },
+  } as RelayQuote;
+}
+
+/** izipay live issue, idempotent per key: a new key opens a new pending card with its own BSC invoice. */
+type FakeCard = { id: string; type: string; paymentId: string; expiresAt: string; paid: boolean };
+const iz = {
+  issues: [] as { key: string; type: string }[],
+  byKey: new Map<string, FakeCard>(),
+  unavailable: new Set<string>(),
+  n: 0,
+};
+const fakeIzipay: CardAdapter = {
+  ...mockAdapter,
+  kind: 'izipay',
+  async createCard(_accountId, key, type = cardSettings.cardType) {
+    iz.issues.push({ key, type });
+    if (iz.unavailable.has(type)) throw new ProviderError('rejected', 'unavailable', 'CARD_TYPE_UNAVAILABLE');
+    let c = iz.byKey.get(key);
+    if (!c) {
+      iz.n++;
+      c = {
+        id: `card_fake_${iz.n}`,
+        type,
+        paymentId: `pay_fake_${iz.n}`,
+        expiresAt: new Date(clock + 20 * 60_000).toISOString(),
+        paid: false,
+      };
+      iz.byKey.set(key, c);
+    }
+    if (c.paid) return { providerCardId: c.id, last4: '7450', status: 'issued' };
+    const invoice: StoredInvoice = {
+      paymentId: c.paymentId,
+      payAddress: BSC_ADDR,
+      payAmount: '10',
+      payCurrency: 'usdtbsc',
+      network: 'bsc',
+      expiresAt: c.expiresAt,
+    };
+    return { providerCardId: c.id, last4: null, status: 'pending', invoice };
+  },
+};
+
+let t: TestDb;
+let clock = Date.parse('2027-01-01T12:00:00Z');
+let balance = 1_000_000_000n;
+let relayState: RelayRequestState = 'success';
+let sends = 0;
+const savedPay = { ...payDeps };
+const savedAlerts = { ...alertSettings };
+let alerts: string[] = [];
+
+beforeAll(async () => {
+  t = await setupTestDb();
+});
+beforeEach(async () => {
+  await t.reset();
+  await clearCardKeys();
+  resetCardSettings();
+  Object.assign(cardSettings, {
+    mode: 'live',
+    liveWrites: true,
+    apiKey: 'izpk_live_not_real',
+    cardholderEmail: 'cards@example.com',
+    cardType: 'mastercard_online',
+  });
+  iz.issues = [];
+  iz.byKey = new Map();
+  iz.unavailable = new Set();
+  clock = Date.parse('2027-01-01T12:00:00Z');
+  balance = 1_000_000_000n;
+  relayState = 'success';
+  sends = 0;
+  alerts = [];
+  setAdapter(fakeIzipay);
+  Object.assign(payDeps, savedPay, {
+    payerAddress: () => FAKE_SETTLEMENT,
+    settlement: async () => FAKE_SETTLEMENT,
+    usdcBalance: async () => balance,
+    quote: async (p: { recipient: string; network: InvoiceNetwork; outUnits: bigint }) =>
+      relayQuote({ ...p, amountIn: 10_500_000n }),
+    send: async () => {
+      sends++;
+      return ['0x01', '0x02'] as Hex[];
+    },
+    status: async () => relayState,
+    now: () => clock,
+    sleep: async () => {},
+    pollMs: 1,
+  });
+  Object.assign(alertSettings, {
+    url: 'https://alerts.example/hook',
+    fetch: async (_u: string, init: RequestInit) => {
+      alerts.push(String(JSON.parse(init.body as string).text));
+      return new Response('ok');
+    },
+  });
+});
+afterAll(async () => {
+  Object.assign(payDeps, savedPay);
+  Object.assign(alertSettings, savedAlerts);
+  setAdapter(undefined);
+  resetCardSettings();
+  await t.close();
+  await closeRedis();
+});
+
+const account = async () => (await signIn(t.db)).accountId as string;
+const refused = async (p: Promise<unknown>) => {
+  const e = await p.catch((x) => x);
+  expect(e).toBeInstanceOf(AppError);
+  return e as AppError;
+};
+const cardRows = () => t.db.select().from(cards);
+
+describe('F4 + F26: an izipay sandbox key in production', () => {
+  test('is reported by sandboxInProduction and refuses card issue before any supplier call', async () => {
+    const acct = await account();
+    Object.assign(cardSettings, { apiKey: 'izpk_test_not_real', nodeEnv: 'production' });
+    expect(sandboxInProduction()).toBe(true);
+    const e = await refused(createCard(acct));
+    expect(e.status).toBe(503);
+    expect(iz.issues).toHaveLength(0);
+    expect(await cardRows()).toHaveLength(0);
+    // outside production the sandbox keeps its confirm path; a live key in production is not sandbox
+    cardSettings.nodeEnv = 'test';
+    expect(sandboxInProduction()).toBe(false);
+    Object.assign(cardSettings, { apiKey: 'izpk_live_not_real', nodeEnv: 'production' });
+    expect(sandboxInProduction()).toBe(false);
+  });
+});

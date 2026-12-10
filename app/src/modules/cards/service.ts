@@ -11,7 +11,15 @@ import { allowCardOrder } from '../risk';
 import { APPLEPAY_TYPE, adapter, type CardCodes, type CardDetails } from './adapter';
 import { sha256 } from './domain';
 import { ProviderError } from './provider';
-import { assertWritesAllowed, cardRefOf, cardSettings, FROZEN_MESSAGE, providerScope } from './settings';
+import {
+  assertWritesAllowed,
+  cardRefOf,
+  cardSettings,
+  FROZEN_MESSAGE,
+  providerScope,
+  sandboxInProduction,
+  unavailable,
+} from './settings';
 
 export type CardRow = typeof cards.$inferSelect;
 export type CardView = {
@@ -82,6 +90,8 @@ export async function createCard(
     );
   // R12: live mode with writes off refuses before any I/O
   assertWritesAllowed();
+  // F4 + F26: a sandbox key in production never issues (fake-balance cards for real users)
+  if (cardSettings.mode === 'live' && sandboxInProduction()) throw unavailable();
   const lock = `cards:create:${accountId}`;
   if ((await getRedis().set(lock, '1', 'EX', 60, 'NX')) !== 'OK')
     throw new AppError('CONFLICT', 'Your card is being created. Try again in a moment.');

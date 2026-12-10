@@ -386,6 +386,9 @@ const envSchema = z
       !env.IZIPAY_BASE_URL.startsWith('https://')
     )
       ctx.addIssue({ code: 'custom', path: ['IZIPAY_BASE_URL'], message: 'https only' });
+    // F4 + F26 (move2 review): a sandbox key pays from fake balance while real escrow orders fill; never in production
+    if (env.IZIPAY_API_KEY.startsWith('izpk_test_'))
+      ctx.addIssue({ code: 'custom', path: ['IZIPAY_API_KEY'], message: 'sandbox key in production' });
     if (env.ROLE === 'api' && env.WEBAUTHN_VALIDATOR_ADDRESS === '') {
       ctx.addIssue({ code: 'custom', path: ['WEBAUTHN_VALIDATOR_ADDRESS'], message: 'required' });
     }

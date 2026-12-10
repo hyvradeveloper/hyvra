@@ -122,3 +122,42 @@ test('HYVR_TOKEN_ADDRESS is optional and validated', () => {
   expect(loadConfig({ HYVR_TOKEN_ADDRESS: addr }).config.HYVR_TOKEN_ADDRESS).toBe(addr);
   expect(() => loadConfig({ HYVR_TOKEN_ADDRESS: '0x123' })).toThrow(ConfigError);
 });
+
+// move2 review 2026-12-10: card supplier settings that must never reach production. Every key below is a FAKE value.
+const prod = {
+  NODE_ENV: 'production',
+  ROLE: 'api',
+  BUNDLER_MODE: 'pimlico',
+  PIMLICO_API_KEY: 'k',
+  WEBAUTHN_VALIDATOR_ADDRESS: '0x7ab16Ff354AcB328452F1D445b3Ddee9a91e9e69',
+  COOKIE_SECURE: 'true',
+  CORS_ORIGINS: 'https://hyvra.example',
+};
+const FAKE_SETTLEMENT_KEY = `0x${'11'.repeat(32)}`;
+const refusedNames = (env: Record<string, string>): string[] => {
+  try {
+    loadConfig(env);
+  } catch (e) {
+    expect(e).toBeInstanceOf(ConfigError);
+    for (const v of Object.values(env)) if (v.length > 8) expect((e as Error).message).not.toContain(v);
+    return (e as ConfigError).variables;
+  }
+  return [];
+};
+
+test('F4 + F26: production refuses an izipay sandbox key (izpk_test_) in any mode', () => {
+  const sandboxKey = 'izpk_test_fake_value_123';
+  expect(refusedNames({ ...prod, IZIPAY_API_KEY: sandboxKey })).toContain('IZIPAY_API_KEY');
+  expect(
+    refusedNames({
+      ...prod,
+      IZIPAY_MODE: 'live',
+      IZIPAY_API_KEY: sandboxKey,
+      IZIPAY_CARDHOLDER_EMAIL: 'cards@example.com',
+      SETTLEMENT_PRIVATE_KEY: FAKE_SETTLEMENT_KEY,
+    }),
+  ).toContain('IZIPAY_API_KEY');
+  // outside production the sandbox key stays usable (rehearsals, scripts/izipay-sandbox)
+  expect(loadConfig({ IZIPAY_MODE: 'live', IZIPAY_API_KEY: sandboxKey }).secrets.IZIPAY_API_KEY).toBe(sandboxKey);
+  expect(refusedNames({ ...prod, IZIPAY_API_KEY: 'izpk_live_fake_value_123' })).toEqual([]);
+});

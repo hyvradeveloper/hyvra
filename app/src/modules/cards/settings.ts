@@ -42,6 +42,12 @@ export const providerScope = () => `izipay:${cardSettings.mode}:${cardSettings.a
 export const liveWritesBlocked = () => cardSettings.mode === 'live' && !cardSettings.liveWrites;
 /** Mock mode is a stand-in supplier: in production it never moves user money (the filler skips, orders refund). */
 export const mockInProduction = () => cardSettings.mode === 'mock' && cardSettings.nodeEnv === 'production';
+/**
+ * F4 + F26 (move2 review): a sandbox key (izpk_test_) in production is paid from fake balance while real escrow orders
+ * would fill. Config refuses it at boot; this is the same rule at run time, so card issue and the filler (reload lane)
+ * skip like mockInProduction.
+ */
+export const sandboxInProduction = () => izipaySandbox() && cardSettings.nodeEnv === 'production';
 
 /** cardRef = keccak256(abi.encode("hyvra.card", providerScope, providerCardId)); bound on ReloadEscrow per account. */
 export function cardRefOf(providerCardId: string, scope = providerScope()): Hex {
@@ -58,14 +64,17 @@ let modeLogged = false;
 export function logProviderMode(): void {
   if (modeLogged) return;
   modeLogged = true;
+  const live = izipaySandbox() ? 'izipay live (SANDBOX key)' : 'izipay live';
   const line =
     cardSettings.mode === 'mock'
       ? 'izipay mock'
       : cardSettings.liveWrites
-        ? 'izipay live, writes enabled'
-        : 'izipay live, writes disabled';
+        ? `${live}, writes enabled`
+        : `${live}, writes disabled`;
   if (mockInProduction())
     logger.warn('izipay mock in production: the filler never fills, every reload refunds');
+  else if (cardSettings.mode === 'live' && sandboxInProduction())
+    logger.error('izipay sandbox key in production: card issue is refused and the filler must skip');
   else logger.info(line);
 }
 
