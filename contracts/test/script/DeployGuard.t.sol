@@ -30,8 +30,9 @@ library DeployGuardVm {
     }
 }
 
-/// @notice R1, R2. The four named tests call the rule with explicit inputs (forge runs tests in parallel and the
-///         process env is shared); test_CheckReadsEnvAndChainId is the only test that sets the env vars.
+/// @notice R1, R2. Every test here calls the rule with explicit inputs (forge runs tests in parallel and the process
+///         env is shared); the env-reading check() is tested in ScriptEnv.t.sol, the only test that sets env vars
+///         (BACKLOG 88).
 contract DeployGuardTest is Test {
     GuardHarness internal h;
 
@@ -85,38 +86,6 @@ contract DeployGuardTest is Test {
         // FORK other than exactly "1" is not fork mode: the normal arming rule applies
         vm.expectRevert(bytes("refused: set ALLOW_BROADCAST=1 to deploy to a real chain"));
         h.decideRpc(99901, "true", true, "", "");
-    }
-
-    /// @dev check() reads block.chainid and the process env.
-    function test_CheckReadsEnvAndChainId() public {
-        vm.setEnv("FORK", "");
-        vm.setEnv("ALLOW_BROADCAST", "");
-        vm.setEnv("ALLOW_MAINNET", "");
-        vm.chainId(31337);
-        h.check();
-        vm.chainId(99901);
-        vm.expectRevert(bytes("refused: set ALLOW_BROADCAST=1 to deploy to a real chain"));
-        h.check();
-        vm.setEnv("ALLOW_BROADCAST", "1");
-        vm.expectRevert(bytes("refused: set ALLOW_MAINNET=1 to deploy to mainnet"));
-        h.check();
-        vm.chainId(99801);
-        h.check();
-        vm.setEnv("ALLOW_BROADCAST", "");
-        vm.setEnv("FORK", "1");
-        vm.chainId(99901);
-        // I-3: this test has no RPC, so anvil_nodeInfo fails and FORK=1 on 99901 is refused
-        vm.expectRevert(bytes("refused: FORK=1 needs chain 31337 or a local anvil RPC"));
-        h.check();
-        vm.setEnv("ALLOW_BROADCAST", "1");
-        vm.setEnv("ALLOW_MAINNET", "1");
-        vm.expectRevert(bytes("refused: FORK=1 needs chain 31337 or a local anvil RPC"));
-        h.check();
-        vm.setEnv("ALLOW_BROADCAST", "");
-        vm.setEnv("ALLOW_MAINNET", "");
-        vm.chainId(31337);
-        h.check(); // FORK=1 on 31337 needs no RPC check
-        vm.setEnv("FORK", "");
     }
 
     /// @dev R2: deployMocks is refused on 99901 and 999, whatever the config's chainId says.

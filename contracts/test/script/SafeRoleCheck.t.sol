@@ -35,9 +35,9 @@ contract SafeCheckHarness {
     }
 }
 
-/// @notice Audit ind2-L2: DeployPhase1 refuses GUARDIAN or ADMIN unless each is a Safe with threshold >= 2 and distinct
-///         owners, none of them the deployer or a hot role. ALLOW_EOA_ROLES=1 only off mainnet.
-contract SafeRoleCheckTest is Test {
+/// @dev The harness, Safes and phase 1 record the Safe checks use (no tests here, so nothing runs twice); shared with
+///      ScriptEnv.t.sol, which holds the one test that sets the process env.
+abstract contract SafeRoleFixtures is Test {
     SafeCheckHarness internal h;
     address internal constant DEPLOYER = address(0xD3);
     address[] internal hot;
@@ -56,6 +56,27 @@ contract SafeRoleCheckTest is Test {
         return address(new MockSafe(t, o));
     }
 
+    address internal constant KEEPER = address(0xB0);
+
+    /// @dev A phase 1 record with the five hot roles and the two Safes.
+    function _record(address guardian, address admin) internal returns (string memory) {
+        string memory k = "p1args";
+        vm.serializeAddress(k, "filler", address(0xF1));
+        vm.serializeAddress(k, "runner", address(0xF2));
+        vm.serializeAddress(k, "swapExecutor", address(0xF3));
+        vm.serializeAddress(k, "reserveBridge", address(0xF4));
+        vm.serializeAddress(k, "settlement", address(0xF5));
+        vm.serializeAddress(k, "guardian", guardian);
+        string memory args = vm.serializeAddress(k, "admin", admin);
+        string memory p1 = vm.serializeString("p1", "args", args);
+        return vm.serializeString("rec", "phase1", p1);
+    }
+}
+
+/// @notice Audit ind2-L2: DeployPhase1 refuses GUARDIAN or ADMIN unless each is a Safe with threshold >= 2 and distinct
+///         owners, none of them the deployer or a hot role. ALLOW_EOA_ROLES=1 only off mainnet. Every test here passes
+///         its inputs in; the env-reading check is tested in ScriptEnv.t.sol (BACKLOG 88).
+contract SafeRoleCheckTest is SafeRoleFixtures {
     function test_L2_TwoOfThreeColdSafePasses() public {
         assertEq(h.problem(_safe(2, address(0xA1), address(0xA2), address(0xA3)), DEPLOYER, hot), "");
     }
@@ -93,22 +114,6 @@ contract SafeRoleCheckTest is Test {
         assertFalse(h.eoaAllowed(999, false));
     }
 
-    address internal constant KEEPER = address(0xB0);
-
-    /// @dev A phase 1 record with the five hot roles and the two Safes.
-    function _record(address guardian, address admin) internal returns (string memory) {
-        string memory k = "p1args";
-        vm.serializeAddress(k, "filler", address(0xF1));
-        vm.serializeAddress(k, "runner", address(0xF2));
-        vm.serializeAddress(k, "swapExecutor", address(0xF3));
-        vm.serializeAddress(k, "reserveBridge", address(0xF4));
-        vm.serializeAddress(k, "settlement", address(0xF5));
-        vm.serializeAddress(k, "guardian", guardian);
-        string memory args = vm.serializeAddress(k, "admin", admin);
-        string memory p1 = vm.serializeString("p1", "args", args);
-        return vm.serializeString("rec", "phase1", p1);
-    }
-
     /// @notice Audit r2-L2 (BACKLOG 48): DeployPhase2 adds BURN_KEEPER to the hot list, so a Safe owned by it is refused.
     function test_R2L2_Phase2HotListHasBurnKeeper() public {
         DeployPhase2 s2 = new DeployPhase2();
@@ -123,31 +128,5 @@ contract SafeRoleCheckTest is Test {
         assertEq(h.problem(KEEPER, DEPLOYER, list), "is a hot role");
         // without the keeper in the list (the old phase 1 list) the same Safe passed
         assertEq(h.problem(keeperOwned, DEPLOYER, hot), "");
-    }
-
-    /// @dev The only test that sets ALLOW_EOA_ROLES (the process env is shared by parallel tests).
-    function test_L2_CheckReadsEnv() public {
-        address good = _safe(2, address(0xA1), address(0xA2), address(0xA3));
-        vm.setEnv("ALLOW_EOA_ROLES", "");
-        vm.expectRevert(bytes("refused: GUARDIAN has no code (an EOA, not a Safe)"));
-        h.check(address(0xBEEF), good, DEPLOYER, hot);
-        address weak = _safe(1, address(0xA1), address(0xA2), address(0));
-        vm.expectRevert(bytes("refused: ADMIN threshold is below 2"));
-        h.check(good, weak, DEPLOYER, hot);
-        h.check(good, good, DEPLOYER, hot);
-        // r2-L2: DeployPhase2 runs the same check with BURN_KEEPER as a hot role
-        DeployPhase2 s2 = new DeployPhase2();
-        address keeperOwned = _safe(2, address(0xA1), KEEPER, address(0));
-        vm.expectRevert(bytes("refused: ADMIN has a hot role as an owner"));
-        s2.checkRoleSafes(_record(good, keeperOwned), KEEPER);
-        s2.checkRoleSafes(_record(good, good), KEEPER);
-        vm.setEnv("ALLOW_EOA_ROLES", "1");
-        h.check(address(0xBEEF), address(0xBEEF), DEPLOYER, hot); // chain 31337
-        vm.chainId(99901);
-        vm.setEnv("FORK", "");
-        vm.expectRevert(bytes("refused: ALLOW_EOA_ROLES=1 is for anvil and the testnet, never a mainnet chain"));
-        h.check(address(0xBEEF), address(0xBEEF), DEPLOYER, hot);
-        vm.chainId(31337);
-        vm.setEnv("ALLOW_EOA_ROLES", "");
     }
 }
