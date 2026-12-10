@@ -209,10 +209,12 @@ const envSchema = z
     RELAY_ISSUE_MAX_FEE_MICROS: micros(2_000_000n),
     /**
      * F7 (move2 review): card issues the settlement wallet pays per UTC day (count, and USDC at issue fee plus Relay issue
-     * max fee each). Above either, new cards are refused with one ops alert. Who pays the 10 USD is still open.
+     * max fee each). Above either, new cards are refused with one ops alert. Defaults (10, 120 USDC) bound what an
+     * account farmer can take from settlement a day; izipay's own limit (50) would let 500 USDC go. The full fix is the
+     * user paying the issue (docs plan issue-fee-design); raise these only with that or the owner's say.
      */
-    CARD_ISSUE_DAILY_MAX: z.coerce.number().int().min(0).max(100_000).default(50),
-    CARD_ISSUE_DAILY_BUDGET_MICROS: micros(500_000_000n),
+    CARD_ISSUE_DAILY_MAX: z.coerce.number().int().min(0).max(100_000).default(10),
+    CARD_ISSUE_DAILY_BUDGET_MICROS: micros(120_000_000n),
 
     // Todo 13: reward engine (eligible spend, tiers, scaling, mixes). Rule zero: daily runs, caps fixed at deploy.
     /** Base cashback in bps of eligible spend (spec 1.0%). */

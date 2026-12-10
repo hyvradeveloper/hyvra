@@ -184,10 +184,17 @@ test('F15 + F28: production with IZIPAY_MODE=live needs the cardholder email and
   expect(loadConfig({ IZIPAY_MODE: 'live' }).config.IZIPAY_MODE).toBe('live');
 });
 
-test('F7: card issues paid by settlement have a daily count and budget (defaults 50 and 500 USDC)', () => {
+test('F7: card issues paid by settlement have a daily count and budget (defaults 10 and 120 USDC)', () => {
   const { config } = loadConfig({});
-  expect(config.CARD_ISSUE_DAILY_MAX).toBe(50);
-  expect(config.CARD_ISSUE_DAILY_BUDGET_MICROS).toBe(500_000_000n);
+  // F7 re-review: 50 a day matched izipay's own limit, so a farmer still drained 500 USDC a day from settlement.
+  // Until the user pays the issue (docs plan issue-fee-design), the default caps the loss at 10 issues a day.
+  expect(config.CARD_ISSUE_DAILY_MAX).toBe(10);
+  expect(config.CARD_ISSUE_DAILY_BUDGET_MICROS).toBe(120_000_000n);
+  // the budget is exactly the count at the dearest accepted issue (izipay fee plus the most Relay may take)
+  expect(config.CARD_ISSUE_DAILY_BUDGET_MICROS).toBe(
+    BigInt(config.CARD_ISSUE_DAILY_MAX) *
+      (config.IZIPAY_ISSUE_FEE_MICROS + config.RELAY_ISSUE_MAX_FEE_MICROS),
+  );
   expect(loadConfig({ CARD_ISSUE_DAILY_MAX: '0' }).config.CARD_ISSUE_DAILY_MAX).toBe(0);
   for (const bad of ['-1', '1.5', 'x', '100001'])
     expect(() => loadConfig({ CARD_ISSUE_DAILY_MAX: bad })).toThrow(ConfigError);
