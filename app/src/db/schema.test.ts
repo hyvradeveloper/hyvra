@@ -123,8 +123,9 @@ test('numeric columns are integers', async () => {
     select pg_get_constraintdef(c.oid) as def from pg_constraint c
       join pg_namespace n on n.oid = c.connamespace where n.nspname = 'public' and c.contype = 'c'`;
   // todo 12: autoreload_rules floor, target, daily_cap, max_per_reload; todo 15: hl_deliveries amount, remainder, activation_micros;
-  // BACKLOG 42: usdc_inflows amount; todo 17: account_transfers amount
-  expect(numeric.length).toBe(14 + 4 + 3 + 1 + 1);
+  // BACKLOG 42: usdc_inflows amount; todo 17: account_transfers amount; issue fee 0010: card_payments amount,
+  // on_card_amount, fee_due, fee_paid, max_total and card_pay_ops nonce, amount_in, fee
+  expect(numeric.length).toBe(14 + 4 + 3 + 1 + 1 + 8);
   for (const { table_name, column_name } of numeric) {
     const found = checks.some((c) => c.def.includes(`(${column_name} = trunc(${column_name}))`));
     expect([table_name, column_name, found]).toEqual([table_name, column_name, true]);
