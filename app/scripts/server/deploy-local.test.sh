@@ -134,12 +134,14 @@ check "node_modules reused when bun.lock is unchanged" 'grep -q "reused node_mod
 mkdir -p "$R/app/scripts/server"; cp "$HERE/env.example" "$R/app/scripts/server/env.example"
 git -C "$R" add -A; git -C "$R" commit -qm env-template; SX="$(git -C "$R" rev-parse HEAD)"; sleep 1
 cp "$P/etc/hyvra/api.env" "$T/api.env.full"
-grep -vE "^(SETTLEMENT_PRIVATE_KEY|IZIPAY_CARDHOLDER_EMAIL)=" "$T/api.env.full" >"$P/etc/hyvra/api.env"
+grep -vE "^(FILLER_PRIVATE_KEY|IZIPAY_CARDHOLDER_EMAIL)=" "$T/api.env.full" >"$P/etc/hyvra/api.env"
 dep "$SX"; rc=$?
-check "F28: owner lines the box's api.env lacks are named: exit 75, nothing switched" '[[ $rc == 75 && "$(cur)" == "$S2" ]] && grep -q "missing owner lines.*api.env.*SETTLEMENT_PRIVATE_KEY" "$T/out" && grep -q "IZIPAY_CARDHOLDER_EMAIL" "$T/out"'
-{ cat "$T/api.env.full"; echo "#OWNER FLOAT_PAYER_ADDRESS="; } >"$P/etc/hyvra/api.env"
+check "F28: owner lines the box's api.env lacks are named: exit 75, nothing switched" '[[ $rc == 75 && "$(cur)" == "$S2" ]] && grep -q "missing owner lines.*api.env.*FILLER_PRIVATE_KEY" "$T/out" && grep -q "IZIPAY_CARDHOLDER_EMAIL" "$T/out"'
+# issue fee (F27): a box provisioned while the settlement key was an owner line still has "#OWNER SETTLEMENT_PRIVATE_KEY="
+{ sed 's/^SETTLEMENT_PRIVATE_KEY=.*$/#OWNER SETTLEMENT_PRIVATE_KEY=/' "$T/api.env.full"; echo "#OWNER FLOAT_PAYER_ADDRESS="; } >"$P/etc/hyvra/api.env"
 dep "$SX"; rc=$?
 check "F28: an owner line this release no longer reads is named but does not block" '[[ $rc == 0 && "$(cur)" == "$SX" ]] && grep -q "no longer read.*FLOAT_PAYER_ADDRESS" "$T/out"'
+check "F27 issue fee: an unfilled #OWNER line the release made optional (SETTLEMENT_PRIVATE_KEY, auto-reload off) is named and does not block" '[[ $rc == 0 && "$(cur)" == "$SX" ]] && grep -q "now optional.*SETTLEMENT_PRIVATE_KEY" "$T/out" && ! grep -q "fill these owner lines" "$T/out"'
 cp "$T/api.env.full" "$P/etc/hyvra/api.env"
 S2="$SX"   # the live release the failure tests below go back to
 
@@ -270,6 +272,7 @@ cfg_default() { sed -nE "s/^    $1: (micros\(([0-9_]+)n\)|.*\.default\(([0-9_]+)
 check "F7: env.example sets the daily card issue caps (api role) to the config defaults" 'grep -qx "CARD_ISSUE_DAILY_MAX=$(cfg_default CARD_ISSUE_DAILY_MAX)" "$HERE/env.example" && grep -qx "CARD_ISSUE_DAILY_BUDGET_MICROS=$(cfg_default CARD_ISSUE_DAILY_BUDGET_MICROS)" "$HERE/env.example" && [[ "$(cfg_default CARD_ISSUE_DAILY_MAX)" == 10 && "$(cfg_default CARD_ISSUE_DAILY_BUDGET_MICROS)" == 120000000 ]]'
 check "F14: app comments point the keystore password at /etc/hyvra/worker-keystore.env, not a start script" '! grep -n "start script" "$APP/src/config.ts" "$APP/src/modules/hyper/jobs.ts" "$APP/src/modules/hyper/hlClient.ts" && grep -q "worker-keystore.env" "$APP/src/config.ts"'
 check "F11/F24: the TRUST_PROXY comment names X-Forwarded-For from a loopback peer and never CF-Connecting-IP as believed" 'grep -B3 "^    TRUST_PROXY:" "$APP/src/config.ts" | grep -q "X-Forwarded-For" && ! grep -B3 "^    TRUST_PROXY:" "$APP/src/config.ts" | grep -qi "believe cf-connecting-ip"'
+check "F27 issue fee: SETTLEMENT_PRIVATE_KEY is optional in env.example while AUTORELOAD_ENABLED=false (a plain empty line, never #OWNER), its comment names AUTORELOAD_ENABLED=true" '! grep -q "^#OWNER SETTLEMENT_PRIVATE_KEY=" "$HERE/env.example" && grep -qx "SETTLEMENT_PRIVATE_KEY=" "$HERE/env.example" && grep -B3 -x "SETTLEMENT_PRIVATE_KEY=" "$HERE/env.example" | grep -q "AUTORELOAD_ENABLED=true" && grep -qx "AUTORELOAD_ENABLED=false" "$HERE/env.example"'
 check "F15: env.example names IZIPAY_CARDHOLDER_EMAIL (owner) and an explicit IZIPAY_LIVE_WRITES=false" 'grep -qx "#OWNER IZIPAY_CARDHOLDER_EMAIL=" "$HERE/env.example" && grep -qx "IZIPAY_LIVE_WRITES=false" "$HERE/env.example"'
 check "F17: docs never tell root to run provision.sh from the release tree (the build user owns it)" '! grep -n "/opt/hyvra/current/app/scripts/server/provision.sh" "$HERE/README.md" "$HERE/Caddyfile" "$HERE/provision.sh" && grep -q "bash /usr/local/lib/hyvra-release/provision.sh --enable-caddy" "$HERE/README.md" && grep -q "bash /usr/local/lib/hyvra-release/provision.sh --enable-caddy" "$HERE/Caddyfile"'
 SEC="${SECURITY_MD:-$APP/../SECURITY.md}"

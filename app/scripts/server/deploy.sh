@@ -219,23 +219,30 @@ REHEARSAL=0; [[ -f "$ETC/rehearsal.env" ]] && REHEARSAL=1
 # the release no longer reads is named and does not block.
 tmpl="$(git -C "$REPO" show "$REF:app/scripts/server/env.example" 2>/dev/null || true)"
 names_of() { sed -n 's/^\(#OWNER \)\{0,1\}\([A-Z][A-Z0-9_]*\)=.*/\2/p'; }
-absent=""; dead=""
+absent=""; dead=""; optional=""
 if [[ -n "$tmpl" ]]; then
   for f in api.env worker.env; do
     sect="$(awk -v w="## file: $f" '/^## file: /{on=($0==w); next} on' <<<"$tmpl")"
     have="$(names_of <"$ETC/$f")"; known="$(names_of <<<"$sect")"
     for n in $(sed -n 's/^#OWNER \([A-Z][A-Z0-9_]*\)=.*/\1/p' <<<"$sect"); do grep -qx "$n" <<<"$have" || absent+="$f:$n "; done
-    for n in $(sed -n 's/^#OWNER \([A-Z][A-Z0-9_]*\)=.*/\1/p' "$ETC/$f"); do grep -qx "$n" <<<"$known" || dead+="$n "; done
+    required="$(sed -n 's/^#OWNER \([A-Z][A-Z0-9_]*\)=.*/\1/p' <<<"$sect")"
+    for n in $(sed -n 's/^#OWNER \([A-Z][A-Z0-9_]*\)=.*/\1/p' "$ETC/$f"); do
+      if ! grep -qx "$n" <<<"$known"; then dead+="$n "
+      # issue fee (F27): the template now has it as a plain optional line (SETTLEMENT_PRIVATE_KEY while auto-reload is
+      # off); config.ts still refuses to boot when the setting that needs it is on, so the load check below catches that
+      elif ! grep -qx "$n" <<<"$required"; then optional+="$n "; fi
+    done
   done
 else
   log "WARNING: no app/scripts/server/env.example at ${REF:0:12}: owner lines not compared with the template"
 fi
 [[ -z "$dead" ]] || log "WARNING: owner lines this release no longer reads (delete them from /etc/hyvra): $dead"
+[[ -z "$optional" ]] || log "owner lines now optional in this release (fill or delete them; config.ts refuses to boot if one is needed): $optional"
 if [[ -n "$absent" ]]; then
   [[ "$REHEARSAL" == 1 ]] || die "missing owner lines (add 'NAME=<value>' to the named file in /etc/hyvra; see env.example): $absent"
   log "REHEARSAL: missing owner lines (add them before the real deploy): $absent"
 fi
-left="$(grep -hoE '^#OWNER [A-Z0-9_]+=' "$ETC/db.env" "$ETC/api.env" "$ETC/worker.env" | sed 's/^#OWNER //; s/=$//' | while read -r n; do [[ " $dead " == *" $n "* ]] || printf '%s ' "$n"; done || true)"
+left="$(grep -hoE '^#OWNER [A-Z0-9_]+=' "$ETC/db.env" "$ETC/api.env" "$ETC/worker.env" | sed 's/^#OWNER //; s/=$//' | while read -r n; do [[ " $dead $optional " == *" $n "* ]] || printf '%s ' "$n"; done || true)"
 if [[ -n "$left" ]]; then
   [[ "$REHEARSAL" == 1 ]] || die "fill these owner lines in /etc/hyvra (remove the '#OWNER ' prefix) first: $left"
   log "REHEARSAL: $ETC/rehearsal.env exists; owner lines still to fill: $left"

@@ -478,7 +478,11 @@ const envSchema = z
           message: 'required in live mode',
         });
       if (env.AUTORELOAD_ENABLED && env.SETTLEMENT_PRIVATE_KEY === '')
-        ctx.addIssue({ code: 'custom', path: ['SETTLEMENT_PRIVATE_KEY'], message: 'required in live mode' });
+        ctx.addIssue({
+          code: 'custom',
+          path: ['SETTLEMENT_PRIVATE_KEY'],
+          message: 'required in live mode with AUTORELOAD_ENABLED=true',
+        });
     }
     if (env.ROLE === 'api' && env.WEBAUTHN_VALIDATOR_ADDRESS === '') {
       ctx.addIssue({ code: 'custom', path: ['WEBAUTHN_VALIDATOR_ADDRESS'], message: 'required' });
