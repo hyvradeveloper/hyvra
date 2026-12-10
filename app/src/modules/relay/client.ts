@@ -310,6 +310,27 @@ export function quoteRequestId(q: RelayQuote): string | null {
 
 export type RelayRequestState = 'waiting' | 'pending' | 'success' | 'refund' | 'failure' | 'unknown';
 
+/**
+ * GET /intents/status/v3?requestId=: the outgoing transaction hashes Relay names for this request (for a refund, the
+ * refund transactions), lowercased. Any read failure is an empty list (nothing is matched to Relay).
+ */
+export async function relayRequestTxHashes(requestId: string): Promise<string[]> {
+  try {
+    const res = await relayDeps.fetch(
+      `${relaySettings.url}/intents/status/v3?requestId=${encodeURIComponent(requestId)}`,
+      { method: 'GET', signal: AbortSignal.timeout(10_000) },
+    );
+    if (!res.ok) return [];
+    const tx = ((await res.json()) as { txHashes?: unknown })?.txHashes;
+    if (!Array.isArray(tx)) return [];
+    return tx
+      .filter((h): h is string => typeof h === 'string' && /^0x[0-9a-fA-F]{64}$/.test(h))
+      .map((h) => h.toLowerCase());
+  } catch {
+    return [];
+  }
+}
+
 /** GET /intents/status/v3?requestId= (public). Any read failure is 'unknown' (the caller keeps polling or stops). */
 export async function relayRequestStatus(requestId: string): Promise<RelayRequestState> {
   try {

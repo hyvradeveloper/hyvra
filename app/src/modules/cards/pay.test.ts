@@ -26,6 +26,7 @@ import { cardSettings } from './settings';
 import {
   clearCardKeys,
   FAKE_DEPOSITORY,
+  fakeRelayRefunds,
   invoiceRelayQuote,
   randomAddress,
   resetCardSettings,
@@ -66,8 +67,12 @@ const chain = {
   receipts: new Map<string, { success: boolean; txHash: Hex; actualGasCost: bigint }>(),
   eventSeen: false,
   depositSeen: true,
-  /** the Relay refund came back into the account on Elysium (design 7 row 14) */
-  refundSeen: true,
+  /** Relay's refund log (from the depository, the full deposit) came back into the account on Elysium (row 14) */
+  refundBack: true,
+  /** other USDC transfers into the account after the deposit (an exchange withdrawal, another account) */
+  extra: [] as { from: Hex; value: bigint; txHash?: Hex }[],
+  /** outgoing tx hashes Relay's status answer names for the request */
+  relayTxs: [] as string[],
   prepared: [] as Prepared[],
   quote: (p: QuoteIn) => invoiceRelayQuote({ ...p, amountIn: 10_050_000n }),
   n: 0,
@@ -140,7 +145,9 @@ beforeEach(async () => {
     receipts: new Map(),
     eventSeen: false,
     depositSeen: true,
-    refundSeen: true,
+    refundBack: true,
+    extra: [],
+    relayTxs: [],
     prepared: [],
     quote: (p: QuoteIn) => invoiceRelayQuote({ ...p, amountIn: 10_050_000n }),
     n: 0,
@@ -174,7 +181,12 @@ beforeEach(async () => {
     nonceAt: async () => ({ nonce: chain.nonce, block: 100n }),
     opEventSeen: async () => chain.eventSeen,
     depositSeen: async () => chain.depositSeen,
-    refundSeen: async () => chain.refundSeen,
+    inboundUsdc: async (tx: Hex, to: Hex) => {
+      const r = await fakeRelayRefunds(t.db, () => chain.extra)(tx, to);
+      // the fake gives Relay's own refund logs index 0 and the extra transfers index 1
+      return { ...r, transfers: r.transfers.filter((x) => chain.refundBack || x.logIndex !== 0) };
+    },
+    relayTxHashes: async () => chain.relayTxs,
   });
 });
 afterAll(async () => {
@@ -749,7 +761,7 @@ describe('issue fee step 8: job cards:pay settles builds, Relay and izipay', () 
     land(hash);
     chain.relay = 'refund';
     // the refund went to izipay's pay address on the destination chain: no USDC came back on Elysium
-    chain.refundSeen = false;
+    chain.refundBack = false;
     await payPass();
     expect(await status(paymentId)).toBe('deposited');
     clock += 1801_000;
@@ -759,6 +771,73 @@ describe('issue fee step 8: job cards:pay settles builds, Relay and izipay', () 
     const hits = alerts.filter((a) => a.includes('card_pay:relay_refund'));
     expect(hits).toHaveLength(1);
     expect(hits[0]?.startsWith('[hyvra critical]')).toBe(true);
+  });
+
+  test('refundSeen: an unrelated inbound transfer (an exchange withdrawal) never marks a Relay refund', async () => {
+    const { paymentId, hash } = await built();
+    land(hash);
+    chain.relay = 'refund';
+    // Relay refunded to izipay's pay address; meanwhile the user funds the account with 50 USDC from elsewhere
+    chain.refundBack = false;
+    chain.extra = [{ from: randomAddress(), value: 50_000_000n }];
+    await payPass();
+    expect(await status(paymentId)).toBe('deposited');
+    clock += 1801_000;
+    await payPass();
+    expect(await status(paymentId)).toBe('review');
+    expect(alerts.filter((a) => a.includes('card_pay:relay_refund'))).toHaveLength(1);
+  });
+
+  test('refundSeen: only the deposited amount (less at most the quoted Relay fee) from Relay counts', async () => {
+    const { paymentId, hash } = await built(); // deposited 10.05, invoice 10
+    land(hash);
+    chain.relay = 'refund';
+    chain.refundBack = false;
+    const solver = randomAddress();
+    const solverTx = `0x${'5a'.repeat(32)}` as Hex;
+    chain.extra = [
+      { from: FAKE_DEPOSITORY as Hex, value: 9_999_999n }, // below the invoice: more than Relay's fee kept
+      { from: FAKE_DEPOSITORY as Hex, value: 10_050_001n }, // more than this row deposited
+      { from: solver, value: 10_050_000n }, // a solver-looking sender in a tx Relay never named
+    ];
+    await payPass();
+    expect(await status(paymentId)).toBe('deposited');
+    // the same solver transfer, in a tx Relay's status answer names for this request, with Relay's fee kept
+    chain.extra = [{ from: solver, value: 10_000_000n, txHash: solverTx }];
+    chain.relayTxs = [solverTx];
+    await payPass();
+    expect(await status(paymentId)).toBe('refunded');
+    const [row] = await t.db.select().from(cardPayments).where(eq(cardPayments.id, paymentId));
+    expect([row?.refundTxHash, row?.refundLogIndex]).toEqual([solverTx, 1]);
+  });
+
+  test('refundSeen: one refund log never settles two rows', async () => {
+    const { acct, paymentId, hash } = await built();
+    land(hash);
+    chain.relay = 'refund';
+    chain.refundBack = false;
+    const refundTx = `0x${'6b'.repeat(32)}` as Hex;
+    chain.extra = [{ from: FAKE_DEPOSITORY as Hex, value: 10_050_000n, txHash: refundTx }];
+    await payPass();
+    expect(await status(paymentId)).toBe('refunded');
+    // a fresh attempt, refunded too, sees only the same log: it is already taken
+    const v = await pending(createCard(acct));
+    const b = await buildCardPay(acct, v.paymentId);
+    chain.nonce = 2n;
+    chain.receipts.set(b.hash, { success: true, txHash: `0x${'78'.repeat(32)}`, actualGasCost: 0n });
+    await payPass();
+    await payPass();
+    expect(await status(v.paymentId)).toBe('deposited');
+    // and the database itself refuses a second row holding the same log
+    const taken = await t.db
+      .update(cardPayments)
+      .set({ refundTxHash: refundTx, refundLogIndex: 1 })
+      .where(eq(cardPayments.id, v.paymentId))
+      .then(
+        () => 'written',
+        () => 'refused',
+      );
+    expect(taken).toBe('refused');
   });
 
   test('relay failure goes to review with a critical alert', async () => {

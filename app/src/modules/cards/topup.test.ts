@@ -19,6 +19,7 @@ import { cardSettings } from './settings';
 import {
   clearCardKeys,
   fakeEscrow,
+  fakeRelayRefunds,
   invoiceRelayQuote,
   randomAddress,
   resetCardSettings,
@@ -207,7 +208,8 @@ beforeEach(async () => {
     nonceAt: async () => ({ nonce: chain.nonce, block: 100n }),
     opEventSeen: async () => false,
     depositSeen: async () => true,
-    refundSeen: async () => true,
+    inboundUsdc: fakeRelayRefunds(t.db),
+    relayTxHashes: async () => [],
   });
 });
 afterAll(async () => {

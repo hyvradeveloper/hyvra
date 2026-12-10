@@ -138,6 +138,9 @@ export const cardPayments = pgTable(
     /** USDC micros the user agreed to at most (top-up). */
     maxTotal: units('max_total'),
     error: text('error'),
+    /** The Relay refund log that settled this row as refunded (one log settles at most one row: unique index). */
+    refundTxHash: text('refund_tx_hash'),
+    refundLogIndex: integer('refund_log_index'),
     createdAt: createdAt(),
     updatedAt: ts('updated_at').notNull().defaultNow(),
     doneAt: ts('done_at'),
@@ -156,6 +159,7 @@ export const cardPayments = pgTable(
     check('card_payments_network_chk', sql`${t.network} in ('bsc', 'tron')`),
     check('card_payments_topup_card_chk', sql`${t.kind} = 'issue' or ${t.cardId} is not null`),
     uniqueIndex('card_payments_payment_id_uq').on(t.paymentId),
+    uniqueIndex('card_payments_refund_log_uq').on(t.refundTxHash, t.refundLogIndex),
     uniqueIndex('card_payments_open_issue_uq').on(t.accountId).where(sql`kind = 'issue' and ${OPEN_SQL}`),
     uniqueIndex('card_payments_open_topup_uq').on(t.cardId).where(sql`kind = 'topup' and ${OPEN_SQL}`),
     index('card_payments_status_idx').on(t.status),

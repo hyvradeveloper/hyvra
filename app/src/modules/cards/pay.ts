@@ -33,6 +33,7 @@ import {
   type RelayQuote,
   type RelayRequestState,
   relayRequestStatus,
+  relayRequestTxHashes,
   relaySettings,
 } from '../relay/client';
 import { getProgramState } from '../risk/state';
@@ -115,28 +116,78 @@ export const cardPayDeps = {
       }
     });
   },
+  /** Outgoing transactions Relay's status answer names for this request id (a refund's own transactions). */
+  relayTxHashes: (requestId: string): Promise<string[]> => relayRequestTxHashes(requestId),
   /**
-   * Design 7 row 14: true when at least `min` USDC came back into the account on Elysium (one Transfer to `to` from
-   * another address) at or after the deposit transaction's block. A Relay refund to izipay's pay address on the
-   * destination chain never shows here. A read error is false (the row waits, then goes to review).
+   * Design 7 row 14: every USDC Transfer into `to` on Elysium at or after the deposit transaction's block, with its
+   * transaction hash and log index. A read error is null (the row waits, then goes to review).
    */
-  async refundSeen(txHash: Hex, to: Address, min: bigint): Promise<boolean> {
+  async inboundUsdc(
+    depositTx: Hex,
+    to: Address,
+  ): Promise<{ depositBlock: bigint; transfers: InboundUsdc[] } | null> {
     try {
-      const r = await publicClient.getTransactionReceipt({ hash: txHash });
+      const r = await publicClient.getTransactionReceipt({ hash: depositTx });
       const logs = await publicClient.getLogs({
         address: getAddress(relaySettings.usdc),
         event: USDC_TRANSFER,
         args: { to },
         fromBlock: r.blockNumber,
       });
-      return logs.some(
-        (l) => !!l.args.from && l.args.from.toLowerCase() !== to.toLowerCase() && (l.args.value ?? 0n) >= min,
-      );
+      const transfers: InboundUsdc[] = [];
+      for (const l of logs)
+        if (l.args.from && l.args.to && l.transactionHash && l.logIndex !== null && l.blockNumber !== null)
+          transfers.push({
+            from: l.args.from,
+            to: l.args.to,
+            value: l.args.value ?? 0n,
+            txHash: l.transactionHash,
+            logIndex: l.logIndex,
+            blockNumber: l.blockNumber,
+          });
+      return { depositBlock: r.blockNumber, transfers };
     } catch {
-      return false;
+      return null;
     }
   },
 };
+
+/** One USDC Transfer log into an account. */
+export type InboundUsdc = {
+  from: Address;
+  to: Address;
+  value: bigint;
+  txHash: Hex;
+  logIndex: number;
+  blockNumber: bigint;
+};
+
+/**
+ * Design 7 row 14, narrowed: the Transfer logs that can be this row's Relay refund. Each must be into the account, from
+ * a Relay address (a RELAY_ALLOWED_TARGETS depository) or inside a transaction Relay's status answer names for this
+ * request id, at or after the deposit block, of the amount this row deposited, less at most the Relay fee its own
+ * quote reported (deposited minus the invoice). Anything else (an exchange withdrawal, a transfer from another account)
+ * is never a refund: the row stays for review.
+ */
+export function matchRefund(
+  transfers: InboundUsdc[],
+  m: { account: Address; depositBlock: bigint; deposited: bigint; owed: bigint; relayTxs: string[] },
+): InboundUsdc[] {
+  const account = m.account.toLowerCase();
+  // the least a refund may be: the invoice (Relay kept at most its quoted fee), never above the deposit
+  let least = m.owed;
+  if (least > m.deposited) least = m.deposited;
+  return transfers.filter(
+    (t) =>
+      t.to.toLowerCase() === account &&
+      t.from.toLowerCase() !== account &&
+      t.blockNumber >= m.depositBlock &&
+      t.value <= m.deposited &&
+      t.value >= least &&
+      (relaySettings.allowedTargets.includes(t.from.toLowerCase()) ||
+        m.relayTxs.includes(t.txHash.toLowerCase())),
+  );
+}
 
 type PayRow = typeof cardPayments.$inferSelect;
 type OpRow = typeof cardPayOps.$inferSelect;
@@ -470,6 +521,51 @@ const toReview = (from: PayRow['status'], error: string, key = 'card_pay:review'
   alert: { key, message },
 });
 
+/**
+ * Design 7 row 14: move a deposited row to refunded only with a matched Relay refund log no other row holds, recorded
+ * on the row in the same conditional update. False when nothing matches (or the log was taken first).
+ */
+async function settleRefund(row: PayRow, landed: OpRow, sender: Address): Promise<boolean> {
+  if (!landed.txHash) return false;
+  const seen = await cardPayDeps.inboundUsdc(landed.txHash as Hex, sender);
+  if (!seen) return false;
+  const relayTxs = await cardPayDeps.relayTxHashes(landed.relayRequestId);
+  const found = matchRefund(seen.transfers, {
+    account: sender,
+    depositBlock: seen.depositBlock,
+    deposited: BigInt(landed.amountIn),
+    owed: invoiceMicros(row),
+    relayTxs,
+  });
+  for (const t of found) {
+    const txHash = t.txHash.toLowerCase();
+    const [taken] = await db
+      .select({ id: cardPayments.id })
+      .from(cardPayments)
+      .where(and(eq(cardPayments.refundTxHash, txHash), eq(cardPayments.refundLogIndex, t.logIndex)));
+    if (taken) continue;
+    const now = new Date(cardPayDeps.now());
+    try {
+      const moved = await db
+        .update(cardPayments)
+        .set({
+          status: 'refunded',
+          updatedAt: now,
+          doneAt: now,
+          refundTxHash: txHash,
+          refundLogIndex: t.logIndex,
+        })
+        .where(and(eq(cardPayments.id, row.id), eq(cardPayments.status, 'deposited')))
+        .returning({ id: cardPayments.id });
+      return moved.length > 0;
+    } catch (err) {
+      // another row took this log between the read and the write (unique index): try the next one
+      logger.warn({ paymentRow: row.id, err: (err as Error).message }, 'card pay: refund log already taken');
+    }
+  }
+  return false;
+}
+
 /** One payment row, one step forward. Throws are caught by the pass (one bad row never stops it). */
 export async function advancePayment(row: PayRow): Promise<PayRow['status']> {
   const [acct] = await db
@@ -511,8 +607,8 @@ export async function advancePayment(row: PayRow): Promise<PayRow['status']> {
     if (st === 'refund') {
       // design 7 row 14: refunded only once the USDC is back in the account; Relay may refund on the destination
       // chain to izipay's pay address (the order's refunds name it), which leaves the user's money at izipay
-      if (landed.txHash && (await cardPayDeps.refundSeen(landed.txHash, sender, invoiceMicros(row))))
-        return (await move(row, { from: 'deposited', to: 'refunded' })) ? 'refunded' : row.status;
+      // (one log settles one row: the matched tx hash and log index are written with the move, under a unique index)
+      if (landed.txHash && (await settleRefund(row, landed, sender))) return 'refunded';
       if (graceOver) {
         await move(
           row,

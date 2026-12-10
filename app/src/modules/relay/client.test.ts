@@ -1,5 +1,11 @@
 import { afterAll, describe, expect, test } from 'bun:test';
-import { quoteToHyperCore, RELAY_HYPERCORE_CHAIN_ID, RELAY_HYPERCORE_USDC, relayDeps } from './client';
+import {
+  quoteToHyperCore,
+  RELAY_HYPERCORE_CHAIN_ID,
+  RELAY_HYPERCORE_USDC,
+  relayDeps,
+  relayRequestTxHashes,
+} from './client';
 
 const saved = { ...relayDeps };
 afterAll(() => Object.assign(relayDeps, saved));
@@ -57,5 +63,28 @@ describe('relay client', () => {
     await expect(quoteToHyperCore({ user: '0x1', recipient: '0x2', amountMicros: 1n })).rejects.toThrow(
       'failed',
     );
+  });
+});
+
+describe('relayRequestTxHashes (card pay refund matching)', () => {
+  test('returns the outgoing tx hashes of the status answer, lowercased; anything else is empty', async () => {
+    const good = `0x${'Ab'.repeat(32)}`;
+    let url = '';
+    relayDeps.fetch = async (u) => {
+      url = String(u);
+      return new Response(
+        JSON.stringify({ status: 'refund', inTxHashes: [`0x${'11'.repeat(32)}`], txHashes: [good, 'x', 7] }),
+      );
+    };
+    expect(await relayRequestTxHashes('0xreq')).toEqual([good.toLowerCase()]);
+    expect(url).toContain('/intents/status/v3?requestId=0xreq');
+    relayDeps.fetch = async () => new Response(JSON.stringify({ status: 'refund' }));
+    expect(await relayRequestTxHashes('0xreq')).toEqual([]);
+    relayDeps.fetch = async () => new Response('{}', { status: 500 });
+    expect(await relayRequestTxHashes('0xreq')).toEqual([]);
+    relayDeps.fetch = async () => {
+      throw new Error('down');
+    };
+    expect(await relayRequestTxHashes('0xreq')).toEqual([]);
   });
 });

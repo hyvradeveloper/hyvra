@@ -42,7 +42,13 @@ vendors, the Hyperliquid and Elysium chains themselves, Kyber's router, and thir
   top-up) that the user signs with the passkey. The quote is checked exactly as below before the operation is
   returned, and the build is recorded first. The server never pays an issue or a manual top-up: the settlement key
   is not used on either path, an izipay answer paid from the izipay balance goes to review, and the worker job
-  `cards:pay` follows each payment to done, refunded, expired or review. Manual escrow reloads (`reload.build`) answer
+  `cards:pay` follows each payment to done, refunded, expired or review. A Relay refund marks a payment refunded only
+  for a USDC Transfer into the account from the Relay depository or inside a transaction Relay's status names for the
+  request, at or after the deposit block, of the deposited amount less at most the quoted Relay fee; the matched tx
+  hash and log index are stored under a unique index, so one log settles one payment; anything else goes to review.
+  Only issue payments that reached paid count toward `CARD_ISSUE_DAILY_MAX`; unpaid invoices have their own ceiling
+  (`CARD_MAX_UNPAID_INVOICES`, 25, an expired invoice leaves it), and an issue build re-checks the balance and the cap,
+  so sybil accounts opening free invoices cannot pause new cards. Manual escrow reloads (`reload.build`) answer
   409. Auto-reload is off at launch (`AUTORELOAD_ENABLED=false`, deploy-local F27): its routes refuse, the sponsor
   pays no reload open, and `SETTLEMENT_PRIVATE_KEY` may stay empty until the team turns it on.
 - Settlement wallet (BACKLOG 111), auto-reload only. Each `fill` sends the order amount to ReloadEscrow's fixed

@@ -1,5 +1,6 @@
+import { and, eq } from 'drizzle-orm';
 import type { Address } from 'viem';
-import { accounts, cards } from '../../db/schema';
+import { accounts, cardPayments, cardPayOps, cards } from '../../db/schema';
 import type { Db } from '../../db/types';
 import { mockControl } from './adapter';
 import { cardRefOf, cardSettings, providerScope } from './settings';
@@ -166,6 +167,41 @@ import { encodeFunctionData, erc20Abi, parseAbi } from 'viem';
 import { INVOICE_DEST, type InvoiceNetwork, type RelayQuote, relaySettings } from '../relay/client';
 
 export const FAKE_DEPOSITORY = '0x4cd00e387622c35bddb9b4c962c136462338bc31';
+/**
+ * Fake chain read for cardPayDeps.inboundUsdc: one Relay refund log (from the depository, the full deposit back) for
+ * every landed card pay build of the account `to`, each with its own tx hash, plus any `extra` transfers into `to`.
+ */
+export function fakeRelayRefunds(
+  db: Db,
+  extra: () => { from: Address; value: bigint; txHash?: Hex }[] = () => [],
+) {
+  return async (_depositTx: Hex, to: Address) => {
+    const ops = await db
+      .select({ id: cardPayOps.id, amountIn: cardPayOps.amountIn })
+      .from(cardPayOps)
+      .innerJoin(cardPayments, eq(cardPayments.id, cardPayOps.paymentId))
+      .innerJoin(accounts, eq(accounts.id, cardPayments.accountId))
+      .where(and(eq(accounts.address, to.toLowerCase() as Address), eq(cardPayOps.result, 'landed')));
+    const refunds = ops.map((o) => ({
+      from: FAKE_DEPOSITORY as Address,
+      to,
+      value: BigInt(o.amountIn),
+      txHash: `0x${o.id.replaceAll('-', '').padEnd(64, 'f')}` as Hex,
+      logIndex: 0,
+      blockNumber: 101n,
+    }));
+    const others = extra().map((x, i) => ({
+      from: x.from,
+      to,
+      value: x.value,
+      txHash: x.txHash ?? (`0x${(i + 1).toString(16).padStart(64, '9')}` as Hex),
+      logIndex: 1,
+      blockNumber: 101n,
+    }));
+    return { depositBlock: 100n, transfers: [...refunds, ...others] };
+  };
+}
+
 export const FAKE_REQUEST_ID = `0x${'cd'.repeat(32)}`;
 
 /**
