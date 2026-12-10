@@ -1,16 +1,26 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { eq } from 'drizzle-orm';
+import type { Hex } from 'viem';
 import { setupTestDb, type TestDb } from '../../../test/db-setup';
-import { accounts, cardPayments, cards } from '../../db/schema';
+import { accounts, cardPayments, cardPayOps, cards, programState } from '../../db/schema';
 import { alertSettings } from '../../lib/alerts';
 import { AppError } from '../../lib/errors';
 import { closeRedis } from '../../lib/redis';
+import { type InvoiceNetwork, relaySettings } from '../relay/client';
 import { payDeps, sendDeps } from '../reload/invoicePay';
 import { geoSettings } from '../risk/geofence';
+import { getProgramState } from '../risk/state';
 import { izipayAdapter, setAdapter } from './adapter';
+import { buildCardPay, cardPayDeps, INVOICE_EXPIRED, ISSUE_PAY_REVIEW } from './pay';
 import { issueDeps, type PendingIssue, requestCard } from './service';
 import { cardSettings } from './settings';
-import { clearCardKeys, randomAddress, resetCardSettings } from './testkit';
+import {
+  clearCardKeys,
+  FAKE_DEPOSITORY,
+  invoiceRelayQuote,
+  randomAddress,
+  resetCardSettings,
+} from './testkit';
 
 // Issue fee (design sections 3, 7, 11): direct card pay, the user's own account pays izipay through Relay. izipay
 // is the real live adapter over a fake fetch; Relay and the chain are fakes. Every id, address and key is FAKE.
@@ -38,6 +48,19 @@ const savedAlerts = { ...alertSettings };
 const savedPay = { ...payDeps };
 const savedSend = { ...sendDeps };
 const savedIssue = { ...issueDeps };
+const savedCardPay = { ...cardPayDeps };
+type QuoteIn = { user: string; recipient: string; network: InvoiceNetwork; outUnits: bigint };
+type Prepared = { accountId: string; calls: { to: Hex; data: Hex; value: bigint }[]; purpose: string };
+/** Fake chain and Relay for pay builds. */
+const chain = {
+  nonce: 0n,
+  receipts: new Map<string, { success: boolean; txHash: Hex; actualGasCost: bigint }>(),
+  eventSeen: false,
+  depositSeen: true,
+  prepared: [] as Prepared[],
+  quote: (p: QuoteIn) => invoiceRelayQuote({ ...p, amountIn: 10_050_000n }),
+  n: 0,
+};
 /** USDC (micros) each account holds; default enough for any issue. */
 let usdc = new Map<string, bigint>();
 /** Every call into the settlement key's pay path (must stay 0 on direct card pay). */
@@ -100,12 +123,49 @@ beforeEach(async () => {
     usdcBalance: async (a: string) => usdc.get(a.toLowerCase()) ?? 1_000_000_000n,
   });
   Object.assign(geoSettings, { cardFailClosed: false });
+  Object.assign(chain, {
+    nonce: 0n,
+    receipts: new Map(),
+    eventSeen: false,
+    depositSeen: true,
+    prepared: [],
+    quote: (p: QuoteIn) => invoiceRelayQuote({ ...p, amountIn: 10_050_000n }),
+    n: 0,
+  });
+  Object.assign(cardPayDeps, savedCardPay, {
+    now: () => clock,
+    quote: async (p: QuoteIn) => {
+      chain.n++;
+      return {
+        ...chain.quote(p),
+        steps: chain
+          .quote(p)
+          .steps.map((st) => ({ ...st, requestId: `0x${chain.n.toString(16).padStart(64, '0')}` })),
+      };
+    },
+    prepare: async (accountId: string, calls: Prepared['calls'], opts: { purpose: string }) => {
+      chain.prepared.push({ accountId, calls, purpose: opts.purpose });
+      const [a] = await t.db.select().from(accounts).where(eq(accounts.id, accountId));
+      return {
+        id: `prep-${chain.prepared.length}`,
+        userOp: { sender: a?.address, nonce: chain.nonce, callData: '0x' },
+        hash: `0x${chain.prepared.length.toString(16).padStart(64, 'e')}` as Hex,
+        challenge: 'challenge',
+        sponsored: true,
+      };
+    },
+    receipt: async (h: Hex) => chain.receipts.get(h) ?? null,
+    nonceAt: async () => ({ nonce: chain.nonce, block: 100n }),
+    opEventSeen: async () => chain.eventSeen,
+    depositSeen: async () => chain.depositSeen,
+  });
 });
 afterAll(async () => {
   Object.assign(alertSettings, savedAlerts);
   Object.assign(payDeps, savedPay);
   Object.assign(sendDeps, savedSend);
   Object.assign(issueDeps, savedIssue);
+  Object.assign(cardPayDeps, savedCardPay);
   Object.assign(geoSettings, savedGeo);
   setAdapter(undefined);
   resetCardSettings();
@@ -337,5 +397,146 @@ describe('issue fee step 6: card.create opens an invoice the account pays itself
     const rows = await t.db.select().from(cardPayments);
     expect(rows.map((r) => [r.id, r.emailSlot])).toEqual([[v.paymentId, 1]]);
     expect(settlementCalls).toEqual([]);
+  });
+});
+
+describe('issue fee step 7: card.payBuild builds the one operation the account signs', () => {
+  beforeEach(() => liveIssue());
+  const opened = async () => {
+    const acct = await account();
+    const v = await pending(createCard(acct));
+    return { acct, address: lastAddress, paymentId: v.paymentId };
+  };
+  const buildRefused = (p: Promise<unknown>) => refused(p);
+  const ops = () => t.db.select().from(cardPayOps);
+
+  test('build refuses another account or a payment not waiting on the user', async () => {
+    const { paymentId } = await opened();
+    const other = await account();
+    expect((await buildRefused(buildCardPay(other, paymentId))).status).toBe(404);
+    const { acct: own, paymentId: mine } = await opened();
+    await t.db.update(cardPayments).set({ status: 'deposited' }).where(eq(cardPayments.id, mine));
+    expect((await buildRefused(buildCardPay(own, mine))).status).toBe(409);
+    expect(chain.prepared).toHaveLength(0);
+  });
+
+  test('build refuses with under 10 minutes left on the invoice', async () => {
+    const { acct, paymentId } = await opened();
+    clock += 10 * 60_000 + 1_000; // the invoice has 20 min
+    const e = await buildRefused(buildCardPay(acct, paymentId));
+    expect(e.message).toBe(INVOICE_EXPIRED);
+    expect(chain.prepared).toHaveLength(0);
+    clock -= 2_000;
+    await buildCardPay(acct, paymentId);
+    expect(chain.prepared).toHaveLength(1);
+  });
+
+  test('build refuses a quote to another recipient, above the cap, or with a second deposit', async () => {
+    const { acct, paymentId } = await opened();
+    const bad: Array<(p: QuoteIn) => ReturnType<typeof invoiceRelayQuote>> = [
+      (p) =>
+        invoiceRelayQuote({
+          ...p,
+          recipient: '0x9999999999999999999999999999999999999999',
+          amountIn: 10_050_000n,
+        }),
+      (p) => invoiceRelayQuote({ ...p, amountIn: 12_000_001n }), // invoice 10 + Relay issue cap 2
+      (p) => invoiceRelayQuote({ ...p, amountIn: 10_050_000n, secondDeposit: true }),
+      (p) => invoiceRelayQuote({ ...p, amountIn: 10_050_000n, depositor: randomAddress() }),
+    ];
+    for (const q of bad) {
+      chain.quote = q;
+      expect((await buildRefused(buildCardPay(acct, paymentId))).status).toBe(503);
+    }
+    expect(chain.prepared).toHaveLength(0);
+    expect(await ops()).toHaveLength(0);
+  });
+
+  test('build puts approve and deposit in one card_pay operation from the account', async () => {
+    const { acct, address, paymentId } = await opened();
+    const b = await buildCardPay(acct, paymentId);
+    expect(chain.prepared).toHaveLength(1);
+    const [p] = chain.prepared;
+    expect(p?.purpose).toBe('card_pay');
+    expect(p?.accountId).toBe(acct);
+    expect(p?.calls.map((c) => c.to.toLowerCase())).toEqual([relaySettings.usdc, FAKE_DEPOSITORY]);
+    expect(p?.calls[1]?.data.toLowerCase()).toContain(address.slice(2));
+    expect(p?.calls.every((c) => c.value === 0n)).toBe(true);
+    // the lines are the built operation's own numbers
+    expect(b.lines).toEqual({ issueFee: '10000000', relayFee: '50000', total: '10050000' });
+    expect(b.sponsored).toBe(true);
+    expect(settlementCalls).toEqual([]);
+  });
+
+  test('the built operation is recorded before the answer is returned', async () => {
+    const { acct, paymentId } = await opened();
+    const b = await buildCardPay(acct, paymentId);
+    const [op] = await ops();
+    expect([op?.paymentId, op?.userOpHash.toLowerCase(), op?.nonce, op?.amountIn, op?.result]).toEqual([
+      paymentId,
+      b.hash.toLowerCase(),
+      '0',
+      '10050000',
+      null,
+    ]);
+    // a build whose record cannot be written never answers (same hash as the recorded one)
+    const realPrepare = cardPayDeps.prepare;
+    cardPayDeps.prepare = (async (...a: Parameters<typeof realPrepare>) => ({
+      ...(await realPrepare(...a)),
+      hash: b.hash,
+    })) as typeof realPrepare;
+    await expect(buildCardPay(acct, paymentId)).rejects.toThrow();
+    expect(await ops()).toHaveLength(1);
+  });
+
+  test('kill switch is re-checked at build', async () => {
+    const { acct, paymentId } = await opened();
+    cardSettings.liveWrites = false;
+    await buildRefused(buildCardPay(acct, paymentId));
+    cardSettings.liveWrites = true;
+    await t.db.update(accounts).set({ frozen: true }).where(eq(accounts.id, acct));
+    expect((await buildRefused(buildCardPay(acct, paymentId))).status).toBe(403);
+    await t.db.update(accounts).set({ frozen: false }).where(eq(accounts.id, acct));
+    await getProgramState();
+    await t.db.update(programState).set({ ordersPaused: true });
+    expect((await buildRefused(buildCardPay(acct, paymentId))).message).toBe(
+      'New cards are paused. Please try again later.',
+    );
+    expect(chain.prepared).toHaveLength(0);
+  });
+
+  test('a rebuild shares the nonce so at most one lands', async () => {
+    const { acct, paymentId } = await opened();
+    const a = await buildCardPay(acct, paymentId);
+    const b = await buildCardPay(acct, paymentId); // passkey cancelled, built again: nonce has not moved
+    expect(a.hash).not.toBe(b.hash);
+    const rows = await ops();
+    expect(rows.map((r) => r.nonce)).toEqual(['0', '0']);
+    // the second one lands: the first can never land (same nonce), and no third build is made
+    chain.nonce = 1n;
+    chain.receipts.set(b.hash, { success: true, txHash: `0x${'77'.repeat(32)}`, actualGasCost: 0n });
+    const e = await buildRefused(buildCardPay(acct, paymentId));
+    expect(e.message).toBe('Payment sent. Bridging through Relay.');
+    const after = await ops();
+    expect(after.map((r) => r.result).sort()).toEqual(['dead', 'landed']);
+    const [row] = await t.db.select().from(cardPayments).where(eq(cardPayments.id, paymentId));
+    expect(row?.status).toBe('deposited');
+    expect(chain.prepared).toHaveLength(2);
+  });
+
+  test('no rebuild while an earlier build is unresolved after the nonce moved', async () => {
+    const { acct, paymentId } = await opened();
+    await buildCardPay(acct, paymentId);
+    chain.nonce = 1n; // the account moved past the build's nonce, no receipt yet, but the chain logged the operation
+    chain.eventSeen = true;
+    expect((await buildRefused(buildCardPay(acct, paymentId))).message).toBe(ISSUE_PAY_REVIEW);
+    expect(chain.prepared).toHaveLength(1);
+    // no event for the hash up to the nonce read: the build is dead, a new one may be made (at the new nonce)
+    chain.eventSeen = false;
+    await buildCardPay(acct, paymentId);
+    expect((await ops()).map((r) => [r.nonce, r.result])).toEqual([
+      ['0', 'dead'],
+      ['1', null],
+    ]);
   });
 });

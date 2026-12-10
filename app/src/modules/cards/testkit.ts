@@ -159,3 +159,87 @@ export async function clearCardKeys(): Promise<void> {
     } while (cursor !== '0');
   }
 }
+
+// ---------------------------------------------------------------- a Relay EXACT_OUTPUT invoice quote (live shape)
+
+import { encodeFunctionData, erc20Abi, parseAbi } from 'viem';
+import { INVOICE_DEST, type InvoiceNetwork, type RelayQuote, relaySettings } from '../relay/client';
+
+export const FAKE_DEPOSITORY = '0x4cd00e387622c35bddb9b4c962c136462338bc31';
+export const FAKE_REQUEST_ID = `0x${'cd'.repeat(32)}`;
+
+/**
+ * Relay's answer to an invoice quote (same shape as reload/invoicePay.test.ts): approve then depositErc20 on the
+ * depository, `user` as depositor and refund target. Options bend one field for the refusal tests.
+ */
+export function invoiceRelayQuote(p: {
+  user: string;
+  network: InvoiceNetwork;
+  recipient: string;
+  outUnits: bigint;
+  amountIn: bigint;
+  requestId?: string;
+  depositor?: string;
+  secondDeposit?: boolean;
+}): RelayQuote {
+  const dest = INVOICE_DEST[p.network];
+  const usdc = relaySettings.usdc;
+  const orderId = `0x${'ab'.repeat(32)}` as Hex;
+  const requestId = p.requestId ?? FAKE_REQUEST_ID;
+  const approve = encodeFunctionData({
+    abi: erc20Abi,
+    functionName: 'approve',
+    args: [FAKE_DEPOSITORY as Hex, p.amountIn],
+  });
+  const deposit = encodeFunctionData({
+    abi: parseAbi(['function depositErc20(address depositor, address token, uint256 amount, bytes32 id)']),
+    functionName: 'depositErc20',
+    args: [(p.depositor ?? p.user) as Hex, usdc as Hex, p.amountIn, orderId],
+  });
+  const item = (to: string, data: string) => ({ data: { to, data, value: '0', chainId: 99901 } });
+  const depositItems = p.secondDeposit
+    ? [item(FAKE_DEPOSITORY, deposit), item(FAKE_DEPOSITORY, deposit)]
+    : [item(FAKE_DEPOSITORY, deposit)];
+  return {
+    steps: [
+      { id: 'approve', kind: 'transaction', requestId, items: [item(usdc, approve)] },
+      { id: 'deposit', kind: 'transaction', requestId, items: depositItems },
+    ],
+    fees: {},
+    details: {
+      recipient: p.recipient,
+      currencyIn: { amount: p.amountIn.toString() },
+      currencyOut: { amount: p.outUnits.toString() },
+    },
+    protocol: {
+      v2: {
+        orderId,
+        hubType: 'onchain',
+        orderData: {
+          inputs: [
+            {
+              payment: { chainId: 'elysium', currency: usdc, amount: p.amountIn.toString() },
+              refunds: [
+                { chainId: 'elysium', recipient: p.user, currency: usdc },
+                { chainId: dest.relayChain, recipient: p.recipient, currency: dest.currency },
+              ],
+            },
+          ],
+          output: {
+            chainId: dest.relayChain,
+            payments: [
+              { recipient: p.recipient, currency: dest.currency, minimumAmount: p.outUnits.toString() },
+            ],
+            calls: [],
+          },
+        },
+        paymentDetails: {
+          chainId: 'elysium',
+          depository: FAKE_DEPOSITORY,
+          currency: usdc,
+          amount: p.amountIn.toString(),
+        },
+      },
+    },
+  } as RelayQuote;
+}

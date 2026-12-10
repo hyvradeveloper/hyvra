@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { accountLimitKey, authedProcedure, freshProcedure, limit, t } from '../../api/trpc';
 import { issuePlan } from '../reload/plan';
+import { buildCardPay } from './pay';
 import {
   cardCodes,
   cardDetails,
@@ -12,6 +13,8 @@ import {
 } from './service';
 
 export const cardCreateLimit = limit('card.create', 5, 60, accountLimitKey);
+/** Issue fee design 3 step 5: each build asks Relay for a quote and prepares a user operation. */
+export const cardPayBuildLimit = limit('card.payBuild', 6, 60, accountLimitKey);
 export const cardSecretsLimit = limit('card.secrets', 10, 60, accountLimitKey);
 /** BACKLOG 108: card codes are polled on demand from a panel; each call is one izipay request (30/min account budget). */
 export const cardCodesLimit = limit('card.codes', 12, 60, accountLimitKey);
@@ -25,6 +28,11 @@ export const cardRouter = t.router({
     .mutation(({ ctx, input }) =>
       requestCard(ctx.session.accountId, { ipCountry: ctx.ipCountry ?? null }, input?.cardType),
     ),
+  /** The one user operation that pays the account's own card invoice through Relay (signed on the site). */
+  payBuild: authedProcedure
+    .use(cardPayBuildLimit)
+    .input(z.object({ paymentId: z.string().uuid() }))
+    .mutation(({ ctx, input }) => buildCardPay(ctx.session.accountId, input.paymentId)),
   get: authedProcedure.query(({ ctx }) => getCard(ctx.session.accountId)),
   /** Card types offered at issue (IZIPAY_CARD_TYPES) and the default. */
   types: authedProcedure.query(() => cardTypeOptions()),
