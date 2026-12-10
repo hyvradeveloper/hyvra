@@ -121,7 +121,7 @@ export const cardPayments = pgTable(
     amount: units('amount').notNull(),
     /** USD micros that reach the card (top-up only). */
     onCardAmount: units('on_card_amount'),
-    /** Hyvra fee (USDC micros) due and paid to FeeSplitter on this row. */
+    /** Hyvra fee (USDC micros): the gross fee due on this row (before any credit), and what its landed build paid. */
     feeDue: units('fee_due').notNull().default('0'),
     feePaid: units('fee_paid').notNull().default('0'),
     /** izipay pay network: bsc (usdtbsc) or tron (usdttrc20). */

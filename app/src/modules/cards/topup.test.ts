@@ -377,6 +377,41 @@ describe('issue fee: manual top-up paid from the account', () => {
     expect(b2.lines.hyvraFee).toBe('0');
   });
 
+  test('the fee credit is used up once: a third top-up after a credit-funded free one pays the full fee', async () => {
+    const { accountId } = await holder();
+    const first = await openAndBuild(accountId);
+    await land(first.b.hash, 'refund');
+    expect(await statusOf(first.p.paymentId)).toBe('refunded');
+    // top-up 2 is paid by the credit and lands
+    const second = await openAndBuild(accountId);
+    expect(second.q.hyvraFee).toBe('0');
+    expect(second.p.hyvraFee).toBe('0');
+    expect(second.b.lines.hyvraFee).toBe('0');
+    izTopup = 'pending_payment';
+    await land(second.b.hash, 'success');
+    izTopup = 'completed';
+    await payPass();
+    expect(await statusOf(second.p.paymentId)).toBe('done');
+    // the credit is spent: top-up 3 is quoted, recorded and built with the full fee
+    chain.relay = 'pending';
+    const third = await openAndBuild(accountId);
+    expect(third.q).toMatchObject({ hyvraFee: '150000', feeCredit: '0' });
+    expect(third.b.lines.hyvraFee).toBe('150000');
+    expect(chain.prepared.at(-1)?.calls).toHaveLength(3);
+  });
+
+  test('a partial fee credit is taken off once at build', async () => {
+    const { accountId } = await holder();
+    const first = await openAndBuild(accountId);
+    await land(first.b.hash, 'refund');
+    // a refunded fee of 0.10 (as if the rate was lower then): credit 100000 against a fee of 150000
+    await t.db.update(cardPayments).set({ feePaid: '100000' }).where(eq(cardPayments.id, first.p.paymentId));
+    chain.relay = 'pending';
+    const second = await openAndBuild(accountId);
+    expect(second.q).toMatchObject({ hyvraFee: '50000', feeCredit: '100000' });
+    expect(second.b.lines.hyvraFee).toBe('50000');
+  });
+
   test('fee flag off adds no fee call', async () => {
     const { accountId } = await holder();
     // a top-up opened with the fee on, then the flag turned off before the build: no fee call

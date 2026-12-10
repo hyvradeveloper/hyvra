@@ -178,12 +178,13 @@ export type TopupAnswer = {
   invoiceExpiresAt: string;
 };
 
-const answerOf = (r: typeof cardPayments.$inferSelect): TopupAnswer => ({
+/** `hyvraFee`: the fee to pay on this top-up (the row keeps the gross fee due; the credit is taken off once, at build). */
+const answerOf = (r: typeof cardPayments.$inferSelect, hyvraFee: bigint = BigInt(r.feeDue)): TopupAnswer => ({
   status: r.status === 'invoiced' ? 'pending_payment' : r.status === 'done' ? 'done' : 'processing',
   paymentId: r.id,
   amount: r.amount.toString(),
   onCard: (r.onCardAmount ?? 0n).toString(),
-  hyvraFee: r.feeDue.toString(),
+  hyvraFee: hyvraFee.toString(),
   maxTotal: (r.maxTotal ?? 0n).toString(),
   invoiceExpiresAt: r.invoiceExpiresAt.toISOString(),
 });
@@ -296,7 +297,8 @@ export async function requestTopup(
       kind: 'topup',
       amount: amountMicros.toString(),
       onCardAmount: quoted.onCardMicros.toString(),
-      feeDue: toPay.toString(),
+      // the gross fee due: feeCreditOf counts it as used once the row settles, and the build takes the credit off once
+      feeDue: fee.due.toString(),
       network,
       izipayCardId: card.providerCardId,
       izipayTopupId: res.providerRef,
@@ -356,7 +358,7 @@ export async function requestTopup(
     if (!row || row.accountId !== accountId || row.kind !== 'topup')
       throw new AppError('INTERNAL', 'card payment row missing after top-up', 500);
     await redis.del(attemptKey(card.id));
-    return answerOf(row);
+    return answerOf(row, toPay);
   } finally {
     await getRedis().eval(RELEASE_OWN_LOCK, 1, lock, token);
   }

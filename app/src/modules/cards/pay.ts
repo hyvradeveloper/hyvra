@@ -245,7 +245,11 @@ export type CardPayBuild = {
   invoiceExpiresAt: string;
 };
 
-/** Design 4 fee credit: the fee due on this top-up less the account's credit (CARD_DIRECT_FEE_ENABLED off: 0). */
+/**
+ * Design 4 fee credit: the gross fee due on this top-up less the account's credit (CARD_DIRECT_FEE_ENABLED off: 0).
+ * The credit is taken off here only: the row is still `invoiced`, so feeCreditOf leaves its own fee out, and once it
+ * settles its gross fee due counts as used, so a credit pays for one fee and is then gone.
+ */
 async function feeToPay(row: PayRow): Promise<bigint> {
   if (!cardSettings.directFeeEnabled) return 0n;
   const due = BigInt(row.feeDue);
