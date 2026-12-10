@@ -17,7 +17,7 @@ export async function deliverOpen(): Promise<number[]> {
 
 /**
  * R12: with the route on, the delivery job refuses to start unless the rewards key loads from HL_REWARDS_KEYSTORE
- * (password from the owner's start script). With the route off it still runs: pending rows fall back to USDC.
+ * (password from /etc/hyvra/worker-keystore.env, root 0600, read by the worker unit only). With the route off it still runs: pending rows fall back to USDC.
  */
 const hyperJobs: JobModule = async (ctx) => {
   if (hlSettings.enabled) loadRewardsSigner();

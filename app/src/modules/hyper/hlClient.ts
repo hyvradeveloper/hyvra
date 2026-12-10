@@ -185,7 +185,7 @@ let password: string | null = secrets.HL_REWARDS_KEYSTORE_PASSWORD;
 // R12: the password lives only in this closure; drop it from the process env so child processes and dumps lack it.
 scrubSecretFromEnv('HL_REWARDS_KEYSTORE_PASSWORD');
 
-/** Test hook: sets the password the next loadRewardsSigner() uses (the owner's start script sets the env). */
+/** Test hook: sets the password the next loadRewardsSigner() uses (on the box, systemd sets the env from /etc/hyvra/worker-keystore.env). */
 export function setRewardsPassword(p: string | null): void {
   password = p;
 }

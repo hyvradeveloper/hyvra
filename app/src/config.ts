@@ -64,7 +64,10 @@ const envSchema = z
 
     KEEPER_PRIVATE_KEY: optionalHexKey32,
 
-    /** Believe cf-connecting-ip and x-forwarded-for from loopback or private peers. false: socket address only. */
+    /**
+     * Believe the last X-Forwarded-For hop (the one Caddy sets) from a loopback peer only; CF-Connecting-IP and
+     * True-Client-IP are never read (F11, F24). false: socket address only.
+     */
     TRUST_PROXY: boolean(true),
     /** Webhook for push alerts (Slack or Discord style). Empty: alerts only go to the logs. */
     ALERT_WEBHOOK_URL: z.string().default(''),
@@ -279,9 +282,12 @@ const envSchema = z
     HL_NETWORK: z.enum(['mainnet', 'testnet']).default('mainnet'),
     /** Hyperliquid API base URL override (the fork's HyperCore mock). Empty = the HL_NETWORK default; https only in production. */
     HL_API_URL: z.union([z.literal(''), z.string().url()]).default(''),
-    /** Encrypted keystore (v3 JSON) of the rewards account; its password comes from the owner's start script. */
+    /** Encrypted keystore (v3 JSON) of the rewards account; its password is HL_REWARDS_KEYSTORE_PASSWORD below. */
     HL_REWARDS_KEYSTORE: z.string().default(''),
-    /** Hidden-prompt password set in the process env by the start script; read once and removed from the env. */
+    /**
+     * Set in the worker's env by systemd from /etc/hyvra/worker-keystore.env (root 0600, worker unit only, F14); read
+     * once and removed from the env.
+     */
     HL_REWARDS_KEYSTORE_PASSWORD: z.string().default(''),
     /** Public address of the rewards account (float reads, Relay recipient); must equal the keystore's address. */
     HL_REWARDS_ADDRESS: optionalAddress,
