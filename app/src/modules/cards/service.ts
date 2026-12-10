@@ -509,6 +509,58 @@ export async function createCard(
   return v;
 }
 
+/**
+ * Issue fee design 3 step 7: izipay issued the card a `processing` issue payment paid for. Writes the card, its type and
+ * email rows once (each insert is idempotent), binds it, then moves the row `processing` -> `done` (conditional).
+ */
+export async function finishIssue(
+  row: typeof cardPayments.$inferSelect,
+  last4: string | null,
+): Promise<'done' | 'skipped'> {
+  if (row.kind !== 'issue' || row.status !== 'processing' || !row.izipayCardId) return 'skipped';
+  const rec = await readIssueAttempt(row.accountId);
+  const cardType = rec?.providerCardId === row.izipayCardId ? rec.cardType : cardSettings.cardType;
+  await db
+    .insert(cards)
+    .values({
+      accountId: row.accountId,
+      provider: providerScope(),
+      providerCardId: row.izipayCardId,
+      cardRef: cardRefOf(row.izipayCardId),
+      status: 'issued',
+      last4,
+    })
+    .onConflictDoNothing();
+  const card = await cardOf(row.accountId);
+  if (!card || card.providerCardId !== row.izipayCardId) {
+    await sendAlert(
+      'card_pay:review',
+      'critical',
+      'card_pay:review: issued card does not match the account card',
+      {
+        paymentRow: row.id,
+      },
+    );
+    return 'skipped';
+  }
+  await db.insert(cardTypes).values({ cardId: card.id, cardType }).onConflictDoNothing();
+  await recordCardEmail(db, card.id, row.emailSlot ?? null);
+  await bindOne(card).catch((err) =>
+    logger.warn({ cardId: card.id, err: (err as Error).message }, 'cards: bind deferred to the job'),
+  );
+  const done = await db
+    .update(cardPayments)
+    .set({
+      status: 'done',
+      cardId: card.id,
+      doneAt: new Date(issueDeps.now()),
+      updatedAt: new Date(issueDeps.now()),
+    })
+    .where(and(eq(cardPayments.id, row.id), eq(cardPayments.status, 'processing')))
+    .returning({ id: cardPayments.id });
+  return done.length ? 'done' : 'skipped';
+}
+
 export async function getCard(accountId: string): Promise<CardView | null> {
   const row = await cardOf(accountId);
   return row ? viewOf(row, await cardTypeOf(row.id)) : null;

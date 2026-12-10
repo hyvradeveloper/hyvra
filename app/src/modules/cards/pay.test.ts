@@ -1,17 +1,26 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { eq } from 'drizzle-orm';
 import type { Hex } from 'viem';
+import { resolveReview } from '../../../scripts/card-pay-resolve';
 import { setupTestDb, type TestDb } from '../../../test/db-setup';
-import { accounts, cardPayments, cardPayOps, cards, programState } from '../../db/schema';
+import {
+  accounts,
+  cardEmails,
+  cardPayments,
+  cardPayOps,
+  cards,
+  cardTypes,
+  programState,
+} from '../../db/schema';
 import { alertSettings } from '../../lib/alerts';
 import { AppError } from '../../lib/errors';
 import { closeRedis } from '../../lib/redis';
-import { type InvoiceNetwork, relaySettings } from '../relay/client';
+import { type InvoiceNetwork, type RelayRequestState, relaySettings } from '../relay/client';
 import { payDeps, sendDeps } from '../reload/invoicePay';
 import { geoSettings } from '../risk/geofence';
 import { getProgramState } from '../risk/state';
 import { izipayAdapter, setAdapter } from './adapter';
-import { buildCardPay, cardPayDeps, INVOICE_EXPIRED, ISSUE_PAY_REVIEW } from './pay';
+import { buildCardPay, cardPayDeps, INVOICE_EXPIRED, ISSUE_PAY_REVIEW, payPass } from './pay';
 import { issueDeps, type PendingIssue, requestCard } from './service';
 import { cardSettings } from './settings';
 import {
@@ -60,6 +69,7 @@ const chain = {
   prepared: [] as Prepared[],
   quote: (p: QuoteIn) => invoiceRelayQuote({ ...p, amountIn: 10_050_000n }),
   n: 0,
+  relay: 'pending' as RelayRequestState,
 };
 /** USDC (micros) each account holds; default enough for any issue. */
 let usdc = new Map<string, bigint>();
@@ -131,7 +141,9 @@ beforeEach(async () => {
     prepared: [],
     quote: (p: QuoteIn) => invoiceRelayQuote({ ...p, amountIn: 10_050_000n }),
     n: 0,
+    relay: 'pending',
   });
+  izCard = 'pending';
   Object.assign(cardPayDeps, savedCardPay, {
     now: () => clock,
     quote: async (p: QuoteIn) => {
@@ -155,6 +167,7 @@ beforeEach(async () => {
       };
     },
     receipt: async (h: Hex) => chain.receipts.get(h) ?? null,
+    relayStatus: async () => chain.relay,
     nonceAt: async () => ({ nonce: chain.nonce, block: 100n }),
     opEventSeen: async () => chain.eventSeen,
     depositSeen: async () => chain.depositSeen,
@@ -188,12 +201,18 @@ const pending = async (p: Promise<unknown>) => {
   expect(v.status).toBe('pending_payment');
   return v;
 };
+let izCard: 'pending' | 'issued' | 'failed' = 'pending';
 /** izipay live answers: each new idempotency key opens a pending card with its own BSC invoice. */
 const keys: string[] = [];
 const liveIssue = (inv: (n: number) => Record<string, unknown> = () => ({})) => {
   keys.length = 0;
   izAnswer = (s) => {
-    if (!s.path.endsWith('/cards/issue')) return ok({}, 200);
+    if (!s.path.endsWith('/cards/issue')) {
+      const id = s.path.split('/').pop();
+      if (izCard === 'issued')
+        return ok({ card_id: id, issue_status: 'issued', card: { last4: '4821' } }, 200);
+      return ok({ card_id: id, issue_status: izCard === 'failed' ? 'failed' : 'paid_pending_issue' }, 200);
+    }
     const ref = String(s.body?.client_card_ref ?? '');
     if (!keys.includes(ref)) keys.push(ref);
     const n = keys.indexOf(ref) + 1;
@@ -538,5 +557,159 @@ describe('issue fee step 7: card.payBuild builds the one operation the account s
       ['0', 'dead'],
       ['1', null],
     ]);
+  });
+});
+
+describe('issue fee step 8: job cards:pay settles builds, Relay and izipay', () => {
+  beforeEach(() => liveIssue());
+  const TX = `0x${'77'.repeat(32)}` as Hex;
+  /** An account with an open invoice and one recorded build. */
+  const built = async () => {
+    const acct = await account();
+    const v = await pending(createCard(acct));
+    const b = await buildCardPay(acct, v.paymentId);
+    return { acct, paymentId: v.paymentId, hash: b.hash };
+  };
+  const status = async (id: string) =>
+    (await t.db.select().from(cardPayments).where(eq(cardPayments.id, id)))[0]?.status;
+  const land = (hash: Hex, success = true) => {
+    chain.nonce = 1n;
+    chain.receipts.set(hash, { success, txHash: TX, actualGasCost: 0n });
+  };
+
+  test('a landed operation is accepted only when the account sent the quoted USDC to the depository', async () => {
+    const { paymentId, hash } = await built();
+    land(hash);
+    chain.depositSeen = false;
+    await payPass();
+    expect(await status(paymentId)).toBe('invoiced');
+    expect((await t.db.select().from(cardPayOps))[0]?.result).toBeNull();
+    expect(alerts.some((a) => a.includes('card_pay:review'))).toBe(true);
+    chain.depositSeen = true;
+    await payPass();
+    expect(await status(paymentId)).toBe('deposited');
+    expect((await t.db.select().from(cardPayOps))[0]?.result).toBe('landed');
+  });
+
+  test('a reverted operation leaves the payment invoiced', async () => {
+    const { acct, paymentId, hash } = await built();
+    land(hash, false);
+    await payPass();
+    expect(await status(paymentId)).toBe('invoiced');
+    expect((await t.db.select().from(cardPayOps))[0]?.result).toBe('reverted');
+    await buildCardPay(acct, paymentId); // nothing moved: the user can build again
+    expect(chain.prepared).toHaveLength(2);
+  });
+
+  test('relay success is processing until izipay confirms', async () => {
+    const { paymentId, hash } = await built();
+    land(hash);
+    chain.relay = 'success';
+    await payPass();
+    expect(await status(paymentId)).toBe('processing');
+    expect(await t.db.select().from(cards)).toHaveLength(0);
+    await payPass();
+    expect(await status(paymentId)).toBe('processing');
+  });
+
+  test('relay refund marks refunded and the next create opens a fresh attempt', async () => {
+    const { acct, paymentId, hash } = await built();
+    land(hash);
+    chain.relay = 'refund';
+    await payPass();
+    expect(await status(paymentId)).toBe('refunded');
+    const v = await pending(createCard(acct));
+    expect(v.paymentId).not.toBe(paymentId);
+    expect(new Set(keys).size).toBe(2);
+  });
+
+  test('relay failure goes to review with a critical alert', async () => {
+    const { paymentId, hash } = await built();
+    land(hash);
+    chain.relay = 'failure';
+    await payPass();
+    await payPass();
+    expect(await status(paymentId)).toBe('review');
+    const hits = alerts.filter((a) => a.includes('card_pay:relay_failure'));
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.startsWith('[hyvra critical]')).toBe(true);
+  });
+
+  test('izipay issued writes the card, type and email rows once and binds', async () => {
+    const { acct, paymentId, hash } = await built();
+    land(hash);
+    chain.relay = 'success';
+    izCard = 'issued';
+    await payPass();
+    await payPass();
+    expect(await status(paymentId)).toBe('done');
+    const rows = await t.db.select().from(cards);
+    expect(rows.map((c) => [c.accountId, c.providerCardId, c.last4])).toEqual([[acct, 'card_1', '4821']]);
+    expect(await t.db.select().from(cardTypes)).toHaveLength(1);
+    expect((await t.db.select().from(cardEmails)).map((e) => e.slot)).toEqual([1]);
+    const [row] = await t.db.select().from(cardPayments).where(eq(cardPayments.id, paymentId));
+    expect(row?.cardId).toBe(rows[0]?.id);
+    expect(settlementCalls).toEqual([]);
+  });
+
+  test('paid past the grace time goes to review with one alert', async () => {
+    const { paymentId, hash } = await built();
+    land(hash);
+    chain.relay = 'pending';
+    await payPass();
+    expect(await status(paymentId)).toBe('deposited');
+    clock += 1801_000;
+    await payPass();
+    await payPass();
+    expect(await status(paymentId)).toBe('review');
+    expect(alerts.filter((a) => a.includes('card_pay:review'))).toHaveLength(1);
+  });
+
+  test('an expired unpaid invoice frees the account', async () => {
+    const acct = await account();
+    const v = await pending(createCard(acct));
+    clock += 21 * 60_000;
+    await payPass();
+    expect(await status(v.paymentId)).toBe('expired');
+    const w = await pending(createCard(acct));
+    expect(w.paymentId).not.toBe(v.paymentId);
+  });
+
+  test('a review row is closed only by the owner script', async () => {
+    const { paymentId, hash } = await built();
+    land(hash);
+    chain.relay = 'failure';
+    await payPass();
+    expect(await status(paymentId)).toBe('review');
+    clock += 3 * 3600_000;
+    await payPass(); // the job never moves a review row
+    expect(await status(paymentId)).toBe('review');
+    await expect(resolveReview(paymentId, 'done', 'x')).rejects.toThrow();
+    await expect(resolveReview(paymentId, 'refunded', '')).rejects.toThrow();
+    expect(await resolveReview(paymentId, 'refunded', 'paid back by the team')).toEqual({
+      id: paymentId,
+      status: 'refunded',
+    });
+    expect(await status(paymentId)).toBe('refunded');
+    // only a review row moves
+    await expect(resolveReview(paymentId, 'processing', 'again')).rejects.toThrow('no payment row in review');
+  });
+
+  test('one bad row never stops the pass', async () => {
+    const a = await built();
+    const b = await built();
+    land(a.hash);
+    chain.receipts.set(b.hash, { success: true, txHash: TX, actualGasCost: 0n });
+    let first = true;
+    cardPayDeps.depositSeen = async () => {
+      if (first) {
+        first = false;
+        throw new Error('rpc down');
+      }
+      return true;
+    };
+    const r = await payPass();
+    expect(r.failed).toBe(1);
+    expect([await status(a.paymentId), await status(b.paymentId)].sort()).toEqual(['deposited', 'invoiced']);
   });
 });

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import {
   type Address,
   decodeEventLog,
@@ -29,9 +29,13 @@ import {
   quoteRequestId,
   quoteTxs,
   type RelayQuote,
+  type RelayRequestState,
+  relayRequestStatus,
   relaySettings,
 } from '../relay/client';
 import { getProgramState } from '../risk/state';
+import { adapter } from './adapter';
+import { finishIssue } from './service';
 import {
   assertWritesAllowed,
   cardSettings,
@@ -60,6 +64,7 @@ export const INVOICE_EXPIRED = 'The invoice expired. Nothing was paid; start aga
 export const cardPayDeps = {
   now: () => Date.now(),
   quote: quoteInvoicePay,
+  relayStatus: (requestId: string): Promise<RelayRequestState> => relayRequestStatus(requestId),
   prepare: prepareUserOp,
   receipt: (hash: Hex) => currentBundler().receipt(hash),
   /** The account's EntryPoint nonce (key 0) at a block, and that block. */
@@ -318,4 +323,141 @@ export async function buildCardPay(accountId: string, paymentId: string): Promis
       token,
     );
   }
+}
+
+// ---------------------------------------------------------------- job cards:pay (design 3 step 7)
+
+export const CARD_PAY_EVERY_MS = 10_000;
+
+type Move = {
+  from: PayRow['status'];
+  to: PayRow['status'];
+  error?: string;
+  alert?: { key: string; message: string };
+};
+
+/** Every status change is a conditional UPDATE on the old status; the alert goes out only when this pass moved it. */
+async function move(row: PayRow, m: Move): Promise<boolean> {
+  const now = new Date(cardPayDeps.now());
+  const moved = await db
+    .update(cardPayments)
+    .set({
+      status: m.to,
+      updatedAt: now,
+      ...(m.error ? { error: m.error } : {}),
+      ...(m.to === 'refunded' || m.to === 'expired' ? { doneAt: now } : {}),
+    })
+    .where(and(eq(cardPayments.id, row.id), eq(cardPayments.status, m.from)))
+    .returning({ id: cardPayments.id });
+  if (moved.length && m.alert)
+    await sendAlert(m.alert.key, 'critical', `${m.alert.key}: ${m.alert.message}`, {
+      paymentRow: row.id,
+      kind: row.kind,
+      support: row.id.slice(0, 8),
+    });
+  return moved.length > 0;
+}
+
+const toReview = (from: PayRow['status'], error: string, key = 'card_pay:review', message = error): Move => ({
+  from,
+  to: 'review',
+  error,
+  alert: { key, message },
+});
+
+/** One payment row, one step forward. Throws are caught by the pass (one bad row never stops it). */
+export async function advancePayment(row: PayRow): Promise<PayRow['status']> {
+  const [acct] = await db
+    .select({ address: accounts.address })
+    .from(accounts)
+    .where(eq(accounts.id, row.accountId));
+  if (!acct) return row.status;
+  const sender = getAddress(acct.address);
+  const now = cardPayDeps.now();
+  if (row.status === 'invoiced' || row.status === 'expired') {
+    const settled = await settleBuilds(row, sender);
+    if (settled.landed) {
+      // failure mode 16: a build signed earlier landed after the invoice expired: the money is at izipay
+      if (row.status === 'expired') await move(row, toReview('expired', 'paid after the invoice expired'));
+      if (row.status === 'expired') return 'review';
+      const [next] = await db.select().from(cardPayments).where(eq(cardPayments.id, row.id));
+      return next?.status === 'deposited' ? advancePayment(next) : (next?.status ?? row.status);
+    }
+    if (row.status === 'invoiced' && now >= row.invoiceExpiresAt.getTime() && !settled.unresolved) {
+      // a build whose nonce has not moved may still be sent: the row stays in the pass while it is unresolved, and a
+      // late landing goes to review (failure mode 16)
+      if (await move(row, { from: 'invoiced', to: 'expired' })) return 'expired';
+    }
+    return row.status;
+  }
+  const graceOver = now - row.updatedAt.getTime() > cardSettings.payReviewGraceSec * 1000;
+  if (row.status === 'deposited') {
+    const [landed] = await db
+      .select()
+      .from(cardPayOps)
+      .where(and(eq(cardPayOps.paymentId, row.id), eq(cardPayOps.result, 'landed')));
+    if (!landed) {
+      await move(row, toReview('deposited', 'deposited with no landed build'));
+      return 'review';
+    }
+    const st = await cardPayDeps.relayStatus(landed.relayRequestId);
+    if (st === 'success' && (await move(row, { from: 'deposited', to: 'processing' })))
+      return advancePayment({ ...row, status: 'processing', updatedAt: new Date(now) });
+    if (st === 'refund' && (await move(row, { from: 'deposited', to: 'refunded' }))) return 'refunded';
+    if (st === 'failure') {
+      await move(
+        row,
+        toReview('deposited', 'relay failure', 'card_pay:relay_failure', 'Relay reported failure'),
+      );
+      return 'review';
+    }
+    if (graceOver) {
+      await move(row, toReview('deposited', 'relay past the grace time'));
+      return 'review';
+    }
+    return row.status;
+  }
+  if (row.status === 'processing' && row.kind === 'issue' && row.izipayCardId) {
+    const a = adapter();
+    if (!a.cardStatus) return row.status;
+    const c = await a.cardStatus(row.izipayCardId);
+    if (c.status === 'issued') return (await finishIssue(row, c.last4)) === 'done' ? 'done' : row.status;
+    if (c.status === 'failed') {
+      await move(row, toReview('processing', 'izipay reported the issue failed'));
+      return 'review';
+    }
+    if (graceOver) {
+      await move(row, toReview('processing', 'izipay past the grace time'));
+      return 'review';
+    }
+  }
+  return row.status;
+}
+
+/** Job cards:pay: every open payment row, and expired rows with a build not yet resolved. */
+export async function payPass(max = 50): Promise<{ seen: number; failed: number }> {
+  const rows = await db
+    .select()
+    .from(cardPayments)
+    .where(
+      or(
+        inArray(cardPayments.status, ['invoiced', 'deposited', 'processing']),
+        and(
+          eq(cardPayments.status, 'expired'),
+          sql`exists (select 1 from card_pay_ops o where o.payment_id = ${cardPayments.id} and o.result is null)`,
+        ),
+      ),
+    )
+    .orderBy(cardPayments.createdAt)
+    .limit(max);
+  let failed = 0;
+  for (const row of rows) {
+    try {
+      await advancePayment(row);
+    } catch (err) {
+      failed++;
+      logger.warn({ paymentRow: row.id, err: (err as Error).message }, 'cards:pay: row skipped this pass');
+    }
+  }
+  return { seen: rows.length, failed };
 }
