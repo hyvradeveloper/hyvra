@@ -130,13 +130,15 @@ health_api() { # health_api <want sha>: HTTP 200 and the body proves this releas
     why="$(python3 -c '
 import json, sys
 want, chain, code = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-if code != "200":
-    print(f"HTTP {code}"); sys.exit()
 try:
     h = json.loads(sys.stdin.read())
 except Exception:
+    h = None
+bad = [k for k in ("db", "redis", "chain") if isinstance(h, dict) and h.get(k) != "ok"]
+if code != "200":
+    print(f"HTTP {code}" + (" down: " + ",".join(bad) if bad else "")); sys.exit()
+if not isinstance(h, dict):
     print("not JSON"); sys.exit()
-bad = [k for k in ("db", "redis", "chain") if h.get(k) != "ok"]
 ver, cid = h.get("version"), h.get("chainId")
 if ver != want: print(f"version {ver!r} is not {want[:12]}")
 elif cid != chain: print(f"chainId {cid} is not {chain}")

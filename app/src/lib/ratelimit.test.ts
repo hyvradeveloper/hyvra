@@ -1,8 +1,8 @@
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import { type Context, Hono } from 'hono';
 import { type Env, jsonError } from './http';
-import { clientIp, ipBucket, proxySettings, rateLimit } from './ratelimit';
-import { closeRedis } from './redis';
+import { clientIp, ipBucket, proxySettings, rateLimit, rateLimitSettings } from './ratelimit';
+import { closeRedis, getRedis } from './redis';
 
 afterAll(closeRedis);
 
@@ -24,6 +24,38 @@ test('empty key skips limiting', async () => {
   const app = new Hono<Env>();
   app.get('/x', rateLimit({ name: 'skip', key: () => '', points: 1, windowSec: 30 }), (c) => c.json({}));
   for (let i = 0; i < 3; i++) expect((await app.request('/x')).status).toBe(200);
+});
+
+test('BACKLOG 89: an unreachable Redis fails closed with 503 instead of hanging the request', async () => {
+  const r = getRedis();
+  const never = () => new Promise<never>(() => {});
+  const multi = spyOn(r, 'multi').mockImplementation((() => {
+    const m = { incr: () => m, expire: () => m, ttl: () => m, exec: never };
+    return m;
+  }) as unknown as typeof r.multi);
+  const saved = rateLimitSettings.timeoutMs;
+  rateLimitSettings.timeoutMs = 100;
+  try {
+    const app = new Hono<Env>();
+    app.onError(jsonError);
+    let reached = false;
+    app.get('/x', rateLimit({ name: 'down', key: () => 'k', points: 5, windowSec: 30 }), (c) => {
+      reached = true;
+      return c.json({});
+    });
+    const res = await Promise.race([
+      app.request('/x'),
+      new Promise<'no reply'>((done) => setTimeout(() => done('no reply'), 3000)),
+    ]);
+    expect(res).not.toBe('no reply');
+    if (res === 'no reply') return;
+    expect(res.status).toBe(503);
+    expect(((await res.json()) as { error: { code: string } }).error.code).toBe('UPSTREAM_UNAVAILABLE');
+    expect(reached).toBe(false);
+  } finally {
+    rateLimitSettings.timeoutMs = saved;
+    multi.mockRestore();
+  }
 });
 
 describe('L-2: clientIp', () => {

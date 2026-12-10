@@ -15,11 +15,34 @@ export type RateLimitOptions = {
   name?: string;
 };
 
+export const rateLimitSettings = { timeoutMs: 2_000 };
+
+/**
+ * BACKLOG 89: an unreachable Redis queues commands forever (maxRetriesPerRequest: null), which hung every request.
+ * The counter is bounded; when Redis does not answer in time the request is refused with 503 (fail closed: no
+ * request goes unlimited).
+ */
+async function bounded<T>(p: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('rate limit store timeout')), rateLimitSettings.timeoutMs);
+  });
+  try {
+    return await Promise.race([p, timeout]);
+  } catch {
+    throw new AppError('UPSTREAM_UNAVAILABLE', 'The service is busy. Please try again shortly.', 503);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Fixed-window counter: INCR + EXPIRE in a MULTI. Returns the count and seconds until reset. */
 export async function hit(key: string, windowSec: number): Promise<{ count: number; retryAfter: number }> {
   const redis = getRedis();
   const redisKey = `rl:${key}`;
-  const res = await redis.multi().incr(redisKey).expire(redisKey, windowSec, 'NX').ttl(redisKey).exec();
+  const res = await bounded(
+    redis.multi().incr(redisKey).expire(redisKey, windowSec, 'NX').ttl(redisKey).exec(),
+  );
   const count = Number(res?.[0]?.[1] ?? 0);
   const ttl = Number(res?.[2]?.[1] ?? windowSec);
   return { count, retryAfter: ttl > 0 ? ttl : windowSec };

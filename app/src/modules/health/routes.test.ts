@@ -1,7 +1,18 @@
-import { expect, test } from 'bun:test';
+import { afterAll, afterEach, expect, spyOn, test } from 'bun:test';
 import { Hono } from 'hono';
+import { buildApp } from '../../app';
 import type { Env } from '../../lib/http';
-import health, { resetHealthCache } from './routes';
+import { closeRedis, getRedis } from '../../lib/redis';
+import health, { healthProbes, healthSettings, resetHealthCache } from './routes';
+
+const realProbes = { ...healthProbes };
+const realTimeout = healthSettings.timeoutMs;
+afterEach(() => {
+  Object.assign(healthProbes, realProbes);
+  healthSettings.timeoutMs = realTimeout;
+  resetHealthCache();
+});
+afterAll(closeRedis);
 
 test('health reports chain 99901', async () => {
   const app = new Hono<Env>();
@@ -10,7 +21,7 @@ test('health reports chain 99901', async () => {
   for (const path of ['/health', '/v1/health']) {
     const res = await app.request(path);
     const body = (await res.json()) as Record<string, unknown>;
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(body.ok === true ? 200 : 503);
     expect(Object.keys(body).sort()).toEqual(['chain', 'chainId', 'db', 'ok', 'redis', 'version']);
     expect(body.chainId).toBe(99901);
     expect(['ok', 'down']).toContain(body.db as string);
@@ -38,4 +49,57 @@ test('L-4: requests inside the cache window share one check', async () => {
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+const never = () => new Promise<never>(() => {});
+/** A reply within `ms`, or the string 'no reply' (the BACKLOG 89 symptom: the request hung). */
+const within = (p: Promise<Response> | Response, ms: number) =>
+  Promise.race([p, new Promise<'no reply'>((r) => setTimeout(() => r('no reply'), ms))]);
+
+test('BACKLOG 89: with Redis unreachable, /health answers 503 naming redis through the whole middleware stack', async () => {
+  // an unreachable Redis queues every command forever (maxRetriesPerRequest: null): ping and the global limiter hang
+  const r = getRedis();
+  const multi = spyOn(r, 'multi').mockImplementation((() => {
+    const m = { incr: () => m, expire: () => m, ttl: () => m, exec: never };
+    return m;
+  }) as unknown as typeof r.multi);
+  try {
+    healthSettings.timeoutMs = 100;
+    healthProbes.db = async () => 1;
+    healthProbes.redis = never;
+    healthProbes.chain = async () => 'ok';
+    const app = buildApp([health]);
+    for (const path of ['/health', '/v1/health']) {
+      const res = await within(app.request(path), 3000);
+      expect(res).not.toBe('no reply');
+      if (res === 'no reply') return;
+      expect(res.status).toBe(503);
+      const body = (await res.json()) as Record<string, unknown>;
+      expect(body).toMatchObject({ ok: false, db: 'ok', redis: 'down', chain: 'ok', chainId: 99901 });
+    }
+  } finally {
+    multi.mockRestore();
+  }
+});
+
+test('BACKLOG 89: with the database down, /health answers 503 naming db; all parts up is 200', async () => {
+  healthSettings.timeoutMs = 100;
+  healthProbes.db = never;
+  healthProbes.redis = async () => 'PONG';
+  healthProbes.chain = async () => 'ok';
+  const app = new Hono<Env>();
+  health(app);
+  const res = await within(app.request('/health'), 3000);
+  expect(res).not.toBe('no reply');
+  if (res === 'no reply') return;
+  expect(res.status).toBe(503);
+  expect(await res.json()).toMatchObject({ ok: false, db: 'down', redis: 'ok', chain: 'ok' });
+  healthProbes.db = () => Promise.reject(new Error('connection refused'));
+  resetHealthCache();
+  expect(await (await app.request('/health')).json()).toMatchObject({ ok: false, db: 'down' });
+  healthProbes.db = async () => 1;
+  resetHealthCache();
+  const up = await app.request('/health');
+  expect(up.status).toBe(200);
+  expect(await up.json()).toMatchObject({ ok: true, db: 'ok', redis: 'ok', chain: 'ok' });
 });

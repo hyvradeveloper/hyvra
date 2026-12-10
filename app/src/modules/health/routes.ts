@@ -19,29 +19,34 @@ async function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
 }
 
 const check = (fn: () => Promise<unknown>): Promise<Check> =>
-  withTimeout(fn(), 2000).then(
+  withTimeout(Promise.resolve().then(fn), healthSettings.timeoutMs).then(
     () => 'ok' as const,
     () => 'down' as const,
   );
 
-async function chainCheck(): Promise<Check> {
+async function chainProbe(): Promise<unknown> {
   const url = config.RPC_URLS[0] ?? config.PUBLIC_RPC_URL;
-  if (!url) return 'down';
-  return check(async () => {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_chainId', params: [] }),
-      signal: AbortSignal.timeout(2000),
-    });
-    const json = (await res.json()) as { result?: string };
-    if (!json.result) throw new Error('no result');
+  if (!url) throw new Error('no RPC url');
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_chainId', params: [] }),
+    signal: AbortSignal.timeout(2000),
   });
+  const json = (await res.json()) as { result?: string };
+  if (!json.result) throw new Error('no result');
+  return json.result;
 }
 
 type Health = { ok: boolean; version: string; chainId: number; db: Check; redis: Check; chain: Check };
 
-export const healthSettings = { cacheMs: 5_000 };
+export const healthSettings = { cacheMs: 5_000, timeoutMs: 2_000 };
+/** What each part's check runs (tests swap them to take a part down). Each is bounded by healthSettings.timeoutMs. */
+export const healthProbes: Record<'db' | 'redis' | 'chain', () => Promise<unknown>> = {
+  db: () => sql`select 1`,
+  redis: () => getRedis().ping(),
+  chain: chainProbe,
+};
 let cached: { at: number; result: Promise<Health> } | null = null;
 export const resetHealthCache = (): void => {
   cached = null;
@@ -49,9 +54,9 @@ export const resetHealthCache = (): void => {
 
 async function readHealth(): Promise<Health> {
   const [db, redis, chain] = await Promise.all([
-    check(() => sql`select 1`),
-    check(() => getRedis().ping()),
-    chainCheck(),
+    check(healthProbes.db),
+    check(healthProbes.redis),
+    check(healthProbes.chain),
   ]);
   return {
     ok: db === 'ok' && redis === 'ok' && chain === 'ok',
@@ -69,7 +74,9 @@ export default (app: Hono<Env>) => {
     if (!cached || Date.now() - cached.at >= healthSettings.cacheMs) {
       cached = { at: Date.now(), result: readHealth() };
     }
-    return c.json(await cached.result);
+    const h = await cached.result;
+    // BACKLOG 89: 503 when any part is down; the body names it (db, redis or chain: "down")
+    return c.json(h, h.ok ? 200 : 503);
   };
   app.get('/health', handler);
   app.get('/v1/health', handler);

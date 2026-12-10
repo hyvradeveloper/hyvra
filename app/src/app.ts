@@ -8,6 +8,7 @@ import { ipKey, rateLimit } from './lib/ratelimit';
 import { websocket } from './lib/ws';
 
 export const GLOBAL_LIMIT = { points: 300, windowSec: 60 } as const;
+const HEALTH_PATHS = new Set(['/health', '/v1/health']);
 
 /** The app with its middleware. Modules are passed in because importing them has side effects (payment providers). */
 export function buildApp(mounts: readonly ((app: Hono<Env>) => void)[]): Hono<Env> {
@@ -36,11 +37,16 @@ export function buildApp(mounts: readonly ((app: Hono<Env>) => void)[]): Hono<En
         ),
     }),
   );
-  // R13: 300 requests a minute per IP /64 across the whole API (procedures add stricter limits)
-  app.use(
-    '*',
-    rateLimit({ name: 'global', key: ipKey, points: GLOBAL_LIMIT.points, windowSec: GLOBAL_LIMIT.windowSec }),
-  );
+  // R13: 300 requests a minute per IP /64 across the whole API (procedures add stricter limits). /health is not
+  // counted (BACKLOG 89): it must answer, and name the part, when the limiter's Redis is the part that is down; its
+  // result is cached (healthSettings.cacheMs), so requests share one check.
+  const globalLimit = rateLimit({
+    name: 'global',
+    key: ipKey,
+    points: GLOBAL_LIMIT.points,
+    windowSec: GLOBAL_LIMIT.windowSec,
+  });
+  app.use('*', (c, next) => (HEALTH_PATHS.has(c.req.path) ? next() : globalLimit(c, next)));
   app.onError(jsonError);
   app.notFound(notFound);
   for (const mount of mounts) mount(app);

@@ -29,7 +29,8 @@ cat >"$T/bin/curl" <<'EOF'
 if [[ "$*" == *eth_chainId* ]]; then printf '{"jsonrpc":"2.0","id":1,"result":"%s"}' "$(cat "$FAKE/chain_hex" 2>/dev/null || echo 0x1863d)"; exit 0; fi
 rev="$(cat "$HYVRA_TEST_ROOT/opt/hyvra/current/REVISION" 2>/dev/null)"
 okv=true; [[ -n "$rev" && "$rev" == "$(cat "$FAKE/bad_sha" 2>/dev/null)" ]] && okv=false
-printf '{"ok":%s,"version":"%s","chainId":99901,"db":"ok","redis":"ok","chain":"ok"}\n200' "$okv" "$rev"
+rd=ok; st=200; [[ -e "$FAKE/redis_down" ]] && { okv=false; rd=down; st=503; }
+printf '{"ok":%s,"version":"%s","chainId":99901,"db":"ok","redis":"%s","chain":"ok"}\n%s' "$okv" "$rev" "$rd" "$st"
 EOF
 printf '#!/usr/bin/env bash\nexit 0\n' >"$T/bin/journalctl"
 chmod +x "$T/bin/"*
@@ -96,6 +97,8 @@ check "migrate runs before any restart; api restarts before worker; units enable
 check "--check healthy (version matches REVISION)" '[[ $rc == 0 ]] && grep -q "all healthy" "$T/out"'
 echo "$S1" >"$T/bad_sha"; (bash "$DEPLOY" --local --check >"$T/out" 2>&1); rc=$?; rm -f "$T/bad_sha"
 check "--check unhealthy when /health says ok=false" '[[ $rc == 1 ]] && grep -q "down" "$T/out"'
+touch "$T/redis_down"; (bash "$DEPLOY" --local --check >"$T/out" 2>&1); rc=$?; rm -f "$T/redis_down"
+check "--check names the part on a 503 (BACKLOG 89)" '[[ $rc == 1 ]] && grep -q "HTTP 503 down: redis" "$T/out"'
 
 # ---- production state: owner lines and the deployment record are required
 mv "$P/etc/hyvra/rehearsal.env" "$T/rehearsal.env.off"
