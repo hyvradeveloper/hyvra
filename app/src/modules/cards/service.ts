@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { and, eq, inArray } from 'drizzle-orm';
 import { getAddress, zeroAddress } from 'viem';
 import { db } from '../../db/client';
-import { accounts, cardEmails, cards, cardTypes, kv } from '../../db/schema';
+import { accounts, CARD_PAYMENT_OPEN, cardEmails, cardPayments, cards, cardTypes, kv } from '../../db/schema';
 import { sendAlert } from '../../lib/alerts';
 import { AppError } from '../../lib/errors';
 import { logger } from '../../lib/logger';
@@ -10,7 +10,7 @@ import { getRedis } from '../../lib/redis';
 import { escrow } from '../reload/escrow';
 import { PayError, type PayState, payDeps, payerReady, payInvoice, payStateKey } from '../reload/invoicePay';
 import { allowCardOrder } from '../risk';
-import { APPLEPAY_TYPE, adapter, type CardCodes, type CardDetails } from './adapter';
+import { APPLEPAY_TYPE, adapter, BalanceFundedError, type CardCodes, type CardDetails } from './adapter';
 import { sha256 } from './domain';
 import { assertPoolMatches, PAUSED_MESSAGE, pickEmailSlot, poolEntry, recordCardEmail } from './emails';
 import { ProviderError } from './provider';
@@ -193,6 +193,47 @@ const SENDING_YOUNG_MS = 2 * 120_000 + 60_000;
 const beingCreated = () =>
   new AppError('CONFLICT', 'Your card is being created. Try again in a moment.', 409);
 
+export const REVIEW_MESSAGE = 'We are checking the outcome of this payment. Do not make another payment.';
+
+/**
+ * Issue fee step 5: an izipay answer that was paid from the izipay balance (or paid with no invoice we stored) puts the
+ * issue in `review` with a critical alert. The row holds the account (one open issue), so nothing is asked of izipay
+ * again until a person closes it (scripts/card-pay-resolve.ts). The user paid nothing.
+ */
+async function issueToReview(
+  accountId: string,
+  rec: IssueAttempt,
+  providerCardId: string | null,
+  why: 'funded_from_balance' | 'paid_without_invoice',
+): Promise<AppError> {
+  const [row] = await db
+    .insert(cardPayments)
+    .values({
+      accountId,
+      kind: 'issue',
+      status: 'review',
+      amount: cardSettings.issueFeeMicros.toString(),
+      network: 'bsc',
+      izipayCardId: providerCardId,
+      paymentId: `review:${rec.key}`,
+      payAddress: '',
+      payAmount: '0',
+      invoiceExpiresAt: new Date(payDeps.now()),
+      emailSlot: rec.emailSlot ?? null,
+      error: why,
+    })
+    .onConflictDoNothing()
+    .returning({ id: cardPayments.id });
+  await sendAlert(
+    'card_pay:funded_from_balance',
+    'critical',
+    'card_pay:funded_from_balance: izipay answered a card issue as paid without our invoice; payment in review',
+    { accountId, paymentRow: row?.id ?? null, why },
+  );
+  const support = row?.id ? ` Support id ${row.id.slice(0, 8)}` : '';
+  return new AppError('UPSTREAM_UNAVAILABLE', `${REVIEW_MESSAGE}${support}`, 503);
+}
+
 /** Live izipay (sandbox included) sends a team email; mock uses the pool only when one is configured. */
 const usesEmailPool = () => cardSettings.mode === 'live' || cardSettings.cardholderEmails.length > 0;
 
@@ -274,6 +315,19 @@ export async function createCard(
       !(await reserveIssueBudget(budget))
     )
       throw new AppError('UPSTREAM_UNAVAILABLE', 'New cards are paused. Please try again later.', 503);
+    // issue fee: one open issue payment per account; a row in review holds the account until a person closes it
+    const [open] = await db
+      .select({ id: cardPayments.id, status: cardPayments.status })
+      .from(cardPayments)
+      .where(
+        and(
+          eq(cardPayments.accountId, accountId),
+          eq(cardPayments.kind, 'issue'),
+          inArray(cardPayments.status, [...CARD_PAYMENT_OPEN]),
+        ),
+      );
+    if (open?.status === 'review')
+      throw new AppError('CONFLICT', `${REVIEW_MESSAGE} Support id ${open.id.slice(0, 8)}`, 409);
     // F6: recorded before the supplier call, so even a lost izipay answer is replayed under this key and type.
     // Design 8: a new attempt takes an email slot in the same transaction; a replay keeps its recorded slot.
     if (rec !== prev) {
@@ -297,6 +351,8 @@ export async function createCard(
     try {
       issued = await adapter().createCard(accountId, rec.key, rec.cardType, email);
     } catch (err) {
+      if (err instanceof BalanceFundedError)
+        throw await issueToReview(accountId, rec, err.providerRef, 'funded_from_balance');
       // BACKLOG 108: izipay refused the chosen type (403 CARD_TYPE_UNAVAILABLE; nothing issued, nothing charged):
       // issue the default type under its own deterministic key, recorded first so every retry replays this card.
       if (
@@ -312,8 +368,18 @@ export async function createCard(
         fellBack: true,
       };
       await writeIssueAttempt(accountId, rec);
-      issued = await adapter().createCard(accountId, rec.key, rec.cardType, email);
+      try {
+        issued = await adapter().createCard(accountId, rec.key, rec.cardType, email);
+      } catch (e) {
+        if (e instanceof BalanceFundedError)
+          throw await issueToReview(accountId, rec, e.providerRef, 'funded_from_balance');
+        throw e;
+      }
     }
+    // step 5: a live (not sandbox) answer with no invoice, for an attempt that never stored one, was paid by someone
+    // other than this account (the izipay balance): review, never a card
+    if (cardSettings.mode === 'live' && !izipaySandbox() && !issued.invoice && !rec.paymentId)
+      throw await issueToReview(accountId, rec, issued.providerCardId, 'paid_without_invoice');
     // F6: card id and payment id are in the database before any payment is sent
     rec = {
       ...rec,

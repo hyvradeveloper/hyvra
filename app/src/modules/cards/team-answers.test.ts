@@ -310,10 +310,18 @@ describe('izipay live adapter: details, codes and card type on the wire (fake fe
               status: 201,
               body: {
                 success: true,
-                data: { card_id: 'card_test_2', issue_status: 'issued', card: { last4: '7450' } },
+                data: {
+                  card_id: 'card_test_2',
+                  issue_status: 'issued',
+                  duplicate: true,
+                  card: { last4: '7450' },
+                },
               },
             },
       );
+      // issue fee step 5: a live key's issued answer with no invoice goes to review; the izipay sandbox key has no
+      // invoice by design, so the fallback is shown on the sandbox path
+      cardSettings.apiKey = 'izpk_test_not_real';
       const u = await signIn(t.db);
       const v = data<View>(
         await call(app, 'card.create', { cardType: 'mastercard_applepay' }, { cookie: u.cookie }),
@@ -339,6 +347,7 @@ describe('izipay live adapter: details, codes and card type on the wire (fake fe
         data: {
           topup_id: 'ctopup_1',
           status: 'credited',
+          duplicate: true, // a first answer already credited is refused (issue fee step 5)
           fee_pct: '3',
           fee_usd: '0.17',
           network_fee: '0.1',

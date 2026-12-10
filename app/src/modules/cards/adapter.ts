@@ -313,6 +313,26 @@ function liveInvoice(data: unknown, network: InvoiceNetwork): StoredInvoice {
   return invoice;
 }
 
+/**
+ * Issue fee step 5: izipay must never pay a card or top-up from the izipay account balance.
+ * An answer that says so, or a FIRST answer (not an idempotent replay) that is already paid, issued or credited with no
+ * invoice, is refused; the card service puts the payment in review with a critical alert. Live keys only.
+ */
+export const FUNDED_FROM_BALANCE = 'FUNDED_FROM_BALANCE';
+export class BalanceFundedError extends ProviderError {
+  constructor(public readonly providerRef: string | null) {
+    super('unknown', 'invalid_response', FUNDED_FROM_BALANCE);
+  }
+}
+function refuseBalanceFunded(data: unknown, paidWithoutInvoice: boolean): void {
+  if (izipaySandbox()) return;
+  const d = record(data);
+  const fundedFrom = str(d.funded_from)?.toLowerCase();
+  const duplicate = d.duplicate === true;
+  if (fundedFrom === 'balance' || (paidWithoutInvoice && !duplicate))
+    throw new BalanceFundedError(identifier(d.card_id ?? d.topup_id ?? d.id));
+}
+
 export const izipayAdapter: CardAdapter = {
   kind: 'izipay',
   async createCard(_accountId, idempotencyKey, cardType, cardholderEmail) {
@@ -334,6 +354,7 @@ export const izipayAdapter: CardAdapter = {
     if (!card.providerCardId) throw new ProviderError('unknown', 'invalid_response');
     // an issue already paid (paid_pending_issue, e.g. a replay after the invoice was paid) waits on izipay, not on us
     const paid = /^paid/.test(str(record(data).issue_status)?.toLowerCase() ?? '');
+    refuseBalanceFunded(data, card.issued || paid);
     if (!izipaySandbox() && !card.issued && !paid) {
       const invoice = liveInvoice(data, 'bsc');
       return { providerCardId: card.providerCardId, last4: card.last4, status: 'pending', invoice };
@@ -371,6 +392,7 @@ export const izipayAdapter: CardAdapter = {
     const providerRef = identifier(data.topup_id ?? data.id);
     if (!providerRef) throw new ProviderError('unknown', 'invalid_response');
     const state = RELOAD_STATES[str(data.status)?.toLowerCase() ?? ''] ?? 'pending';
+    refuseBalanceFunded(data, state === 'credited');
     const invoice =
       !izipaySandbox() && state === 'pending' ? liveInvoice(data, topupInvoiceNetwork()) : undefined;
     const supplier = supplierFeeFromResponse(data) ?? undefined;

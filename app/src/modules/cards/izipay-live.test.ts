@@ -68,7 +68,9 @@ const cardBody = (last4 = '7450', issue = 'issued') =>
 
 describe('izipay live adapter (sandbox shapes)', () => {
   test('BACKLOG 111: a live issue asks for a per-card BSC USDT invoice, never the izipay balance', async () => {
-    answer = () => cardBody('7450');
+    // an issued answer is only accepted as a replay (issue fee step 5); a first answer with no invoice is refused
+    answer = () =>
+      ok({ card_id: 'card_test_1', issue_status: 'issued', duplicate: true, card: { last4: '7450' } });
     expect(await izipayAdapter.createCard('acct', 'key_1', undefined, EMAIL)).toEqual({
       providerCardId: 'card_test_1',
       last4: '7450',
@@ -169,7 +171,8 @@ describe('izipay live adapter (sandbox shapes)', () => {
   });
 
   test('a paid_pending_issue card is pending with no fake last4, then promoted once issued', async () => {
-    answer = () => ok({ card_id: 'card_test_1', issue_status: 'paid_pending_issue' }, 201);
+    // a replay (duplicate) after the invoice was paid; a first answer that is already paid is refused (issue fee step 5)
+    answer = () => ok({ card_id: 'card_test_1', issue_status: 'paid_pending_issue', duplicate: true }, 201);
     const c = await izipayAdapter.createCard('acct', 'key_1', undefined, EMAIL);
     expect(c).toEqual({ providerCardId: 'card_test_1', last4: null, status: 'pending' });
     const s = await seedCard(t.db, { providerCardId: 'card_test_1', status: 'pending' });
@@ -187,6 +190,7 @@ describe('izipay live adapter (sandbox shapes)', () => {
         {
           topup_id: 'ctopup_1',
           status: 'credited',
+          duplicate: true, // a first answer already credited is refused (issue fee step 5)
           amount_usd: '20',
           amount_on_card: '19.3',
           network: 'polygon',
@@ -320,5 +324,44 @@ describe('izipay live adapter (sandbox shapes)', () => {
       'card.transaction',
     ])
       expect(handledEventTypes).toContain(e);
+  });
+
+  test('issue fee: an issue or top-up answer funded from the izipay balance, or paid with no invoice on a first answer, is refused', async () => {
+    const payment = {
+      payment_id: 'pay_1',
+      pay_address: '0x1234567890abcdef1234567890abcdef12345678',
+      pay_amount: '10',
+      pay_currency: 'usdtbsc',
+      expires_at: '2030-01-01T00:00:00Z',
+    };
+    const balanceFunded = async (p: Promise<unknown>) => {
+      const e = await p.catch((x) => x);
+      expect(e).toBeInstanceOf(ProviderError);
+      expect((e as ProviderError).code).toBe('FUNDED_FROM_BALANCE');
+    };
+    answer = () =>
+      ok({ card_id: 'c1', issue_status: 'pending_payment', funded_from: 'balance', payment }, 201);
+    await balanceFunded(izipayAdapter.createCard('acct', 'key_1', undefined, EMAIL));
+    answer = () => ok({ card_id: 'c1', issue_status: 'issued', card: { last4: '1111' } }, 201);
+    await balanceFunded(izipayAdapter.createCard('acct', 'key_1', undefined, EMAIL));
+    answer = () => ok({ card_id: 'c1', issue_status: 'paid_pending_issue' }, 201);
+    await balanceFunded(izipayAdapter.createCard('acct', 'key_1', undefined, EMAIL));
+    answer = () =>
+      ok(
+        {
+          topup_id: 't1',
+          status: 'pending',
+          funded_from: 'balance',
+          payment: {
+            ...payment,
+            pay_currency: 'usdttrc20',
+            pay_address: 'TKzxdSv2FZKQrEqkKVgp5DcwEXBEKMg2Ax',
+          },
+        },
+        201,
+      );
+    await balanceFunded(izipayAdapter.reloadCard('card_test_1', 10_000_000n, 'order_1'));
+    answer = () => ok({ topup_id: 't1', status: 'completed' }, 201);
+    await balanceFunded(izipayAdapter.reloadCard('card_test_1', 10_000_000n, 'order_1'));
   });
 });
