@@ -1,7 +1,9 @@
 # Hyvra API site for Caddy. provision.sh installs it as /etc/caddy/hyvra-api.caddy (STAGED: not imported, so Caddy does
 # not ask for a certificate before DNS points here). After the A record api.get-hyvra.com -> this server exists:
-#   bash /opt/hyvra/current/app/scripts/server/provision.sh --enable-caddy
-# which adds "import /etc/caddy/hyvra-api.caddy" to /etc/caddy/Caddyfile, validates and reloads Caddy.
+#   bash /usr/local/lib/hyvra-release/provision.sh --enable-caddy
+# which validates a copy of /etc/caddy/Caddyfile with "import /etc/caddy/hyvra-api.caddy" added, installs it and reloads
+# Caddy. It is the pinned root-owned copy installed with the runner, never the one in the release tree (the build user
+# owns that).
 api.get-hyvra.com {
 	encode zstd gzip
 	# F11/F24: the API reads the client address only from X-Forwarded-For on a loopback peer (TRUST_PROXY=true in

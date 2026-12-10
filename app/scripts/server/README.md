@@ -64,7 +64,8 @@ After that the runner and `hyvra-deploy` take over (they need a running revision
 ## DNS and Caddy
 
 Add `A api.get-hyvra.com -> <the box's public IPv4>` (DNS only, no proxy), wait until it resolves, then
-`bash /opt/hyvra/current/app/scripts/server/provision.sh --enable-caddy`.
+`bash /usr/local/lib/hyvra-release/provision.sh --enable-caddy` (the pinned root-owned copy installed with the
+runner: root never runs a script from the release tree, which the build user owns).
 
 ## Card country database (F12)
 
