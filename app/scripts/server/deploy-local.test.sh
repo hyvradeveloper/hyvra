@@ -177,6 +177,7 @@ check "the token address is never set in env.example (the token bot writes it)" 
 check "Caddy proxies api.get-hyvra.com to the API port" 'grep -q "^api.get-hyvra.com {" "$HERE/Caddyfile" && grep -q "reverse_proxy 127.0.0.1:8080" "$HERE/Caddyfile"'
 caddy_rules="$(grep -vE '^[[:space:]]*#' "$HERE/Caddyfile")"
 check "F11/F24: Caddy keeps its own X-Forwarded-For (no delete or set of it) and strips client-sent CF-Connecting-IP and True-Client-IP" '! grep -qiE "header_up +-?X-Forwarded-For" <<<"$caddy_rules" && grep -qE "^[[:space:]]*header_up -CF-Connecting-IP$" <<<"$caddy_rules" && grep -qE "^[[:space:]]*header_up -True-Client-IP$" <<<"$caddy_rules" && ! grep -q trusted_proxies <<<"$caddy_rules"'
+check "F13/F23: Caddy runs no active health check on the single upstream (/health keeps its 503 for deploy.sh and monitors)" '! grep -qE "health_(uri|path|interval|timeout|status)" <<<"$caddy_rules"'
 check "no secret value in env.example (owner lines are empty)" '! grep -E "^(#OWNER )?[A-Z0-9_]*(KEY|SECRET|TOKEN|PASSWORD)=." "$HERE/env.example"'
 awk_api="$(awk -v want="## file: api.env" '/^## file: /{on=($0==want); next} on' "$HERE/env.example")"
 check "provision.sh section split gives api.env without the worker section" '[[ -n "$awk_api" ]] && ! grep -q WORKER_JOBS <<<"$awk_api" && grep -q "^NODE_ENV=production" <<<"$awk_api"'

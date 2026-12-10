@@ -12,9 +12,8 @@ api.get-hyvra.com {
 		header_up -CF-Connecting-IP
 		header_up -True-Client-IP
 		header_up -CF-IPCountry
-		health_uri /health
-		health_interval 30s
-		health_timeout 5s
+		# F13/F23: no active health check. With one upstream it can only take the whole API offline (Caddy answers 503
+		# to every route while /health says a dependency is down). /health keeps its 503 for deploy.sh and monitors.
 	}
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"

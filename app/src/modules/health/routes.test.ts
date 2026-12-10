@@ -3,7 +3,7 @@ import { Hono } from 'hono';
 import { buildApp } from '../../app';
 import type { Env } from '../../lib/http';
 import { closeRedis, getRedis } from '../../lib/redis';
-import health, { healthProbes, healthSettings, resetHealthCache } from './routes';
+import health, { chainProbeOf, healthProbes, healthSettings, resetHealthCache } from './routes';
 
 const realProbes = { ...healthProbes };
 const realTimeout = healthSettings.timeoutMs;
@@ -102,4 +102,28 @@ test('BACKLOG 89: with the database down, /health answers 503 naming db; all par
   const up = await app.request('/health');
   expect(up.status).toBe(200);
   expect(await up.json()).toMatchObject({ ok: true, db: 'ok', redis: 'ok', chain: 'ok' });
+});
+
+test('F13: chain is down only when no RPC URL answers; a stalled first URL with a working fallback is ok', async () => {
+  const good = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    fetch: () => Response.json({ jsonrpc: '2.0', id: 1, result: '0x1863d' }),
+  });
+  const stall = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    fetch: () => new Promise<Response>(() => {}),
+  });
+  try {
+    const s = `http://127.0.0.1:${stall.port}`;
+    const g = `http://127.0.0.1:${good.port}`;
+    expect(await chainProbeOf([s, g], 500)).toBe('0x1863d');
+    expect(await chainProbeOf(['http://127.0.0.1:1', g], 500)).toBe('0x1863d');
+    await expect(chainProbeOf([s], 200)).rejects.toThrow();
+    await expect(chainProbeOf([], 200)).rejects.toThrow();
+  } finally {
+    good.stop(true);
+    stall.stop(true);
+  }
 });

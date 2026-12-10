@@ -24,19 +24,26 @@ const check = (fn: () => Promise<unknown>): Promise<Check> =>
     () => 'down' as const,
   );
 
-async function chainProbe(): Promise<unknown> {
-  const url = config.RPC_URLS[0] ?? config.PUBLIC_RPC_URL;
-  if (!url) throw new Error('no RPC url');
+async function rpcChainId(url: string, ms: number): Promise<string> {
   const res = await fetch(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_chainId', params: [] }),
-    signal: AbortSignal.timeout(2000),
+    signal: AbortSignal.timeout(ms),
   });
   const json = (await res.json()) as { result?: string };
   if (!json.result) throw new Error('no result');
   return json.result;
 }
+
+/** F13: every RPC URL at once; the chain is down only when none answers (the app itself falls back the same way). */
+export async function chainProbeOf(urls: readonly string[], ms = 2000): Promise<string> {
+  if (urls.length === 0) throw new Error('no RPC url');
+  return Promise.any(urls.map((u) => rpcChainId(u, ms)));
+}
+
+const chainProbe = (): Promise<string> =>
+  chainProbeOf(config.RPC_URLS.length > 0 ? config.RPC_URLS : [config.PUBLIC_RPC_URL].filter(Boolean));
 
 type Health = { ok: boolean; version: string; chainId: number; db: Check; redis: Check; chain: Check };
 
