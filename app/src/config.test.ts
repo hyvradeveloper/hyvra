@@ -183,3 +183,13 @@ test('F15 + F28: production with IZIPAY_MODE=live needs the cardholder email and
   expect(refusedNames(prod)).toEqual([]);
   expect(loadConfig({ IZIPAY_MODE: 'live' }).config.IZIPAY_MODE).toBe('live');
 });
+
+test('F7: card issues paid by settlement have a daily count and budget (defaults 50 and 500 USDC)', () => {
+  const { config } = loadConfig({});
+  expect(config.CARD_ISSUE_DAILY_MAX).toBe(50);
+  expect(config.CARD_ISSUE_DAILY_BUDGET_MICROS).toBe(500_000_000n);
+  expect(loadConfig({ CARD_ISSUE_DAILY_MAX: '0' }).config.CARD_ISSUE_DAILY_MAX).toBe(0);
+  for (const bad of ['-1', '1.5', 'x', '100001'])
+    expect(() => loadConfig({ CARD_ISSUE_DAILY_MAX: bad })).toThrow(ConfigError);
+  expect(() => loadConfig({ CARD_ISSUE_DAILY_BUDGET_MICROS: '-1' })).toThrow(ConfigError);
+});

@@ -196,6 +196,12 @@ const envSchema = z
     RELAY_PAY_HEADROOM_MICROS: micros(50_000n),
     /** Most Relay may take to pay a card issue invoice (micros above the issue price); a dearer quote refuses the issue. */
     RELAY_ISSUE_MAX_FEE_MICROS: micros(2_000_000n),
+    /**
+     * F7 (move2 review): card issues the settlement wallet pays per UTC day (count, and USDC at issue fee plus Relay issue
+     * max fee each). Above either, new cards are refused with one ops alert. Who pays the 10 USD is still open.
+     */
+    CARD_ISSUE_DAILY_MAX: z.coerce.number().int().min(0).max(100_000).default(50),
+    CARD_ISSUE_DAILY_BUDGET_MICROS: micros(500_000_000n),
 
     // Todo 13: reward engine (eligible spend, tiers, scaling, mixes). Rule zero: daily runs, caps fixed at deploy.
     /** Base cashback in bps of eligible spend (spec 1.0%). */

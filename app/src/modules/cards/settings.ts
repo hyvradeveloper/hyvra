@@ -27,6 +27,9 @@ export const cardSettings = {
   /** BACKLOG 111: Relay price-move headroom shown inside the reload quote's Relay fee line. */
   relayHeadroomMicros: config.RELAY_PAY_HEADROOM_MICROS as bigint,
   relayIssueMaxFeeMicros: config.RELAY_ISSUE_MAX_FEE_MICROS as bigint,
+  /** F7: card issues paid by the settlement wallet per UTC day (count and USDC micros). */
+  issueDailyMax: config.CARD_ISSUE_DAILY_MAX as number,
+  issueDailyBudgetMicros: config.CARD_ISSUE_DAILY_BUDGET_MICROS as bigint,
   /** The only network door of the live adapter (tests replace it to prove no I/O happens). */
   fetch: (url: string, init: RequestInit): Promise<Response> => fetch(url, init),
 };

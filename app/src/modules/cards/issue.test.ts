@@ -349,3 +349,37 @@ describe('F6: the issue attempt is recorded before paying and reused whatever ty
     expect(v.cardType).toBe('mastercard_applepay');
   });
 });
+
+describe('F7: a daily count and budget for card issues paid by the settlement wallet', () => {
+  test('the count cap refuses before any supplier call, with one ops alert; the next day opens again', async () => {
+    Object.assign(cardSettings, { issueDailyMax: 2 });
+    for (let i = 0; i < 2; i++) await createCard(await account());
+    const third = await account();
+    expect((await refused(createCard(third))).status).toBe(503);
+    expect((await refused(createCard(await account()))).status).toBe(503);
+    expect(iz.issues).toHaveLength(2);
+    expect(sends).toBe(2);
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toContain('card issue daily');
+    clock += 24 * 3600_000;
+    expect((await createCard(third)).status).toBe('pending');
+  });
+
+  test('the USDC budget counts issue fee plus Relay max fee per new attempt', async () => {
+    Object.assign(cardSettings, { issueDailyBudgetMicros: 24_000_000n }); // two issues at 10 + 2 USDC
+    await createCard(await account());
+    await createCard(await account());
+    expect((await refused(createCard(await account()))).status).toBe(503);
+    expect(iz.issues).toHaveLength(2);
+  });
+
+  test('a retried attempt is not counted twice', async () => {
+    Object.assign(cardSettings, { issueDailyMax: 1 });
+    const acct = await account();
+    relayState = 'pending';
+    expect((await refused(createCard(acct))).status).toBe(503);
+    relayState = 'success';
+    expect((await createCard(acct)).status).toBe('pending');
+    expect(alerts).toHaveLength(0);
+  });
+});

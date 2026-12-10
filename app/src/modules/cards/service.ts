@@ -2,6 +2,7 @@ import { and, eq, inArray } from 'drizzle-orm';
 import { getAddress, zeroAddress } from 'viem';
 import { db } from '../../db/client';
 import { accounts, cards, cardTypes, kv } from '../../db/schema';
+import { sendAlert } from '../../lib/alerts';
 import { AppError } from '../../lib/errors';
 import { logger } from '../../lib/logger';
 import { getRedis } from '../../lib/redis';
@@ -16,6 +17,7 @@ import {
   cardRefOf,
   cardSettings,
   FROZEN_MESSAGE,
+  izipaySandbox,
   providerScope,
   sandboxInProduction,
   unavailable,
@@ -126,6 +128,43 @@ async function attemptIsDead(a: IssueAttempt): Promise<boolean> {
   return Number.isFinite(expires) && expires - payDeps.now() < payDeps.minInvoiceLeftMs;
 }
 
+/**
+ * F7 (move2 review): takes one issue from today's (UTC) settlement-paid count and `costMicros` from its USDC budget,
+ * atomically (row lock on the day's kv row). Refuses above either cap with one ops alert per day.
+ */
+async function reserveIssueBudget(costMicros: bigint): Promise<boolean> {
+  const day = new Date(payDeps.now()).toISOString().slice(0, 10);
+  const key = `cards:issue:budget:${day}`;
+  const ok = await db.transaction(async (tx) => {
+    await tx
+      .insert(kv)
+      .values({ key, value: { count: 0, micros: '0' } })
+      .onConflictDoNothing();
+    const [row] = await tx.select().from(kv).where(eq(kv.key, key)).for('update');
+    const used = (row?.value ?? {}) as { count?: number; micros?: string };
+    const count = (used.count ?? 0) + 1;
+    const micros = BigInt(used.micros ?? '0') + costMicros;
+    if (count > cardSettings.issueDailyMax || micros > cardSettings.issueDailyBudgetMicros) return false;
+    await tx
+      .update(kv)
+      .set({ value: { count, micros: micros.toString() }, updatedAt: new Date() })
+      .where(eq(kv.key, key));
+    return true;
+  });
+  if (!ok)
+    await sendAlert(
+      `cards:issue:budget:${day}`,
+      'critical',
+      'card issue daily cap reached: new cards refused',
+      {
+        day,
+        max: cardSettings.issueDailyMax,
+        budgetMicros: cardSettings.issueDailyBudgetMicros.toString(),
+      },
+    );
+  return ok;
+}
+
 /** One card per account at launch (R16): a second create returns the existing card. */
 export async function createCard(
   accountId: string,
@@ -182,6 +221,14 @@ export async function createCard(
         throw new AppError('UPSTREAM_UNAVAILABLE', 'New cards are paused. Please try again later.', 503);
       }
     }
+    // F7: a new attempt that settlement will pay takes one slot of the daily count and budget (a replay does not)
+    if (
+      rec !== prev &&
+      cardSettings.mode === 'live' &&
+      !izipaySandbox() &&
+      !(await reserveIssueBudget(budget))
+    )
+      throw new AppError('UPSTREAM_UNAVAILABLE', 'New cards are paused. Please try again later.', 503);
     // F6: recorded before the supplier call, so even a lost izipay answer is replayed under this key and type
     if (rec !== prev) await writeIssueAttempt(accountId, rec);
     let issued: Awaited<ReturnType<ReturnType<typeof adapter>['createCard']>>;
