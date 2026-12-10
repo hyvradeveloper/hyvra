@@ -88,6 +88,125 @@ export const cardTypes = pgTable('card_types', {
   cardType: text('card_type').notNull(),
 });
 
+/** Issue fee design 10: the seven card payment statuses. `invoiced`, `deposited`, `processing` and `review` are open. */
+export const CARD_PAYMENT_STATUSES = [
+  'invoiced',
+  'deposited',
+  'processing',
+  'done',
+  'expired',
+  'refunded',
+  'review',
+] as const;
+export type CardPaymentStatus = (typeof CARD_PAYMENT_STATUSES)[number];
+export const CARD_PAYMENT_OPEN = ['invoiced', 'deposited', 'processing', 'review'] as const;
+const OPEN_SQL = sql.raw(`status in (${CARD_PAYMENT_OPEN.map((x) => `'${x}'`).join(', ')})`);
+
+/**
+ * Issue fee design 3-4: an izipay invoice (card issue or manual top-up) the user's own account pays through Relay.
+ * Never paid by a server key. One open issue per account and one open top-up per card (partial unique indexes).
+ */
+export const cardPayments = pgTable(
+  'card_payments',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    accountId: uuid('account_id')
+      .notNull()
+      .references(() => accounts.id),
+    /** Null for an issue until the card is written. */
+    cardId: uuid('card_id').references(() => cards.id),
+    kind: text('kind').notNull(),
+    status: text('status').notNull(),
+    /** USD micros izipay is asked to charge (issue fee, or the top-up amount A). */
+    amount: units('amount').notNull(),
+    /** USD micros that reach the card (top-up only). */
+    onCardAmount: units('on_card_amount'),
+    /** Hyvra fee (USDC micros) due and paid to FeeSplitter on this row. */
+    feeDue: units('fee_due').notNull().default('0'),
+    feePaid: units('fee_paid').notNull().default('0'),
+    /** izipay pay network: bsc (usdtbsc) or tron (usdttrc20). */
+    network: text('network').notNull(),
+    izipayCardId: text('izipay_card_id'),
+    izipayTopupId: text('izipay_topup_id'),
+    /** izipay payment (invoice) id. */
+    paymentId: text('payment_id').notNull(),
+    payAddress: text('pay_address').notNull(),
+    /** izipay invoice amount as izipay wrote it (decimal string of the invoice token). */
+    payAmount: text('pay_amount').notNull(),
+    invoiceExpiresAt: ts('invoice_expires_at').notNull(),
+    emailSlot: smallint('email_slot'),
+    /** USDC micros the user agreed to at most (top-up). */
+    maxTotal: units('max_total'),
+    error: text('error'),
+    createdAt: createdAt(),
+    updatedAt: ts('updated_at').notNull().defaultNow(),
+    doneAt: ts('done_at'),
+  },
+  (t) => [
+    isInt('card_payments_amount', t.amount),
+    isInt('card_payments_on_card', t.onCardAmount),
+    isInt('card_payments_fee_due', t.feeDue),
+    isInt('card_payments_fee_paid', t.feePaid),
+    isInt('card_payments_max_total', t.maxTotal),
+    check('card_payments_kind_chk', sql`${t.kind} in ('issue', 'topup')`),
+    check(
+      'card_payments_status_chk',
+      sql.raw(`status in (${CARD_PAYMENT_STATUSES.map((x) => `'${x}'`).join(', ')})`),
+    ),
+    check('card_payments_network_chk', sql`${t.network} in ('bsc', 'tron')`),
+    check('card_payments_topup_card_chk', sql`${t.kind} = 'issue' or ${t.cardId} is not null`),
+    uniqueIndex('card_payments_payment_id_uq').on(t.paymentId),
+    uniqueIndex('card_payments_open_issue_uq').on(t.accountId).where(sql`kind = 'issue' and ${OPEN_SQL}`),
+    uniqueIndex('card_payments_open_topup_uq').on(t.cardId).where(sql`kind = 'topup' and ${OPEN_SQL}`),
+    index('card_payments_status_idx').on(t.status),
+  ],
+);
+
+/**
+ * Every user operation built for a card payment, recorded BEFORE it leaves the server. All builds of one payment share
+ * the account nonce, so at most one lands. result: landed, reverted, dead, or null while unresolved.
+ */
+export const cardPayOps = pgTable(
+  'card_pay_ops',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    paymentId: uuid('payment_id')
+      .notNull()
+      .references(() => cardPayments.id),
+    userOpHash: bytea('user_op_hash').notNull(),
+    nonce: units('nonce').notNull(),
+    relayRequestId: text('relay_request_id').notNull(),
+    /** USDC micros the operation sends to the Relay depository. */
+    amountIn: units('amount_in').notNull(),
+    /** USDC micros the operation sends to FeeSplitter (0 for issue). */
+    fee: units('fee').notNull().default('0'),
+    result: text('result'),
+    txHash: bytea('tx_hash'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    isInt('card_pay_ops_nonce', t.nonce),
+    isInt('card_pay_ops_amount_in', t.amountIn),
+    isInt('card_pay_ops_fee', t.fee),
+    check(
+      'card_pay_ops_result_chk',
+      sql`${t.result} is null or ${t.result} in ('landed', 'reverted', 'dead')`,
+    ),
+    uniqueIndex('card_pay_ops_hash_uq').on(t.userOpHash),
+    uniqueIndex('card_pay_ops_relay_uq').on(t.relayRequestId),
+    index('card_pay_ops_payment_idx').on(t.paymentId),
+  ],
+);
+
+/** Design 8: which team email (slot, and sha256 of the lower-case email) a card was issued under. Never the email. */
+export const cardEmails = pgTable('card_emails', {
+  cardId: uuid('card_id')
+    .primaryKey()
+    .references(() => cards.id),
+  slot: smallint('slot').notNull(),
+  emailHash: bytea('email_hash').notNull(),
+});
+
 export const RELOAD_STATUS = ['open', 'filled', 'refunded'] as const;
 export const reloadOrders = pgTable(
   'reload_orders',
