@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { and, eq, inArray } from 'drizzle-orm';
 import { getAddress, zeroAddress } from 'viem';
 import { db } from '../../db/client';
-import { accounts, cards, cardTypes, kv } from '../../db/schema';
+import { accounts, cardEmails, cards, cardTypes, kv } from '../../db/schema';
 import { sendAlert } from '../../lib/alerts';
 import { AppError } from '../../lib/errors';
 import { logger } from '../../lib/logger';
@@ -12,6 +12,7 @@ import { PayError, type PayState, payDeps, payerReady, payInvoice, payStateKey }
 import { allowCardOrder } from '../risk';
 import { APPLEPAY_TYPE, adapter, type CardCodes, type CardDetails } from './adapter';
 import { sha256 } from './domain';
+import { assertPoolMatches, PAUSED_MESSAGE, pickEmailSlot, poolEntry, recordCardEmail } from './emails';
 import { ProviderError } from './provider';
 import {
   assertWritesAllowed,
@@ -85,6 +86,8 @@ export type IssueAttempt = {
   providerCardId: string | null;
   paymentId: string | null;
   expiresAt: string | null;
+  /** Issue fee design 8: team email slot, recorded before the izipay call so a replay sends the same email. */
+  emailSlot?: number | null;
 };
 export const issueAttemptKey = (accountId: string) => `cards:issue:${providerScope()}:${accountId}`;
 
@@ -102,8 +105,12 @@ async function readIssueAttempt(accountId: string): Promise<IssueAttempt | null>
   return (row?.value as IssueAttempt | undefined) ?? null;
 }
 
-async function writeIssueAttempt(accountId: string, a: IssueAttempt): Promise<void> {
-  await db
+async function writeIssueAttempt(
+  accountId: string,
+  a: IssueAttempt,
+  q: Pick<typeof db, 'insert'> = db,
+): Promise<void> {
+  await q
     .insert(kv)
     .values({ key: issueAttemptKey(accountId), value: a })
     .onConflictDoUpdate({ target: kv.key, set: { value: a, updatedAt: new Date() } });
@@ -186,6 +193,9 @@ const SENDING_YOUNG_MS = 2 * 120_000 + 60_000;
 const beingCreated = () =>
   new AppError('CONFLICT', 'Your card is being created. Try again in a moment.', 409);
 
+/** Live izipay (sandbox included) sends a team email; mock uses the pool only when one is configured. */
+const usesEmailPool = () => cardSettings.mode === 'live' || cardSettings.cardholderEmails.length > 0;
+
 /** One card per account at launch (R16): a second create returns the existing card. */
 export async function createCard(
   accountId: string,
@@ -264,11 +274,28 @@ export async function createCard(
       !(await reserveIssueBudget(budget))
     )
       throw new AppError('UPSTREAM_UNAVAILABLE', 'New cards are paused. Please try again later.', 503);
-    // F6: recorded before the supplier call, so even a lost izipay answer is replayed under this key and type
-    if (rec !== prev) await writeIssueAttempt(accountId, rec);
+    // F6: recorded before the supplier call, so even a lost izipay answer is replayed under this key and type.
+    // Design 8: a new attempt takes an email slot in the same transaction; a replay keeps its recorded slot.
+    if (rec !== prev) {
+      const fresh = rec;
+      if (usesEmailPool())
+        rec = {
+          ...fresh,
+          emailSlot: await pickEmailSlot((tx, slot) =>
+            writeIssueAttempt(accountId, { ...fresh, emailSlot: slot }, tx),
+          ),
+        };
+      else await writeIssueAttempt(accountId, { ...fresh, emailSlot: null });
+    } else if (usesEmailPool()) {
+      await assertPoolMatches();
+      // an attempt recorded before the pool existed was sent with the single email, slot 1
+      if (rec.emailSlot === undefined) rec = { ...rec, emailSlot: 1 };
+    }
+    const email = rec.emailSlot ? poolEntry(rec.emailSlot)?.email : undefined;
+    if (usesEmailPool() && !email) throw new AppError('UPSTREAM_UNAVAILABLE', PAUSED_MESSAGE, 503);
     let issued: Awaited<ReturnType<ReturnType<typeof adapter>['createCard']>>;
     try {
-      issued = await adapter().createCard(accountId, rec.key, rec.cardType);
+      issued = await adapter().createCard(accountId, rec.key, rec.cardType, email);
     } catch (err) {
       // BACKLOG 108: izipay refused the chosen type (403 CARD_TYPE_UNAVAILABLE; nothing issued, nothing charged):
       // issue the default type under its own deterministic key, recorded first so every retry replays this card.
@@ -285,7 +312,7 @@ export async function createCard(
         fellBack: true,
       };
       await writeIssueAttempt(accountId, rec);
-      issued = await adapter().createCard(accountId, rec.key, rec.cardType);
+      issued = await adapter().createCard(accountId, rec.key, rec.cardType, email);
     }
     // F6: card id and payment id are in the database before any payment is sent
     rec = {
@@ -327,6 +354,7 @@ export async function createCard(
     const row = await cardOf(accountId);
     if (!row) throw new AppError('INTERNAL', 'card row missing after create', 500);
     await db.insert(cardTypes).values({ cardId: row.id, cardType: issuedType }).onConflictDoNothing();
+    await recordCardEmail(db, row.id, rec.emailSlot ?? null);
     await bindOne(row).catch((err) =>
       logger.warn({ cardId: row.id, err: (err as Error).message }, 'cards: bind deferred to the job'),
     );
@@ -358,15 +386,26 @@ export async function cardDetails(accountId: string): Promise<CardDetails> {
  * BACKLOG 108: every card shares one cardholder email (IZIPAY_CARDHOLDER_EMAIL), so the card's email OTP and Apple Pay
  * code are shown on the site instead. Own card only; never stored or logged; no-store.
  */
-export async function cardCodes(accountId: string, kind: 'otp' | 'applePay'): Promise<CardCodes> {
+export async function cardCodes(
+  accountId: string,
+  kind: 'otp' | 'applePay',
+): Promise<CardCodes & { label: { emailNumber: number | null; last4: string | null } }> {
   const row = await requireCard(accountId);
+  // design 8: the label is the email number and the card's last 4, never the email itself
+  const [em] = await db
+    .select({ slot: cardEmails.slot })
+    .from(cardEmails)
+    .where(eq(cardEmails.cardId, row.id));
+  const label = { emailNumber: em?.slot ?? null, last4: row.last4 ?? null };
   if (kind === 'applePay' && (await cardTypeOf(row.id)) !== APPLEPAY_TYPE)
     throw new AppError('VALIDATION', 'Apple Pay codes are only for Apple Pay cards.');
   const a = adapter();
   try {
-    return kind === 'otp'
-      ? await a.cardOtp(row.providerCardId as string)
-      : await a.applePayCode(row.providerCardId as string);
+    const codes =
+      kind === 'otp'
+        ? await a.cardOtp(row.providerCardId as string)
+        : await a.applePayCode(row.providerCardId as string);
+    return { ...codes, label };
   } catch (err) {
     if (err instanceof ProviderError)
       throw new AppError('UPSTREAM_UNAVAILABLE', 'Card codes are unavailable. Try again shortly.', 503);

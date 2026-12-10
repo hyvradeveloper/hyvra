@@ -11,6 +11,9 @@ import { promotePending } from './service';
 import { cardSettings } from './settings';
 import { clearCardKeys, resetCardSettings, seedCard } from './testkit';
 
+/** Fake team cardholder email (design 8: the slot's email is passed to createCard). */
+const EMAIL = 'cards@example.com';
+
 // Request and response shapes from the izipay SANDBOX run of 2026-12-09 (docs/reports/izipay-sandbox-2026-12-09.md).
 // No network: a fake fetch answers like the sandbox did, and records what our code sent.
 
@@ -66,7 +69,7 @@ const cardBody = (last4 = '7450', issue = 'issued') =>
 describe('izipay live adapter (sandbox shapes)', () => {
   test('BACKLOG 111: a live issue asks for a per-card BSC USDT invoice, never the izipay balance', async () => {
     answer = () => cardBody('7450');
-    expect(await izipayAdapter.createCard('acct', 'key_1')).toEqual({
+    expect(await izipayAdapter.createCard('acct', 'key_1', undefined, EMAIL)).toEqual({
       providerCardId: 'card_test_1',
       last4: '7450',
       status: 'issued',
@@ -84,7 +87,7 @@ describe('izipay live adapter (sandbox shapes)', () => {
   test('BACKLOG 111: the izipay sandbox key keeps the sandbox confirm path (balance), decided by the key alone', async () => {
     cardSettings.apiKey = 'izpk_test_not_real';
     answer = () => cardBody('7450');
-    await izipayAdapter.createCard('acct', 'key_1');
+    await izipayAdapter.createCard('acct', 'key_1', undefined, EMAIL);
     expect(sent[0]?.body).toMatchObject({ pay_currency: 'balance' });
     answer = () => ok({ topup_id: 'ctopup_1', status: 'credited' }, 201);
     await izipayAdapter.reloadCard('card_test_1', 20_000_000n, 'order_1');
@@ -100,7 +103,7 @@ describe('izipay live adapter (sandbox shapes)', () => {
       expires_at: '2030-01-01T00:00:00Z',
     };
     answer = () => ok({ card_id: 'card_test_1', issue_status: 'pending_payment', payment }, 201);
-    const c = await izipayAdapter.createCard('acct', 'key_1');
+    const c = await izipayAdapter.createCard('acct', 'key_1', undefined, EMAIL);
     expect(c.status).toBe('pending');
     expect(c.invoice).toEqual({
       paymentId: 'pay_1',
@@ -116,9 +119,13 @@ describe('izipay live adapter (sandbox shapes)', () => {
         issue_status: 'pending_payment',
         payment: { ...payment, pay_currency: 'usdttrc20' },
       });
-    expect(await izipayAdapter.createCard('acct', 'key_1').catch((e) => e)).toBeInstanceOf(ProviderError);
+    expect(await izipayAdapter.createCard('acct', 'key_1', undefined, EMAIL).catch((e) => e)).toBeInstanceOf(
+      ProviderError,
+    );
     answer = () => ok({ card_id: 'card_test_1', issue_status: 'pending_payment' });
-    expect(await izipayAdapter.createCard('acct', 'key_1').catch((e) => e)).toBeInstanceOf(ProviderError);
+    expect(await izipayAdapter.createCard('acct', 'key_1', undefined, EMAIL).catch((e) => e)).toBeInstanceOf(
+      ProviderError,
+    );
   });
 
   test('BACKLOG 111: a pending live top-up returns its Tron invoice', async () => {
@@ -145,8 +152,7 @@ describe('izipay live adapter (sandbox shapes)', () => {
   });
 
   test('issue is refused before any I/O without a cardholder email', async () => {
-    cardSettings.cardholderEmail = '';
-    const e = await izipayAdapter.createCard('acct', 'key_1').catch((x) => x);
+    const e = await izipayAdapter.createCard('acct', 'key_1', undefined, '').catch((x) => x);
     expect(e).toBeInstanceOf(ProviderError);
     expect((e as ProviderError).outcome).toBe('not_sent');
     expect(sent).toHaveLength(0);
@@ -157,14 +163,14 @@ describe('izipay live adapter (sandbox shapes)', () => {
       s.path === '/api/v1/cards/issue'
         ? ok({ card_id: 'card_test_1', issue_status: 'issued', duplicate: true })
         : cardBody('8751');
-    const c = await izipayAdapter.createCard('acct', 'key_1');
+    const c = await izipayAdapter.createCard('acct', 'key_1', undefined, EMAIL);
     expect(c.last4).toBe('8751');
     expect(sent.map((s) => s.path)).toEqual(['/api/v1/cards/issue', '/api/v1/cards/card_test_1']);
   });
 
   test('a paid_pending_issue card is pending with no fake last4, then promoted once issued', async () => {
     answer = () => ok({ card_id: 'card_test_1', issue_status: 'paid_pending_issue' }, 201);
-    const c = await izipayAdapter.createCard('acct', 'key_1');
+    const c = await izipayAdapter.createCard('acct', 'key_1', undefined, EMAIL);
     expect(c).toEqual({ providerCardId: 'card_test_1', last4: null, status: 'pending' });
     const s = await seedCard(t.db, { providerCardId: 'card_test_1', status: 'pending' });
     answer = () => cardBody('7450', 'issued');
@@ -208,10 +214,9 @@ describe('izipay live adapter (sandbox shapes)', () => {
       const e = (await call().catch((x) => x)) as ProviderError;
       return [e.outcome, e.code];
     };
-    expect(await outcome(429, 'DAILY_LIMIT_REACHED', () => izipayAdapter.createCard('a', 'k1'))).toEqual([
-      'rejected',
-      'DAILY_LIMIT_REACHED',
-    ]);
+    expect(
+      await outcome(429, 'DAILY_LIMIT_REACHED', () => izipayAdapter.createCard('a', 'k1', undefined, EMAIL)),
+    ).toEqual(['rejected', 'DAILY_LIMIT_REACHED']);
     expect(
       await outcome(409, 'TOPUP_PENDING_REVIEW', () =>
         izipayAdapter.reloadCard('card_test_1', 9_000_000n, 'o2'),
@@ -264,12 +269,12 @@ describe('izipay live adapter (sandbox shapes)', () => {
       expires_at: '2030-01-01T00:00:00Z',
     };
     answer = () => ok({ card_id: 'card_ap', issue_status: 'pending_payment', payment }, 201);
-    const c = await izipayAdapter.createCard('acct', 'key_ap', 'mastercard_applepay');
+    const c = await izipayAdapter.createCard('acct', 'key_ap', 'mastercard_applepay', EMAIL);
     expect(sent[0]?.body).toMatchObject({ card_type: 'mastercard_applepay', pay_currency: 'usdtbsc' });
     expect(c.invoice?.network).toBe('bsc');
     // izipay refuses the type during maintenance: the CARD_TYPE_UNAVAILABLE code the service falls back on
     answer = () => fail(403, 'CARD_TYPE_UNAVAILABLE');
-    const e = await izipayAdapter.createCard('acct', 'key_ap2', 'mastercard_applepay').catch((x) => x);
+    const e = await izipayAdapter.createCard('acct', 'key_ap2', 'mastercard_applepay', EMAIL).catch((x) => x);
     expect((e as ProviderError).code).toBe('CARD_TYPE_UNAVAILABLE');
     // an Apple Pay card's top-up is the same Tron invoice, with the same 2.5% fee line
     expect(supplierFeeOf(20_000_000n).feeBps).toBe(250);

@@ -155,6 +155,7 @@ beforeEach(async () => {
     liveWrites: true,
     apiKey: 'izpk_live_not_real',
     cardholderEmail: 'cards@example.com',
+    cardholderEmails: [{ slot: 1, email: 'cards@example.com', active: true }],
     cardType: 'mastercard_online',
   });
   iz.issues = [];

@@ -241,6 +241,7 @@ describe('izipay live adapter: details, codes and card type on the wire (fake fe
       apiSecret: 'test-secret-not-real',
       baseUrl: 'https://izipay.me/api/v1',
       cardholderEmail: 'cards@example.com',
+      cardholderEmails: [{ slot: 1, email: 'cards@example.com', active: true }],
       fetch: async (url: string, init: RequestInit) => {
         const p = new URL(url).pathname + new URL(url).search;
         paths.push(`${init.method} ${p}`);

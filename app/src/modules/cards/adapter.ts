@@ -34,6 +34,8 @@ export interface CardAdapter {
     accountId: string,
     idempotencyKey: string,
     cardType?: string,
+    /** Issue fee design 8: the team cardholder email of the attempt's slot (live izipay requires it). */
+    cardholderEmail?: string,
   ): Promise<{
     providerCardId: string;
     last4: string | null;
@@ -313,14 +315,14 @@ function liveInvoice(data: unknown, network: InvoiceNetwork): StoredInvoice {
 
 export const izipayAdapter: CardAdapter = {
   kind: 'izipay',
-  async createCard(_accountId, idempotencyKey, cardType) {
+  async createCard(_accountId, idempotencyKey, cardType, cardholderEmail) {
     assertWritesAllowed();
     // izipay requires cardholder_email; refuse before any I/O rather than spend a 400 (and a daily slot)
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cardSettings.cardholderEmail))
+    if (!cardholderEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cardholderEmail))
       throw new ProviderError('not_sent', 'validation');
     const data = await provider.issue(
       JSON.stringify({
-        cardholder_email: cardSettings.cardholderEmail,
+        cardholder_email: cardholderEmail,
         card_type: cardType ?? cardSettings.cardType,
         client_card_ref: idempotencyKey,
         // BACKLOG 111: a per-card BSC USDT invoice paid through Relay; the sandbox keeps its confirm path (fake balance)

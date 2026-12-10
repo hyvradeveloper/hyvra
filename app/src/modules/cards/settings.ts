@@ -1,5 +1,5 @@
 import { encodeAbiParameters, type Hex, keccak256 } from 'viem';
-import { config, secrets } from '../../config';
+import { type CardholderEmail, config, secrets } from '../../config';
 import { AppError } from '../../lib/errors';
 import { logger } from '../../lib/logger';
 
@@ -16,6 +16,9 @@ export const cardSettings = {
   webhookSecret: secrets.IZIPAY_WEBHOOK_SECRET,
   accountRef: config.IZIPAY_ACCOUNT_REF,
   cardholderEmail: config.IZIPAY_CARDHOLDER_EMAIL,
+  /** Issue fee design 8: the email pool (the list, or the single email as a list of one). */
+  cardholderEmails: [...config.IZIPAY_CARDHOLDER_EMAILS] as CardholderEmail[],
+  cardsPerEmail: config.IZIPAY_CARDS_PER_EMAIL as number,
   cardType: config.IZIPAY_CARD_TYPE as string,
   cardTypes: [...config.IZIPAY_CARD_TYPES] as string[],
   topupFeeBps: config.IZIPAY_TOPUP_FEE_BPS,
