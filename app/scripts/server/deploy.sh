@@ -235,6 +235,8 @@ elif [[ "$REHEARSAL" == 1 ]]; then
 else
   die "no deployment record $CHAIN.json in ${DEP_SRC:-HYVRA_DEPLOYMENTS_SRC (unset)}"
 fi
+geo="$(envval GEOIP_DB_PATH)"; geo="$P${geo:-/var/lib/hyvra-geoip/dbip-country-lite.mmdb}"
+[[ -f "$geo" ]] || log "WARNING: no country database at $geo: the card geofence is off and production refuses every card order (F12). Install it: bash /usr/local/lib/hyvra-release/provision.sh --geoip"
 log "preflight ok: chain $CHAIN$([[ "$REHEARSAL" == 1 ]] && echo ' (REHEARSAL)')"
 
 # ---- stage (0755 whatever umask the caller had: incident, sudo-rs keeps the caller's umask)

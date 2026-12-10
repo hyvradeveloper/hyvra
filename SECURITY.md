@@ -375,14 +375,23 @@ and pause card orders; the contracts' own caps and pauses stay the real limits.
 | Frozen account | no new reloads, no auto-reloads, no HyperCore sends (the reward falls back to a USDC credit) | n/a | admin `unfreezeAccount` |
 | Frozen account exits | claims, refunds of open escrow orders and card freezes are never gated | n/a | n/a |
 | Velocity mirror | refuses a reload before the UserOp is built when it would pass 250 USDC a UTC day for an account under 7 days old, or 5,000 USDC a day for everyone, and says how much is left | the on-chain caps stay the limit | n/a |
-| Geofence (a), card ordering | refused for `CARD_BLOCKED_COUNTRIES` (default CU, IR, KP, SY, RU, BY; the program's own list is a spec gap) and while orders are paused; an unknown country is allowed and logged (`geo_unknown`) | missing country: allowed | admin `resumeCardOrders` |
+| Geofence (a), card ordering | refused for `CARD_BLOCKED_COUNTRIES` (default CU, IR, KP, SY, RU, BY; the program's own list is a spec gap) and while orders are paused. An unknown country (no database, a stale one, or an address it does not list) is refused when `CARD_GEO_FAIL_CLOSED` is on (the default in production) and otherwise allowed and logged (`geo_unknown`) | missing country: refused in production, allowed elsewhere | admin `resumeCardOrders` |
 | Geofence (b), stock-token option | closed for US, GB, CH, SG and the sanctioned set, closed when the country is unknown, needs a signed residence statement, and is closed for everyone while `STOCK_ROUTE=off` | missing country: closed | n/a |
 | BIN action | `switchProgram` moves new cards to the other card program, `pauseCardOrders` stops new cards (reloads to existing cards continue); both write `audit_log`, show on the status page and post to the team chat | n/a | admin `resumeCardOrders` |
 
-- Geofence limits: the country comes from Cloudflare's `cf-ipcountry` header and is believed only from a peer inside
-  Cloudflare's published ranges (snapshot in `risk/cloudflare.ts`) with `TRUST_PROXY` on. It is IP based: a VPN, a proxy
-  or a mobile roaming SIM defeats it, and the header says nothing about residence. It is a compliance signal, not
-  identity proof. Reloads to existing cards are not geofenced.
+- Geofence limits (F12): on the server the API sits behind Caddy on the same host and `api.get-hyvra.com` is DNS only
+  (no Cloudflare proxy). The country is looked up in the app from the client address in a local copy of DB-IP's IP to
+  Country Lite database (CC BY 4.0; `provision.sh` downloads one pinned month and checks its sha256; the app reads
+  `GEOIP_DB_PATH`, default `/var/lib/hyvra-geoip/dbip-country-lite.mmdb`, with `mmdb-lib` pinned to an exact version,
+  lookups cached). The client address is the last X-Forwarded-For hop and is believed only from a loopback peer (Caddy
+  replaces any client-sent X-Forwarded-For and strips CF-Connecting-IP, True-Client-IP and CF-IPCountry); any other peer
+  is used as is. When the database is missing, unreadable or built more than 75 days ago the geofence is off: `/health`
+  says `geofence: "off"` with the reason, the deploy names it, and with `CARD_GEO_FAIL_CLOSED` on every card order is
+  refused until a current database is installed (`provision.sh --geoip`). Cloudflare's `cf-ipcountry` header is still
+  believed, but only from a peer inside Cloudflare's published ranges (snapshot in `risk/cloudflare.ts`) with
+  `TRUST_PROXY` on; that peer never occurs in this layout. The check is IP based: a VPN, a proxy or a mobile roaming SIM
+  defeats it, and an address says nothing about residence. It is a compliance signal, not identity proof. Reloads to
+  existing cards are not geofenced.
 - Ops alerts go to Telegram only (`api.telegram.org`, token shape checked, 20 messages a minute, same key once per 10 min).
 - `status.public` shows the program, floats, the vault USDC, open escrow total, the day caps, the sponsor budget left and
   the last run. It reads at most six chain values every 15 s and keeps the last good value (with its time and a `stale`

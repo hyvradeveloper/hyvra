@@ -29,6 +29,7 @@
     "drizzle-orm": "0.45.4",
     "hono": "4.13.13",
     "ioredis": "6.0.0",
+    "mmdb-lib": "3.0.5",
     "pino": "10.4.0",
     "postgres": "3.4.9",
     "viem": "2.57.10",

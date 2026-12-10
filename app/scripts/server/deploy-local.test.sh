@@ -121,6 +121,7 @@ check "environment does not load through config.ts: exit 75" '[[ $rc == 75 && "$
 dep "$S2"; rc=$?
 R2="$(readlink "$P/opt/hyvra/current" | xargs basename)"
 check "production deploy of S2 with the record succeeds" '[[ $rc == 0 && "$(cur)" == "$S2" ]] && ! grep -q REHEARSAL "$T/out"'
+check "F12: a production deploy with no country database names it (card orders are refused)" 'grep -q "no country database at .*hyvra-geoip.*provision.sh --geoip" "$T/out"'
 check "the deployment record ships in the release" 'cmp -s "$T/dep/99901.json" "$P/opt/hyvra/releases/$R2/app/deployments/99901.json"'
 check "node_modules reused when bun.lock is unchanged" 'grep -q "reused node_modules" "$T/out"'
 
@@ -178,6 +179,9 @@ check "Caddy proxies api.get-hyvra.com to the API port" 'grep -q "^api.get-hyvra
 caddy_rules="$(grep -vE '^[[:space:]]*#' "$HERE/Caddyfile")"
 check "F11/F24: Caddy keeps its own X-Forwarded-For (no delete or set of it) and strips client-sent CF-Connecting-IP and True-Client-IP" '! grep -qiE "header_up +-?X-Forwarded-For" <<<"$caddy_rules" && grep -qE "^[[:space:]]*header_up -CF-Connecting-IP$" <<<"$caddy_rules" && grep -qE "^[[:space:]]*header_up -True-Client-IP$" <<<"$caddy_rules" && ! grep -q trusted_proxies <<<"$caddy_rules"'
 check "F13/F23: Caddy runs no active health check on the single upstream (/health keeps its 503 for deploy.sh and monitors)" '! grep -qE "health_(uri|path|interval|timeout|status)" <<<"$caddy_rules"'
+geo_default="$(sed -n "s|^  path: geoEnv.GEOIP_DB_PATH ?? '\\(.*\\)',\$|\\1|p" "$APP/src/modules/risk/geofence.ts")"
+check "F12: provision.sh fetches a pinned DB-IP country database with a sha256 line to the path the app reads" 'grep -qE "^GEOIP_URL=https://download\.db-ip\.com/free/dbip-country-lite-[0-9]{4}-[0-9]{2}\.mmdb\.gz$" "$HERE/provision.sh" && grep -qE "^GEOIP_SHA256=[0-9a-f]{64}$" "$HERE/provision.sh" && grep -q "sha256sum -c" "$HERE/provision.sh" && [[ -n "$geo_default" && "$geo_default" == "$(sed -n "s/^GEOIP_DIR=\([^;]*\); GEOIP_FILE=\(.*\)$/\1\/\2/p" "$HERE/provision.sh")" ]]'
+check "F12: the country reader is pinned to an exact version" 'grep -qE "\"mmdb-lib\": \"[0-9]+\.[0-9]+\.[0-9]+\"" "$APP/package.json"'
 check "no secret value in env.example (owner lines are empty)" '! grep -E "^(#OWNER )?[A-Z0-9_]*(KEY|SECRET|TOKEN|PASSWORD)=." "$HERE/env.example"'
 awk_api="$(awk -v want="## file: api.env" '/^## file: /{on=($0==want); next} on' "$HERE/env.example")"
 check "provision.sh section split gives api.env without the worker section" '[[ -n "$awk_api" ]] && ! grep -q WORKER_JOBS <<<"$awk_api" && grep -q "^NODE_ENV=production" <<<"$awk_api"'

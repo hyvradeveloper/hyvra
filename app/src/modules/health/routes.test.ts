@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import { buildApp } from '../../app';
 import type { Env } from '../../lib/http';
 import { closeRedis, getRedis } from '../../lib/redis';
+import { geoipSettings, resetGeoip } from '../risk/geofence';
 import health, { chainProbeOf, healthProbes, healthSettings, resetHealthCache } from './routes';
 
 const realProbes = { ...healthProbes };
@@ -22,7 +23,11 @@ test('health reports chain 99901', async () => {
     const res = await app.request(path);
     const body = (await res.json()) as Record<string, unknown>;
     expect(res.status).toBe(body.ok === true ? 200 : 503);
-    expect(Object.keys(body).sort()).toEqual(['chain', 'chainId', 'db', 'ok', 'redis', 'version']);
+    expect(
+      Object.keys(body)
+        .filter((k) => k !== 'geofenceReason')
+        .sort(),
+    ).toEqual(['chain', 'chainId', 'db', 'geofence', 'ok', 'redis', 'version']);
     expect(body.chainId).toBe(99901);
     expect(['ok', 'down']).toContain(body.db as string);
     expect(['ok', 'down']).toContain(body.redis as string);
@@ -125,5 +130,31 @@ test('F13: chain is down only when no RPC URL answers; a stalled first URL with 
   } finally {
     good.stop(true);
     stall.stop(true);
+  }
+});
+
+test('F12: /health says whether the card geofence can see countries; off does not fail the health check', async () => {
+  healthProbes.db = async () => 1;
+  healthProbes.redis = async () => 'PONG';
+  healthProbes.chain = async () => 'ok';
+  const real = { ...geoipSettings };
+  try {
+    geoipSettings.mtime = () => {
+      throw new Error('ENOENT');
+    };
+    resetGeoip();
+    const app = new Hono<Env>();
+    health(app);
+    const off = await app.request('/health');
+    expect(off.status).toBe(200);
+    expect(await off.json()).toMatchObject({ ok: true, geofence: 'off', geofenceReason: 'missing' });
+    geoipSettings.mtime = () => 1;
+    geoipSettings.open = () => ({ get: () => null, metadata: { buildEpoch: new Date() } });
+    resetGeoip();
+    resetHealthCache();
+    expect(await (await app.request('/health')).json()).toMatchObject({ ok: true, geofence: 'on' });
+  } finally {
+    Object.assign(geoipSettings, real);
+    resetGeoip();
   }
 });

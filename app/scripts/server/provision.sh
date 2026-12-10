@@ -11,6 +11,7 @@
 #   provision.sh --rehearsal-on  write /etc/hyvra/rehearsal.env: the not-deployed-yet state (NODE_ENV=development, owner lines allowed)
 #   provision.sh --rehearsal-off remove it (before the real deploy; arming refuses while it exists)
 #   provision.sh --enable-caddy  after DNS: import the staged site, validate, reload Caddy
+#   provision.sh --geoip         (re)install the pinned country database only (F12: the card country check)
 #
 # Postgres and Redis are already on the box (127.0.0.1:5432, 127.0.0.1:6379). The database password is made here with
 # openssl, written only to /etc/hyvra/db.env (root 0600) and never printed.
@@ -18,14 +19,20 @@ set -euo pipefail
 umask 022
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BUN_VERSION=1.4.5   # app/package.json packageManager and the CI pin
+# F12: DB-IP IP to Country Lite (free, CC BY 4.0, https://db-ip.com), the card country check's database. Pinned: a new
+# month is a new URL and a new sha256 of the .gz (shasum -a 256). The app reads GEOIP_DB_PATH (default below) and
+# calls the geofence off (cards refused in production for an unknown country) once the build is over 75 days old.
+GEOIP_URL=https://download.db-ip.com/free/dbip-country-lite-2026-12.mmdb.gz
+GEOIP_SHA256=377db6bea7629904eace4bfc84291d1bf9008bc05c71a1b24af2ffa37b10c521
+GEOIP_DIR=/var/lib/hyvra-geoip; GEOIP_FILE=dbip-country-lite.mmdb
 DB_NAME=hyvra; DB_USER=hyvra; REDIS_DB="${HYVRA_REDIS_DB:-0}"
 BASE=/opt/hyvra; ETC=/etc/hyvra; UNITS=/etc/systemd/system; BACKUP_BIN=/usr/local/sbin/hyvra-backup; OWN=(-o root -g root)
 MODE=full
 case "${1:-}" in
   "") ;;
   --preflight) MODE=preflight ;; --units-only) MODE=units ;; --enable-caddy) MODE=caddy ;;
-  --rehearsal-on) MODE=reh_on ;; --rehearsal-off) MODE=reh_off ;;
-  -h | --help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  --rehearsal-on) MODE=reh_on ;; --rehearsal-off) MODE=reh_off ;; --geoip) MODE=geoip ;;
+  -h | --help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "provision: unknown argument $1" >&2; exit 2 ;;
 esac
 # HYVRA_TEST_ROOT (tests only, --units-only only, refused as root): the units and hyvra-backup go under that folder
@@ -49,8 +56,27 @@ install_units() {
   say "units installed ($(cd "$HERE/systemd" && ls | tr '\n' ' ')); enabled only by deploy.sh (api, worker, target)"
 }
 
+install_geoip() { # the pinned country database, checksum-verified; skipped when that exact file is installed
+  local g
+  if [[ -f "$GEOIP_DIR/$GEOIP_FILE" && "$(cat "$GEOIP_DIR/$GEOIP_FILE.source" 2>/dev/null)" == "$GEOIP_SHA256" ]]; then
+    say "country database: $GEOIP_DIR/$GEOIP_FILE is the pinned one"; return 0
+  fi
+  install -d -m 0755 -o root -g root "$GEOIP_DIR"
+  g="$(mktemp -d)"
+  if ! curl -fsSL -o "$g/db.mmdb.gz" "$GEOIP_URL" || ! printf '%s  %s\n' "$GEOIP_SHA256" "$g/db.mmdb.gz" | sha256sum -c - >/dev/null \
+    || ! gunzip -c "$g/db.mmdb.gz" >"$g/db.mmdb"; then
+    rm -rf "$g"; die "country database: download or checksum failed ($GEOIP_URL); the card geofence stays off"
+  fi
+  install -m 0644 -o root -g root "$g/db.mmdb" "$GEOIP_DIR/.$GEOIP_FILE.new"
+  mv -f "$GEOIP_DIR/.$GEOIP_FILE.new" "$GEOIP_DIR/$GEOIP_FILE"
+  printf '%s\n' "$GEOIP_SHA256" >"$GEOIP_DIR/$GEOIP_FILE.source"
+  rm -rf "$g"
+  say "country database: $GEOIP_DIR/$GEOIP_FILE installed (sha256 of the download checked; the API picks it up within 10 min)"
+}
+
 case "$MODE" in
   units) install_units; exit 0 ;;
+  geoip) install_geoip; exit 0 ;;
   reh_on)
     [[ -d "$ETC" ]] || die "$ETC is missing: run provision.sh first"
     cat >"$ETC/rehearsal.env" <<'EOF'
@@ -130,6 +156,9 @@ for f in api.env worker.env; do
   if [[ ! -f "$ETC/$f" ]]; then ( umask 077; section "$f" >"$ETC/$f" ); say "wrote $ETC/$f from env.example (owner lines: $(grep -c '^#OWNER ' "$ETC/$f"))"; fi
   chown root:root "$ETC/$f"; chmod 0600 "$ETC/$f"
 done
+
+# ---- the card country check's database (F12)
+install_geoip
 
 # ---- units (installed, not enabled: deploy.sh enables api, worker and the target after the first good release)
 install_units

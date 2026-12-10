@@ -3,6 +3,7 @@ import { config } from '../../config';
 import { sql } from '../../db/client';
 import type { Env } from '../../lib/http';
 import { getRedis } from '../../lib/redis';
+import { geofenceState } from '../risk/geofence';
 
 type Check = 'ok' | 'down';
 
@@ -45,7 +46,17 @@ export async function chainProbeOf(urls: readonly string[], ms = 2000): Promise<
 const chainProbe = (): Promise<string> =>
   chainProbeOf(config.RPC_URLS.length > 0 ? config.RPC_URLS : [config.PUBLIC_RPC_URL].filter(Boolean));
 
-type Health = { ok: boolean; version: string; chainId: number; db: Check; redis: Check; chain: Check };
+type Health = {
+  ok: boolean;
+  version: string;
+  chainId: number;
+  db: Check;
+  redis: Check;
+  chain: Check;
+  /** F12: 'off' when the local country database is missing, unreadable or stale (informational: ok ignores it). */
+  geofence: 'on' | 'off';
+  geofenceReason?: string;
+};
 
 export const healthSettings = { cacheMs: 5_000, timeoutMs: 2_000 };
 /** What each part's check runs (tests swap them to take a part down). Each is bounded by healthSettings.timeoutMs. */
@@ -72,7 +83,13 @@ async function readHealth(): Promise<Health> {
     db,
     redis,
     chain,
+    ...geofenceField(),
   };
+}
+
+function geofenceField(): Pick<Health, 'geofence' | 'geofenceReason'> {
+  const g = geofenceState();
+  return g.on ? { geofence: 'on' } : { geofence: 'off', geofenceReason: g.reason };
 }
 
 export default (app: Hono<Env>) => {

@@ -85,6 +85,11 @@ export function clientIp(c: Context): string {
   } catch {
     peer = undefined;
   }
+  return clientIpFrom(c, peer);
+}
+
+/** clientIp with the socket peer already known (the geofence passes its own). */
+export function clientIpFrom(c: Pick<Context, 'req'>, peer: string | undefined): string {
   if (proxySettings.trust && (!peer || isLoopbackPeer(peer))) {
     const xff = c.req.header('x-forwarded-for')?.split(',').pop()?.trim();
     if (xff) return xff;

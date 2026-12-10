@@ -63,6 +63,14 @@ After that the runner and `hyvra-deploy` take over (they need a running revision
 Add `A api.get-hyvra.com -> <the box's public IPv4>` (DNS only, no proxy), wait until it resolves, then
 `bash /opt/hyvra/current/app/scripts/server/provision.sh --enable-caddy`.
 
+## Card country database (F12)
+
+`provision.sh` installs DB-IP's IP to Country Lite (CC BY 4.0, one pinned month, sha256 checked) at
+`/var/lib/hyvra-geoip/dbip-country-lite.mmdb`; the API resolves the client's country from it (no Cloudflare in front).
+Missing or older than 75 days: `/health` says `geofence: "off"`, deploy.sh warns, and production refuses every card
+order. On a box provisioned before this, or to take a new month (new `GEOIP_URL` and `GEOIP_SHA256` in provision.sh,
+then reinstall the runner): `bash /usr/local/lib/hyvra-release/provision.sh --geoip`.
+
 ## Backups
 
 `systemctl enable --now hyvra-backup.timer` once there is data (installed disabled). Restore:

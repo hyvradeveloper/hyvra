@@ -1,13 +1,23 @@
+import { readFileSync, statSync } from 'node:fs';
 import type { Context } from 'hono';
 import { getConnInfo } from 'hono/bun';
+import { type CountryResponse, Reader } from 'mmdb-lib';
 import { config } from '../../config';
+import { clientIpFrom } from '../../lib/ratelimit';
 import { CLOUDFLARE_RANGES } from './cloudflare';
 
 /** OFAC comprehensively sanctioned regions (todo 16 R7/R8). Regions inside Ukraine are not country codes: not covered. */
 export const SANCTIONED_COUNTRIES = ['CU', 'IR', 'KP', 'SY'] as const;
 
+// F12: the settings below are read from config.ts once it declares them (GEOIP_DB_PATH, GEOIP_MAX_AGE_DAYS,
+// CARD_GEO_FAIL_CLOSED); until then the defaults apply. The path is where provision.sh installs the database.
+const geoEnv = config as typeof config &
+  Partial<{ GEOIP_DB_PATH: string; GEOIP_MAX_AGE_DAYS: number; CARD_GEO_FAIL_CLOSED: boolean }>;
+
 export const geoSettings = {
   trustProxy: config.TRUST_PROXY,
+  /** F12: unknown country refuses a card (default: on in production). */
+  cardFailClosed: geoEnv.CARD_GEO_FAIL_CLOSED ?? config.NODE_ENV === 'production',
   cardBlocked: new Set<string>(config.CARD_BLOCKED_COUNTRIES),
   stockClosed: new Set<string>([...config.STOCK_CLOSED_COUNTRIES, ...SANCTIONED_COUNTRIES]),
   stockRoute: config.STOCK_ROUTE as string,
@@ -76,20 +86,111 @@ export function peerOf(c: Context): string | undefined {
   }
 }
 
-/** R9: `cf-ipcountry` only from a Cloudflare peer and with TRUST_PROXY; XX (unknown) and T1 (Tor) are unknown. */
+// ---------- F12: local country database (DB-IP IP to Country Lite, CC BY 4.0, fetched by provision.sh) ----------
+
+/** What the geofence needs from a country database (mmdb-lib's Reader; tests swap in their own). */
+export type CountryDb = {
+  get(ip: string): { country?: { iso_code?: string } } | null;
+  metadata: { buildEpoch: Date };
+};
+
+export const geoipSettings = {
+  path: geoEnv.GEOIP_DB_PATH ?? '/var/lib/hyvra-geoip/dbip-country-lite.mmdb',
+  /** Older than this (by the database's own build date) counts as stale: the geofence is off. */
+  maxAgeDays: geoEnv.GEOIP_MAX_AGE_DAYS ?? 75,
+  /** How often the file is looked at again (a newer copy is picked up without a restart). */
+  recheckMs: 10 * 60_000,
+  cacheSize: 10_000,
+  open: (path: string): CountryDb => new Reader<CountryResponse>(readFileSync(path)),
+  mtime: (path: string): number => statSync(path).mtimeMs,
+};
+
+type GeoState =
+  | { on: true; builtAt: string }
+  | { on: false; reason: 'missing' | 'unreadable' | 'stale'; builtAt?: string };
+let loaded: { db: CountryDb | null; mtime: number; checkedAt: number; state: GeoState } | null = null;
+const lookups = new Map<string, string | null>();
+
+export const resetGeoip = (): void => {
+  loaded = null;
+  lookups.clear();
+};
+
+function current(now = Date.now()): { db: CountryDb | null; state: GeoState } {
+  if (loaded && now - loaded.checkedAt < geoipSettings.recheckMs) return loaded;
+  let mtime: number;
+  try {
+    mtime = geoipSettings.mtime(geoipSettings.path);
+  } catch {
+    loaded = { db: null, mtime: 0, checkedAt: now, state: { on: false, reason: 'missing' } };
+    lookups.clear();
+    return loaded;
+  }
+  let db = loaded && loaded.mtime === mtime ? loaded.db : null;
+  if (!db) {
+    lookups.clear();
+    try {
+      db = geoipSettings.open(geoipSettings.path);
+    } catch {
+      loaded = { db: null, mtime, checkedAt: now, state: { on: false, reason: 'unreadable' } };
+      return loaded;
+    }
+  }
+  const built = db.metadata.buildEpoch;
+  const builtAt = built.toISOString();
+  const state: GeoState =
+    now - built.getTime() > geoipSettings.maxAgeDays * 86_400_000
+      ? { on: false, reason: 'stale', builtAt }
+      : { on: true, builtAt };
+  // a stale database answers nothing (the geofence is off), and is read again at the next recheck
+  loaded = { db: state.on ? db : null, mtime, checkedAt: now, state };
+  return loaded;
+}
+
+/** F12: whether the card country check can see countries (the health answer reports it). */
+export function geofenceState(now = Date.now()): GeoState {
+  return current(now).state;
+}
+
+/** The country of a public address from the local database, cached; null when unknown or the database is off. */
+export function lookupCountry(ip: string, now = Date.now()): string | null {
+  const { db } = current(now);
+  if (!db) return null;
+  const hit = lookups.get(ip);
+  if (hit !== undefined) return hit;
+  let v: string | null = null;
+  try {
+    const code = db.get(ip)?.country?.iso_code?.toUpperCase();
+    v = code && /^[A-Z]{2}$/.test(code) ? code : null;
+  } catch {
+    v = null; // not an IP address
+  }
+  if (lookups.size >= geoipSettings.cacheSize) lookups.clear();
+  lookups.set(ip, v);
+  return v;
+}
+
+/**
+ * The request's country. R9: `cf-ipcountry` only from a Cloudflare peer and with TRUST_PROXY; XX (unknown) and T1
+ * (Tor) are unknown. F12: any other peer (Caddy on loopback, DNS only) is resolved from the real client address
+ * (clientIp's rules: X-Forwarded-For only from a loopback proxy) in the local country database.
+ */
 export function countryOf(
   c: Pick<Context, 'req'>,
   peer: string | undefined = peerOf(c as Context),
 ): string | null {
-  if (!geoSettings.trustProxy || !isCloudflarePeer(peer)) return null;
-  const v = c.req.header('cf-ipcountry')?.trim().toUpperCase();
-  if (!v || !/^[A-Z]{2}$/.test(v) || v === 'XX' || v === 'T1') return null;
-  return v;
+  if (geoSettings.trustProxy && isCloudflarePeer(peer)) {
+    const v = c.req.header('cf-ipcountry')?.trim().toUpperCase();
+    if (!v || !/^[A-Z]{2}$/.test(v) || v === 'XX' || v === 'T1') return null;
+    return v;
+  }
+  return lookupCountry(clientIpFrom(c, peer));
 }
 
-/** R7: unknown is allowed (the caller logs `geo_unknown`). */
+/** R7 + F12: a blocked country is refused; unknown is refused when CARD_GEO_FAIL_CLOSED (production), else allowed. */
 export function cardCountryAllowed(country: string | null): boolean {
-  return country === null || !geoSettings.cardBlocked.has(country);
+  if (country === null) return !geoSettings.cardFailClosed;
+  return !geoSettings.cardBlocked.has(country);
 }
 
 /** R8: unknown is closed, and STOCK_ROUTE=off closes it for everyone. */
