@@ -42,6 +42,7 @@ export type PayCode =
   | 'RELAY_REFUNDED'
   | 'RELAY_FAILED'
   | 'RELAY_TIMEOUT'
+  | 'PAY_TOO_LATE'
   | 'PAY_OUTCOME_UNKNOWN';
 
 export class PayError extends Error {
@@ -51,9 +52,15 @@ export class PayError extends Error {
   }
 }
 
-/** Thrown by `payDeps.send`; `depositMayBeSent` false means nothing that moves funds reached the chain. */
+/**
+ * Thrown by `payDeps.send`; `depositMayBeSent` false means nothing that moves funds reached the chain; `tooLate` means
+ * the caller's pay window closed before the deposit (F3).
+ */
 export class PaySendError extends Error {
-  constructor(public readonly depositMayBeSent: boolean) {
+  constructor(
+    public readonly depositMayBeSent: boolean,
+    public readonly tooLate = false,
+  ) {
     super('relay pay send failed');
     this.name = 'PaySendError';
   }
@@ -95,31 +102,7 @@ export const payDeps = {
     }) as Promise<bigint>,
   quote: quoteInvoicePay,
   /** Settlement key sends the checked quote's transactions in order, each mined before the next. */
-  async send(q: RelayQuote): Promise<Hex[]> {
-    const acct = settlementAccount();
-    if (!acct) throw new PaySendError(false);
-    const wallet = createWalletClient({
-      account: acct,
-      chain: appChain,
-      transport: custom({ request: ({ method, params }) => rpc(method, (params as unknown[]) ?? []) }),
-    });
-    const out: Hex[] = [];
-    const usdc = relaySettings.usdc;
-    for (const tx of quoteTxs(q)) {
-      const isDeposit = tx.to.toLowerCase() !== usdc;
-      try {
-        const hash = await wallet.sendTransaction({ account: acct, chain: appChain, ...tx } as never);
-        const r = await publicClient.waitForTransactionReceipt({ hash, timeout: 120_000 });
-        if (r.status !== 'success') throw new PaySendError(false);
-        out.push(hash);
-      } catch (err) {
-        if (err instanceof PaySendError && !isDeposit) throw err;
-        // a deposit whose send or receipt failed may still land: never pay this invoice again
-        throw new PaySendError(isDeposit);
-      }
-    }
-    return out;
-  },
+  send: (q: RelayQuote, canPay?: CanPay): Promise<Hex[]> => sendQuote(q, canPay),
   status: (requestId: string): Promise<RelayRequestState> => relayRequestStatus(requestId),
   now: () => Date.now(),
   sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)),
@@ -127,6 +110,53 @@ export const payDeps = {
   /** Least time an invoice must have left before the payer starts paying it. */
   minInvoiceLeftMs: 120_000,
 };
+
+type QuoteTx = ReturnType<typeof quoteTxs>[number];
+/** F3: the caller's pay window (a fresh chain time read); false, or any read error, refuses the payment. */
+export type CanPay = () => Promise<boolean>;
+const stillInWindow = (canPay?: CanPay): Promise<boolean> =>
+  canPay ? canPay().catch(() => false) : Promise.resolve(true);
+
+/** The settlement key's chain steps (swapped in tests). `sign` never broadcasts. */
+export const sendDeps = {
+  /** Fills nonce, gas and fees and signs: a throw here means nothing reached the chain. */
+  async sign(tx: QuoteTx): Promise<Hex> {
+    const acct = settlementAccount();
+    if (!acct) throw new Error('settlement key not configured');
+    const wallet = createWalletClient({
+      account: acct,
+      chain: appChain,
+      transport: custom({ request: ({ method, params }) => rpc(method, (params as unknown[]) ?? []) }),
+    });
+    const req = await wallet.prepareTransactionRequest({ account: acct, chain: appChain, ...tx } as never);
+    return wallet.signTransaction(req as never);
+  },
+  broadcast: (raw: Hex): Promise<Hex> => rpc<Hex>('eth_sendRawTransaction', [raw]),
+  async receipt(hash: Hex): Promise<'success' | 'reverted'> {
+    return (await publicClient.waitForTransactionReceipt({ hash, timeout: 120_000 })).status;
+  },
+};
+
+async function sendQuote(q: RelayQuote, canPay?: CanPay): Promise<Hex[]> {
+  const out: Hex[] = [];
+  const usdc = relaySettings.usdc;
+  for (const tx of quoteTxs(q)) {
+    const isDeposit = tx.to.toLowerCase() !== usdc;
+    // F3: the approve can take minutes to mine; never send the deposit once the pay window has closed
+    if (isDeposit && !(await stillInWindow(canPay))) throw new PaySendError(false, true);
+    try {
+      const raw = await sendDeps.sign(tx);
+      const hash = await sendDeps.broadcast(raw);
+      if ((await sendDeps.receipt(hash)) !== 'success') throw new PaySendError(false);
+      out.push(hash);
+    } catch (err) {
+      if (err instanceof PaySendError && !isDeposit) throw err;
+      // a deposit whose send or receipt failed may still land: never pay this invoice again
+      throw new PaySendError(isDeposit);
+    }
+  }
+  return out;
+}
 
 /**
  * Before any supplier call: can the settlement wallet pay an invoice of up to `budgetMicros`? Mock and the izipay
@@ -183,7 +213,7 @@ async function writeState(s: PayState): Promise<void> {
 export async function payInvoice(
   invoice: StoredInvoice,
   maxInMicros: bigint,
-  opts: { untilMs: number },
+  opts: { untilMs: number; canPay?: CanPay },
 ): Promise<{ requestId: string; amountIn: bigint }> {
   let st = await readState(invoice.paymentId);
   if (st?.status === 'sending') {
@@ -236,17 +266,19 @@ export async function payInvoice(
       amountIn: amountIn.toString(),
       at: '',
     };
+    // F3: a fresh chain time read right before the first transaction
+    if (!(await stillInWindow(opts.canPay))) throw new PayError('PAY_TOO_LATE');
     // written before the first transaction: a crash from here on is never paid a second time
     await writeState(st);
     try {
-      const txs = await payDeps.send(q);
+      const txs = await payDeps.send(q, opts.canPay);
       st = { ...st, status: 'sent', txs };
       await writeState(st);
     } catch (err) {
       if (err instanceof PaySendError && !err.depositMayBeSent) {
         st = { ...st, status: 'failure' };
         await writeState(st);
-        throw new PayError('RELAY_FAILED');
+        throw new PayError(err.tooLate ? 'PAY_TOO_LATE' : 'RELAY_FAILED');
       }
       await sendAlert(
         `relay:pay:unknown:${invoice.paymentId}`,

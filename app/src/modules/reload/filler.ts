@@ -21,19 +21,22 @@ const invoiceKey = (providerRef: string) => `reload:invoice:${providerRef}`;
  * amount (the USDC the fill releases to settlement). Any refusal skips: the order is never filled and refunds.
  */
 async function payTopup(
+  e: Escrow,
   orderId: bigint,
   invoice: StoredInvoice,
   order: EscrowOrder,
-  now: bigint,
   opId: string,
 ) {
+  // F3: a fresh chain time read; the pay window is checked here, again right before the send and before the deposit
+  const now = await e.chainNow();
   const leftMs = Number(order.deadline - fillerDeps.stopBeforeSec - now) * 1000;
   // never start paying an invoice the order could refund under (a late payment would be a settlement loss); an invoice
   // already paid (or maybe paid) is only resumed, never refused: its op must stay visible to lateCreditPass (F1)
-  if (!(await paymentSent(invoice.paymentId)) && leftMs < 60_000)
+  if (!(await paymentSent(invoice.paymentId)) && order.deadline - now < fillerDeps.minPaySec)
     return skip(orderId, 'too_late_to_pay', opId);
+  const canPay = async () => order.deadline - (await e.chainNow()) >= fillerDeps.minPaySec;
   try {
-    await payInvoice(invoice, order.amount, { untilMs: payDeps.now() + Math.max(leftMs, 0) });
+    await payInvoice(invoice, order.amount, { untilMs: payDeps.now() + Math.max(leftMs, 0), canPay });
     return null;
   } catch (err) {
     if (!(err instanceof PayError)) throw err;
@@ -59,6 +62,12 @@ export type FillResult = 'filled' | 'not_credited' | 'too_late' | 'skipped';
 
 export const fillerDeps = {
   minRemainingSec: BigInt(config.FILL_MIN_REMAINING_SEC),
+  /**
+   * F3: least escrow time left (fresh chain read) to send a Relay invoice payment, on a first or resumed attempt and
+   * again before the deposit: Relay must deliver and izipay credit the card before the order can refund. No izipay
+   * credit time has been measured yet (chain-facts F31/F33/F37), so this is sized generously: 6 minutes.
+   */
+  minPaySec: 360n,
   /** Stop polling the supplier this long before the deadline. */
   stopBeforeSec: 120n,
   pollMs: 2_000,
@@ -213,7 +222,7 @@ async function fillLocked(e: Escrow, orderId: bigint): Promise<FillResult> {
     await setOp(op.id, { providerTxnId: providerRef, status: state });
     if (state === 'pending' && res.invoice) {
       await getRedis().set(invoiceKey(providerRef), JSON.stringify(res.invoice), 'EX', 7 * 86_400);
-      const refused = await payTopup(orderId, res.invoice, order, now, op.id);
+      const refused = await payTopup(e, orderId, res.invoice, order, op.id);
       if (refused) return refused;
     }
   } else if (state !== 'credited') {
@@ -221,7 +230,7 @@ async function fillLocked(e: Escrow, orderId: bigint): Promise<FillResult> {
     // a crash after the top-up request: pay (or keep waiting on) the same invoice, never a second one
     const raw = state === 'pending' ? await getRedis().get(invoiceKey(providerRef)) : null;
     if (raw) {
-      const refused = await payTopup(orderId, JSON.parse(raw) as StoredInvoice, order, now, op.id);
+      const refused = await payTopup(e, orderId, JSON.parse(raw) as StoredInvoice, order, op.id);
       if (refused) return refused;
     }
   }

@@ -17,7 +17,15 @@ import {
   relaySettings,
 } from '../relay/client';
 import { fillerDeps, fillOne, lateCreditPass } from './filler';
-import { type PayError, payDeps, payInvoice, payStateKey, relayPaymentsInFlight } from './invoicePay';
+import {
+  type PayError,
+  payDeps,
+  payInvoice,
+  payStateKey,
+  payStateOf,
+  relayPaymentsInFlight,
+  sendDeps,
+} from './invoicePay';
 import { planDeps, planForOrder, reloadPlan, rememberPlan } from './plan';
 
 // BACKLOG 111: each live izipay invoice is paid through Relay from the settlement wallet's USDC on Elysium; never the
@@ -117,6 +125,7 @@ let t: TestDb;
 const savedPay = { ...payDeps };
 const savedPlan = { ...planDeps };
 const savedFiller = { ...fillerDeps };
+const savedSend = { ...sendDeps };
 let quotes: Array<{ user: string; recipient: string; network: InvoiceNetwork; outUnits: bigint }> = [];
 let sends: RelayQuote[] = [];
 let nextIn = 19_700_000n;
@@ -157,11 +166,13 @@ beforeEach(async () => {
   });
   Object.assign(planDeps, savedPlan, { quote });
   Object.assign(fillerDeps, savedFiller, { pollMs: 0, sleep: async () => {} });
+  Object.assign(sendDeps, savedSend);
 });
 afterAll(async () => {
   Object.assign(payDeps, savedPay);
   Object.assign(planDeps, savedPlan);
   Object.assign(fillerDeps, savedFiller);
+  Object.assign(sendDeps, savedSend);
   setAdapter(undefined);
   resetCardSettings();
   await t.close();
@@ -510,6 +521,78 @@ describe('F1 (move2 review): a paid top-up is never marked skipped', () => {
     await o.f.e.refund(o.id);
     o.credit();
     expect((await lateCreditPass()).losses).toBe(0);
+    setAdapter(undefined);
+  });
+});
+
+/** The real `payDeps.send` over fake sign/broadcast/receipt hooks: records each broadcast as approve or deposit. */
+function chainSend(over: Partial<typeof sendDeps> = {}) {
+  const sent: Array<'approve' | 'deposit'> = [];
+  payDeps.send = savedPay.send;
+  Object.assign(sendDeps, {
+    sign: async (tx: { to: string }) => (tx.to.toLowerCase() === relaySettings.usdc ? '0xaa' : '0xdd') as Hex,
+    broadcast: async (raw: Hex) => {
+      sent.push(raw === '0xaa' ? 'approve' : 'deposit');
+      return (raw === '0xaa' ? `0x${'a1'.repeat(32)}` : `0x${'d1'.repeat(32)}`) as Hex;
+    },
+    receipt: async () => 'success' as const,
+    ...over,
+  });
+  return sent;
+}
+
+describe('F3 (move2 review): the Relay payment has its own minimum-time gate', () => {
+  test('F3: a resumed payment with less than the pay window left is refused, nothing sent', async () => {
+    const o = await liveOrder();
+    fillerDeps.sleep = async () => {
+      o.f.state.now += 100n; // izipay never credits: the poll ends at deadline - 120 s
+    };
+    // first attempt fails before any pay state (short quote); the op keeps its providerTxnId
+    nextIn = 20_000_001n;
+    expect(await fillOne(o.id)).toBe('skipped');
+    // 200 s left: over the old 180 s floor, under the pay window
+    nextIn = 19_700_000n;
+    o.f.state.now += 700n;
+    expect(await fillOne(o.id)).toBe('skipped');
+    expect(sends).toHaveLength(0);
+    const [op] = await t.db.select().from(cardOperations);
+    expect(op?.error).toBe('too_late_to_pay');
+    setAdapter(undefined);
+  });
+
+  test('F3: the chain time is read again right before the send (a slow quote refuses)', async () => {
+    const o = await liveOrder();
+    fillerDeps.sleep = async () => {
+      o.f.state.now += 100n; // izipay never credits: the poll ends at deadline - 120 s
+    };
+    // the Relay quote takes so long that the pay window has passed when it returns
+    quoteOverride = (q) => {
+      o.f.state.now += 600n;
+      return q;
+    };
+    expect(await fillOne(o.id)).toBe('skipped');
+    expect(sends).toHaveLength(0);
+    const [op] = await t.db.select().from(cardOperations);
+    expect(op?.error).toBe('PAY_TOO_LATE');
+    setAdapter(undefined);
+  });
+
+  test('F3: the pay window is checked again between approve and deposit', async () => {
+    const o = await liveOrder();
+    fillerDeps.sleep = async () => {
+      o.f.state.now += 100n; // izipay never credits: the poll ends at deadline - 120 s
+    };
+    const sent = chainSend({
+      receipt: async () => {
+        o.f.state.now += 600n; // the approve receipt is slow
+        return 'success' as const;
+      },
+    });
+    expect(await fillOne(o.id)).toBe('skipped');
+    expect(sent).toEqual(['approve']);
+    expect((await payStateOf('pay_t1'))?.status).toBe('failure');
+    const [op] = await t.db.select().from(cardOperations);
+    expect(op?.error).toBe('PAY_TOO_LATE');
     setAdapter(undefined);
   });
 });
