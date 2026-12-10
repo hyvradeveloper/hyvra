@@ -11,7 +11,14 @@ import { buildClaimNumber, numberDeps } from '../pay/numbers';
 import { type Bundler, NotSponsoredError } from './bundler';
 import { callPolicyDeps } from './callPolicy';
 import { settleSponsorships, UNSENT_RELEASE_MS } from './jobs';
-import { OPEN_SELECTOR, RELOAD_COOLDOWN_MESSAGE, RELOAD_OPEN_MESSAGE, reloadGateDeps } from './reloadGate';
+import {
+  OPEN_SELECTOR,
+  REFUND_SELECTOR,
+  RELOAD_COOLDOWN_MESSAGE,
+  RELOAD_OFF_MESSAGE,
+  RELOAD_OPEN_MESSAGE,
+  reloadGateDeps,
+} from './reloadGate';
 import { PREP_TTL_S, prepareUserOp, SPONSOR_QUOTA_MESSAGE, setAccountsDeps, submitUserOp } from './service';
 import { seedRefund, softAuthenticator } from './testkit';
 import { uncompressedKey } from './webauthn';
@@ -306,6 +313,9 @@ describe('service', () => {
     const savedEscrow = reloadGateDeps.escrow;
     const ESCROW = '0x00000000000000000000000000000000000000ee' as const;
     reloadGateDeps.escrow = () => ESCROW;
+    // auto-reload on: this covers the escrow open the keeper still uses (off at launch, issue fee step 10)
+    const savedOn = reloadGateDeps.autoreloadEnabled;
+    reloadGateDeps.autoreloadEnabled = () => true;
     chainMode = 'zeroHype';
     code = '0x'; // counterfactual: the op carries initCode
     try {
@@ -344,8 +354,35 @@ describe('service', () => {
     } finally {
       chainMode = 'ok';
       reloadGateDeps.escrow = savedEscrow;
+      reloadGateDeps.autoreloadEnabled = savedOn;
       await t.db.delete(indexedLogs);
       await t.db.delete(reloadOrders);
+    }
+  });
+
+  test('a reload open is not sponsored while auto-reload is off', async () => {
+    const saved = { ...reloadGateDeps };
+    const ESCROW = '0x00000000000000000000000000000000000000ee' as const;
+    reloadGateDeps.escrow = () => ESCROW;
+    reloadGateDeps.autoreloadEnabled = () => false;
+    try {
+      const a = await newAccount(0x5611);
+      const addr = `0x${(0x5611).toString(16).padStart(40, '0')}` as Hex;
+      await t.db.insert(accounts).values({ id: a.id, address: addr });
+      const OPEN = [{ to: ESCROW, value: 0n, data: `${OPEN_SELECTOR}${'00'.repeat(96)}` as Hex }];
+      // still built, unsponsored, with its own notice
+      const o = await prepareUserOp(a.id, OPEN, { purpose: 'reload' });
+      expect(o.sponsored).toBe(false);
+      expect(o.userOp.paymaster).toBeUndefined();
+      expect(o.notice).toEqual({ code: 'SPONSOR_RELOAD_OFF', message: RELOAD_OFF_MESSAGE });
+      // a refund of an old escrow order stays sponsored
+      const REFUND = [{ to: ESCROW, value: 0n, data: `${REFUND_SELECTOR}${'00'.repeat(32)}` as Hex }];
+      expect((await prepareUserOp(a.id, REFUND, { purpose: 'refund' })).sponsored).toBe(true);
+      // with auto-reload on, the open is sponsored again
+      reloadGateDeps.autoreloadEnabled = () => true;
+      expect((await prepareUserOp(a.id, OPEN, { purpose: 'reload' })).sponsored).toBe(true);
+    } finally {
+      Object.assign(reloadGateDeps, saved);
     }
   });
 
@@ -353,6 +390,8 @@ describe('service', () => {
     const savedEscrow = reloadGateDeps.escrow;
     const ESCROW = '0x00000000000000000000000000000000000000ee' as const;
     reloadGateDeps.escrow = () => ESCROW;
+    const savedOn = reloadGateDeps.autoreloadEnabled;
+    reloadGateDeps.autoreloadEnabled = () => true;
     try {
       const a = await newAccount(0x5601);
       const addr = `0x${(0x5601).toString(16).padStart(40, '0')}` as Hex;
@@ -399,6 +438,7 @@ describe('service', () => {
       expect(ok.notice).toBeUndefined();
     } finally {
       reloadGateDeps.escrow = savedEscrow;
+      reloadGateDeps.autoreloadEnabled = savedOn;
       await t.db.delete(indexedLogs);
       await t.db.delete(reloadOrders);
     }

@@ -12,7 +12,7 @@ import { publicClient } from '../../lib/viem';
 import { altoBundler, type Bundler, NotSponsoredError, pimlicoBundler } from './bundler';
 import { callShapeRefusal, opGasRefusal } from './callPolicy';
 import { ENTRYPOINT, initCode, predictAddress } from './kernel';
-import { opensReload, type ReloadGateRefusal, reloadOpenRefusal } from './reloadGate';
+import { opensReload, type ReloadGateRefusal, reloadOffRefusal, reloadOpenRefusal } from './reloadGate';
 import {
   attachUserOpHash,
   hypePrice,
@@ -268,7 +268,7 @@ export async function prepareUserOp(
   const gate: SponsorNotice | null = shape
     ? noticeFor('call_shape')
     : opensReload(calls)
-      ? await reloadOpenRefusal(accountId, now)
+      ? (reloadOffRefusal() ?? (await reloadOpenRefusal(accountId, now)))
       : null;
   if (estimateRefusal) {
     if (!priceFresh(price.at, now)) throw estimateRefusal;

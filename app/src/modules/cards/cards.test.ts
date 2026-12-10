@@ -67,10 +67,11 @@ describe('cards', () => {
     expect(frozen.status).toBe('frozen');
     expect(frozen.notice).toBe(FROZEN_MESSAGE);
     expect(FROZEN_MESSAGE).toBe('Reloads are paused for this card');
+    // a manual top-up is paid directly from the account (issue fee step 9): card.topup refuses a frozen card
     const r = await call(
       app,
-      'reload.build',
-      { cardId: card.id, amount: '5000000' },
+      'card.topup',
+      { amount: '5000000', maxTotal: '6000000' },
       { cookie: user.cookie },
     );
     expect(r.status).toBe(409);

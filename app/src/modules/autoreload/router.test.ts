@@ -10,15 +10,18 @@ import { clearCardKeys, fakeEscrow, resetCardSettings, seedCard } from '../cards
 import { setEscrow } from '../reload/escrow';
 import { installDeps, kernelPermissionAbi, PERMISSION_VID } from './install';
 import { keeperDeps } from './keeper';
+import { autoreloadSettings } from './router';
 import './testkit';
 
 let t: TestDb;
 const app = testApp();
-const saved = { install: { ...installDeps }, keeper: { ...keeperDeps } };
+const saved = { install: { ...installDeps }, keeper: { ...keeperDeps }, settings: { ...autoreloadSettings } };
 export const prepared: { calls: Call[]; purpose: string }[] = [];
 const POLICY = '0x00000000000000000000000000000000000a7012' as const;
 
 export function stubInstallDeps(installed = false) {
+  // the suites that stub the install cover auto-reload itself: the flag is on (off by default at launch)
+  autoreloadSettings.enabled = () => true;
   Object.assign(installDeps, {
     policy: () => POLICY,
     paymaster: () => '0x00000000000000000000000000000000000000aa',
@@ -64,10 +67,13 @@ beforeEach(async () => {
   prepared.length = 0;
   stubInstallDeps();
   keeperDeps.spentOnDay = async () => 0n;
+  // these tests cover auto-reload itself: the flag is on (it is off by default at launch, BACKLOG 118)
+  autoreloadSettings.enabled = () => true;
 });
 afterAll(async () => {
   Object.assign(installDeps, saved.install);
   Object.assign(keeperDeps, saved.keeper);
+  Object.assign(autoreloadSettings, saved.settings);
   setEscrow(undefined);
   await t.close();
   await closeRedis();
@@ -76,6 +82,21 @@ afterAll(async () => {
 const good = { floor: '20000000', target: '100000000', dailyCap: '200000000', maxPerReload: '50000000' };
 
 describe('autoreload router', () => {
+  test('auto-reload routes refuse while the flag is off', async () => {
+    autoreloadSettings.enabled = () => false;
+    const user = await signIn(t.db, { fresh: true });
+    const { card } = await seedCard(t.db, { accountId: user.accountId as string });
+    const r = await call(app, 'autoreload.set', { cardId: card.id, ...good }, { cookie: user.cookie });
+    expect(r.status).toBe(409);
+    expect(JSON.stringify(r.body)).toContain('Auto-reload is not available yet.');
+    expect(prepared).toHaveLength(0);
+    expect(await t.db.select().from(autoreloadRules)).toHaveLength(0);
+    // the site reads the flag to hide the panel
+    const g = await call(app, 'autoreload.get', undefined, { type: 'query', cookie: user.cookie });
+    expect(g.status).toBe(200);
+    expect(JSON.stringify(g.body)).toContain('"enabled":false');
+  });
+
   test('invalid rules refused', async () => {
     const user = await signIn(t.db, { fresh: true });
     const { card } = await seedCard(t.db, { accountId: user.accountId as string });

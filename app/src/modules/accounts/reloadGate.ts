@@ -13,18 +13,27 @@ import type { Call } from './userop';
  * an account that already has an open order, or that had an order refunded in the last
  * SPONSOR_RELOAD_REFUND_COOLDOWN_MIN minutes. A sybil paying its own gas is the accepted risk in SECURITY.md.
  */
-export type ReloadGateRefusal = { code: 'SPONSOR_RELOAD_OPEN' | 'SPONSOR_RELOAD_COOLDOWN'; message: string };
+export type ReloadGateRefusal = {
+  code: 'SPONSOR_RELOAD_OPEN' | 'SPONSOR_RELOAD_COOLDOWN' | 'SPONSOR_RELOAD_OFF';
+  message: string;
+};
 
 export const RELOAD_OPEN_MESSAGE =
   'You already have a reload in progress. Gas is sponsored for one open reload at a time; wait for it to finish or pay the gas in HYPE.';
 export const RELOAD_COOLDOWN_MESSAGE =
   'A recent reload of yours was refunded. Gas for a new reload is sponsored again after a short wait, or pay the gas in HYPE.';
 
+/** Issue fee step 10: with auto-reload off (launch, BACKLOG 118) a manual top-up is a direct payment, not an escrow open. */
+export const RELOAD_OFF_MESSAGE =
+  'Top-ups are paid directly from your account. Gas for an escrow reload is not sponsored; you pay the gas in HYPE.';
+
 export const OPEN_SELECTOR: Hex = toFunctionSelector(getAbiItem({ abi: reloadEscrowAbi, name: 'open' }));
+export const REFUND_SELECTOR: Hex = toFunctionSelector(getAbiItem({ abi: reloadEscrowAbi, name: 'refund' }));
 
 export const reloadGateDeps = {
   escrow: (): Address | undefined => contractAddresses().escrow,
   cooldownMin: (): number => config.SPONSOR_RELOAD_REFUND_COOLDOWN_MIN,
+  autoreloadEnabled: (): boolean => config.AUTORELOAD_ENABLED,
 };
 
 /** True when the batch calls ReloadEscrow.open directly (the only way an account opens an order of its own). */
@@ -34,6 +43,17 @@ export function opensReload(calls: readonly Call[]): boolean {
   return calls.some(
     (c) => c.to.toLowerCase() === escrow && c.data.slice(0, 10).toLowerCase() === OPEN_SELECTOR,
   );
+}
+
+/**
+ * Issue fee step 10: the sponsor pays for no account's reload open while auto-reload is off (the operation is still
+ * built, unsponsored). A refund of an old order is not an open and stays sponsored. The keeper (on only with
+ * auto-reload) keeps its own gate, reloadOpenRefusal.
+ */
+export function reloadOffRefusal(): ReloadGateRefusal | null {
+  return reloadGateDeps.autoreloadEnabled()
+    ? null
+    : { code: 'SPONSOR_RELOAD_OFF', message: RELOAD_OFF_MESSAGE };
 }
 
 /**

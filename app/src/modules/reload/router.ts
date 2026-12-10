@@ -79,6 +79,9 @@ export async function orderIdForRef(accountId: string, ref: Hex): Promise<bigint
 }
 
 const micros = z.string().regex(/^\d{1,15}$/);
+export const DIRECT_TOPUP_NOTICE = 'Top-ups are paid directly from your account.';
+/** reload.build is off for manual use (issue fee step 10); a test may turn it back on to reach buildReload. */
+export const reloadRouteSettings = { manualEscrow: (): boolean => false };
 export const reloadBuildLimit = limit('reload.build', 20, 60, accountLimitKey);
 
 const quoteView = (q: Awaited<ReturnType<typeof quoteReload>>) => ({
@@ -109,6 +112,8 @@ export const reloadRouter = t.router({
     .use(reloadBuildLimit)
     .input(z.object({ cardId: z.uuid(), amount: micros }))
     .mutation(async ({ ctx, input }) => {
+      // issue fee step 10: a manual top-up is paid directly from the account (card.topup), never through the escrow
+      if (!reloadRouteSettings.manualEscrow()) throw new AppError('CONFLICT', DIRECT_TOPUP_NOTICE, 409);
       const r = await buildReload(ctx.session.accountId, input.cardId, BigInt(input.amount), false, {
         ipCountry: ctx.ipCountry ?? null,
       });
