@@ -11,7 +11,8 @@
 #
 # A deploy:
 #   1. takes the build lock (one build at a time on this box);
-#   2. checks /etc/hyvra (db.env, api.env, worker.env): no "#OWNER NAME=" placeholder line left (allowed only while
+#   2. checks /etc/hyvra (db.env, api.env, worker.env): every owner line of the release's env.example present (F28) and
+#      no "#OWNER NAME=" placeholder line left (allowed only while
 #      /etc/hyvra/rehearsal.env exists: the "not deployed yet" state), CHAIN_ID allowed, the RPC answers that chain id;
 #   3. writes the committed tree at <ref> (git archive of app/) to /opt/hyvra/releases/<UTC time>-<sha12> (0755 under
 #      umask 022, whatever the caller's umask) plus app/deployments/<chain id>.json from HYVRA_DEPLOYMENTS_SRC when it
@@ -41,7 +42,7 @@ set -euo pipefail
 umask 022
 
 EX_NOT_SWITCHED=75
-usage() { sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; }
 die() { printf 'deploy: %s\n' "$*" >&2; exit 1; }
 log() { printf '[deploy %s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 
@@ -213,7 +214,28 @@ HAVE_LOCK=1
 
 # ---- preflight: /etc/hyvra
 REHEARSAL=0; [[ -f "$ETC/rehearsal.env" ]] && REHEARSAL=1
-left="$(grep -hoE '^#OWNER [A-Z0-9_]+=' "$ETC/db.env" "$ETC/api.env" "$ETC/worker.env" | sed 's/^#OWNER //; s/=$//' | tr '\n' ' ' || true)"
+# F28: compare the box's env files with the release's env.example (read with git, never from the release tree): an owner
+# line the box lacks (provisioned from an older template) is named and refused like an unfilled one; an "#OWNER" line
+# the release no longer reads is named and does not block.
+tmpl="$(git -C "$REPO" show "$REF:app/scripts/server/env.example" 2>/dev/null || true)"
+names_of() { sed -n 's/^\(#OWNER \)\{0,1\}\([A-Z][A-Z0-9_]*\)=.*/\2/p'; }
+absent=""; dead=""
+if [[ -n "$tmpl" ]]; then
+  for f in api.env worker.env; do
+    sect="$(awk -v w="## file: $f" '/^## file: /{on=($0==w); next} on' <<<"$tmpl")"
+    have="$(names_of <"$ETC/$f")"; known="$(names_of <<<"$sect")"
+    for n in $(sed -n 's/^#OWNER \([A-Z][A-Z0-9_]*\)=.*/\1/p' <<<"$sect"); do grep -qx "$n" <<<"$have" || absent+="$f:$n "; done
+    for n in $(sed -n 's/^#OWNER \([A-Z][A-Z0-9_]*\)=.*/\1/p' "$ETC/$f"); do grep -qx "$n" <<<"$known" || dead+="$n "; done
+  done
+else
+  log "WARNING: no app/scripts/server/env.example at ${REF:0:12}: owner lines not compared with the template"
+fi
+[[ -z "$dead" ]] || log "WARNING: owner lines this release no longer reads (delete them from /etc/hyvra): $dead"
+if [[ -n "$absent" ]]; then
+  [[ "$REHEARSAL" == 1 ]] || die "missing owner lines (add 'NAME=<value>' to the named file in /etc/hyvra; see env.example): $absent"
+  log "REHEARSAL: missing owner lines (add them before the real deploy): $absent"
+fi
+left="$(grep -hoE '^#OWNER [A-Z0-9_]+=' "$ETC/db.env" "$ETC/api.env" "$ETC/worker.env" | sed 's/^#OWNER //; s/=$//' | while read -r n; do [[ " $dead " == *" $n "* ]] || printf '%s ' "$n"; done || true)"
 if [[ -n "$left" ]]; then
   [[ "$REHEARSAL" == 1 ]] || die "fill these owner lines in /etc/hyvra (remove the '#OWNER ' prefix) first: $left"
   log "REHEARSAL: $ETC/rehearsal.env exists; owner lines still to fill: $left"

@@ -128,6 +128,19 @@ check "F12: a production deploy with no country database names it (card orders a
 check "the deployment record ships in the release" 'cmp -s "$T/dep/99901.json" "$P/opt/hyvra/releases/$R2/app/deployments/99901.json"'
 check "node_modules reused when bun.lock is unchanged" 'grep -q "reused node_modules" "$T/out"'
 
+# ---- F15/F28: a box provisioned from an older env.example: new owner lines are named, dead ones do not block
+mkdir -p "$R/app/scripts/server"; cp "$HERE/env.example" "$R/app/scripts/server/env.example"
+git -C "$R" add -A; git -C "$R" commit -qm env-template; SX="$(git -C "$R" rev-parse HEAD)"; sleep 1
+cp "$P/etc/hyvra/api.env" "$T/api.env.full"
+grep -vE "^(SETTLEMENT_PRIVATE_KEY|IZIPAY_CARDHOLDER_EMAIL)=" "$T/api.env.full" >"$P/etc/hyvra/api.env"
+dep "$SX"; rc=$?
+check "F28: owner lines the box's api.env lacks are named: exit 75, nothing switched" '[[ $rc == 75 && "$(cur)" == "$S2" ]] && grep -q "missing owner lines.*api.env.*SETTLEMENT_PRIVATE_KEY" "$T/out" && grep -q "IZIPAY_CARDHOLDER_EMAIL" "$T/out"'
+{ cat "$T/api.env.full"; echo "#OWNER FLOAT_PAYER_ADDRESS="; } >"$P/etc/hyvra/api.env"
+dep "$SX"; rc=$?
+check "F28: an owner line this release no longer reads is named but does not block" '[[ $rc == 0 && "$(cur)" == "$SX" ]] && grep -q "no longer read.*FLOAT_PAYER_ADDRESS" "$T/out"'
+cp "$T/api.env.full" "$P/etc/hyvra/api.env"
+S2="$SX"   # the live release the failure tests below go back to
+
 # ---- failures after the switch go back to the previous release
 S3="$(newsha three)"; sleep 1
 touch "$T/fail_migrate"; : >"$T/systemctl.log"; dep "$S3"; rc=$?; rm -f "$T/fail_migrate"
@@ -187,6 +200,7 @@ check "F12: provision.sh fetches a pinned DB-IP country database with a sha256 l
 check "F12: the country reader is pinned to an exact version" 'grep -qE "\"mmdb-lib\": \"[0-9]+\.[0-9]+\.[0-9]+\"" "$APP/package.json"'
 check "F14: the worker restarts after any exit (a startup failure exits 1, and exit 0 must not leave it dead)" 'grep -qx "Restart=always" "$HERE/systemd/hyvra-worker.service"'
 check "F14: the keystore password has a systemd path, root 0600, read by the worker unit only" 'grep -qx "EnvironmentFile=-/etc/hyvra/worker-keystore.env" "$HERE/systemd/hyvra-worker.service" && ! grep -q worker-keystore "$HERE/systemd/hyvra-api.service" "$HERE/systemd/hyvra-migrate.service" && grep -q "worker-keystore.env" "$HERE/env.example" && ! grep -q "owner.s start script" "$HERE/env.example"'
+check "F15: env.example names IZIPAY_CARDHOLDER_EMAIL (owner) and an explicit IZIPAY_LIVE_WRITES=false" 'grep -qx "#OWNER IZIPAY_CARDHOLDER_EMAIL=" "$HERE/env.example" && grep -qx "IZIPAY_LIVE_WRITES=false" "$HERE/env.example"'
 check "no secret value in env.example (owner lines are empty)" '! grep -E "^(#OWNER )?[A-Z0-9_]*(KEY|SECRET|TOKEN|PASSWORD)=." "$HERE/env.example"'
 awk_api="$(awk -v want="## file: api.env" '/^## file: /{on=($0==want); next} on' "$HERE/env.example")"
 check "provision.sh section split gives api.env without the worker section" '[[ -n "$awk_api" ]] && ! grep -q WORKER_JOBS <<<"$awk_api" && grep -q "^NODE_ENV=production" <<<"$awk_api"'
