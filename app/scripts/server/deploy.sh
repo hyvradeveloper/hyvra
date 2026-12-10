@@ -10,7 +10,7 @@
 # a hand deploy names its own root-owned one-shot file). Refused before anything is touched otherwise.
 #
 # A deploy:
-#   1. takes the build lock (one build at a time on this box);
+#   1. takes the deploy lock (one deploy at a time on this box, held until the deploy ends: F20);
 #   2. checks /etc/hyvra (db.env, api.env, worker.env): every owner line of the release's env.example present (F28) and
 #      no "#OWNER NAME=" placeholder line left (allowed only while
 #      /etc/hyvra/rehearsal.env exists: the "not deployed yet" state), CHAIN_ID allowed, the RPC answers that chain id;
@@ -329,11 +329,12 @@ if [[ -z "$P" ]]; then
   done
 fi
 HYVRA_TEST_ROOT="$P" bash "$PIN/provision.sh" --units-only
-rm -rf "$LOCKDIR"; HAVE_LOCK=0
+# F20: the lock stays held through the switch, migrate, restarts and checks (the EXIT trap releases it), so a second
+# deploy cannot switch under this one's health check
 
 # ---- switch, migrate (the link goes back on failure)
 prev="$(readlink "$BASE/current" 2>/dev/null || true)"
-[[ -n "$prev" && -d "$BASE/$prev" && ! -e "$BASE/$prev/.healthy" ]] && touch "$BASE/$prev/.healthy"
+# F20: .healthy is written only for a release that passed its own checks (below), never for prev on its way out
 SWITCHED=1
 point "releases/$REL"
 log "current -> releases/$REL; migrating"

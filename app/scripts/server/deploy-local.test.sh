@@ -20,6 +20,7 @@ echo "$*" >>"$FAKE/systemctl.log"
 case "$1" in
   start) [[ "$2" == hyvra-migrate.service && -e "$FAKE/fail_migrate" ]] && exit 1; exit 0 ;;
   reload) [[ -e "$FAKE/reload_fail" ]] && exit 1; exit 0 ;;
+  restart) [[ -d "$HYVRA_TEST_ROOT/run/lock/hyvra-build.lock.d" ]] && echo locked >>"$FAKE/lock_at_restart" || echo free >>"$FAKE/lock_at_restart"; exit 0 ;;
   show) if [[ -e "$FAKE/worker_loop" ]]; then n=$(( $(cat "$FAKE/ctr" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$FAKE/ctr"; echo "$n"; else echo 4242; fi ;;
   is-active) [[ -e "$FAKE/worker_down" && "$*" == *worker* ]] && { echo failed; exit 3; }; echo active ;;
   *) exit 0 ;;
@@ -159,6 +160,16 @@ check "F16: a command in a value is never run" '[[ ! -e "$T/pwned" ]] && grep -q
 check "F16: deploy.sh never sources an env file" '! grep -nE "(^|[;&|[:space:]])(\\.|source) +\"?\\\$(1|file|f|ETC)" "$DEPLOY" && ! grep -q "set -a" "$DEPLOY"'
 cp "$T/api.env.full" "$P/etc/hyvra/api.env"
 S2="$SV"
+
+# ---- F20: the lock is held through the switch, restarts and checks; only a release that passed is marked .healthy
+rm -f "$P/opt/hyvra/current/.healthy"; PREVREL="$(readlink "$P/opt/hyvra/current")"
+: >"$T/lock_at_restart"
+SL="$(newsha lock-held)"; sleep 1
+dep "$SL"; rc=$?
+check "F20: every restart of a deploy happens while the deploy lock is held" '[[ $rc == 0 && -s "$T/lock_at_restart" ]] && ! grep -q free "$T/lock_at_restart"'
+check "F20: the lock is released when the deploy ends" '[[ ! -e "$P/run/lock/hyvra-build.lock.d" ]]'
+check "F20: the previous release is not marked .healthy by the next deploy (only by its own checks)" '[[ ! -e "$P/opt/hyvra/$PREVREL/.healthy" && -e "$P/opt/hyvra/current/.healthy" ]]'
+S2="$SL"
 
 # ---- failures after the switch go back to the previous release
 S3="$(newsha three)"; sleep 1
