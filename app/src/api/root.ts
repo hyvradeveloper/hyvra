@@ -94,6 +94,10 @@ export const ROUTE_AUTH: Record<string, 'public' | 'authed' | 'fresh' | 'admin'>
   'card.create': 'authed',
   'card.get': 'authed',
   'card.issueQuote': 'authed',
+  'card.payBuild': 'authed',
+  'card.topupQuote': 'authed',
+  'card.topup': 'authed',
+  'card.payment': 'authed',
   'card.secrets': 'fresh',
   // BACKLOG 108
   'card.types': 'authed',
