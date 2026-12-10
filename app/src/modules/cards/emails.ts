@@ -62,7 +62,7 @@ export async function assertPoolMatches(q: Pick<Tx, 'execute'> = db): Promise<vo
   }
 }
 
-/** Boot check (the worker calls it once): logs and alerts a mismatch, never throws. */
+/** Boot check: logs and alerts a mismatch, never throws (card.create refuses while it lasts). */
 export async function checkEmailPoolAtBoot(): Promise<boolean> {
   try {
     await assertPoolMatches();
@@ -71,6 +71,19 @@ export async function checkEmailPoolAtBoot(): Promise<boolean> {
     logger.error({ err: (err as Error).message }, 'cards: email pool check failed at boot');
     return false;
   }
+}
+
+/**
+ * Run by the API and the worker at start (bin/server.ts, bin/worker.ts). Live izipay with no active cardholder email
+ * has no inbox to issue cards under: throws, and the process exits 1 (fail closed, never serve card.create). Otherwise
+ * runs the pool match check (a mismatch alerts; new cards stay refused until it is fixed).
+ */
+export async function cardPoolBootCheck(): Promise<boolean> {
+  if (cardSettings.mode === 'live' && !emailPool().some((e) => e.active))
+    throw new Error(
+      'IZIPAY_MODE=live with no active cardholder email (IZIPAY_CARDHOLDER_EMAILS): refusing to start',
+    );
+  return checkEmailPoolAtBoot();
 }
 
 /**

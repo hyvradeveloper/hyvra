@@ -6,7 +6,7 @@ import { cardEmails, cards } from '../../db/schema';
 import { alertSettings } from '../../lib/alerts';
 import { closeRedis } from '../../lib/redis';
 import { type CardAdapter, mockAdapter, mockCode, setAdapter } from './adapter';
-import { emailHash } from './emails';
+import { cardPoolBootCheck, emailHash } from './emails';
 import { ProviderError } from './provider';
 import { cardSettings } from './settings';
 import { clearCardKeys, resetCardSettings } from './testkit';
@@ -160,5 +160,26 @@ describe('card email pool', () => {
     const o = await call(app, 'card.otp', { cardId: row?.id }, { cookie: other.cookie });
     expect(o.status).toBe(404);
     expect(JSON.stringify(o.body)).not.toContain('481516');
+  });
+});
+
+describe('issue fee wiring: the email pool check at API and worker start', () => {
+  test('live mode with no active cardholder email refuses to start; mock mode and a live pool start', async () => {
+    const saved = { mode: cardSettings.mode, emails: cardSettings.cardholderEmails };
+    try {
+      cardSettings.mode = 'live';
+      cardSettings.cardholderEmails = [];
+      await expect(cardPoolBootCheck()).rejects.toThrow('no active cardholder email');
+      cardSettings.cardholderEmails = pool('-one@team.test');
+      await expect(cardPoolBootCheck()).rejects.toThrow('no active cardholder email');
+      cardSettings.cardholderEmails = pool('one@team.test');
+      expect(await cardPoolBootCheck()).toBe(true);
+      cardSettings.mode = 'mock';
+      cardSettings.cardholderEmails = [];
+      expect(await cardPoolBootCheck()).toBe(true);
+    } finally {
+      cardSettings.mode = saved.mode;
+      cardSettings.cardholderEmails = saved.emails;
+    }
   });
 });

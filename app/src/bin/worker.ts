@@ -6,6 +6,7 @@ import { logger } from '../lib/logger';
 import { selectJobs } from '../lib/modules';
 import { closeQueues, getQueue, type QueueName, type WorkerCtx } from '../lib/queue';
 import { closeRedis, createRedis } from '../lib/redis';
+import { cardPoolBootCheck } from '../modules/cards/emails';
 
 type Processor = (job: Job) => Promise<unknown>;
 const processors = new Map<QueueName, Map<string, Processor>>();
@@ -37,6 +38,8 @@ try {
 }
 
 async function start(): Promise<void> {
+  // issue fee wiring: live izipay with an empty cardholder email pool refuses to start (shutdown(true), exit 1)
+  await cardPoolBootCheck();
   for (const job of selected) await job.register(ctx);
   for (const [queueName, handlers] of processors) {
     const connection = createRedis();

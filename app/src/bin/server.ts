@@ -5,6 +5,15 @@ import { logger } from '../lib/logger';
 import { routeModules } from '../lib/modules';
 import { closeQueues } from '../lib/queue';
 import { closeRedis } from '../lib/redis';
+import { cardPoolBootCheck } from '../modules/cards/emails';
+
+// issue fee wiring: live izipay with an empty cardholder email pool never serves (exit 1)
+try {
+  await cardPoolBootCheck();
+} catch (err) {
+  logger.fatal({ err: (err as Error).message }, 'api refused to start');
+  process.exit(1);
+}
 
 const app = buildApp(routeModules);
 const server = Bun.serve(serveOptions(app, config.PORT));
