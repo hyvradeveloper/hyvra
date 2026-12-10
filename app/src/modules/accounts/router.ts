@@ -14,6 +14,9 @@ import {
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from './webauthn';
 import { registrationOptions } from './webauthn';
 
+/** Purposes a client may name; card_pay is server only. */
+type ClientPurpose = Exclude<SponsorPurpose, 'card_pay'>;
+
 // tRPC procedures account.* (todo 10's root router mounts them at /trpc). prepare/submit/opStatus need a session.
 
 const hex = z.string().regex(/^0x[0-9a-fA-F]*$/);
@@ -55,7 +58,7 @@ const prepareSchema = z.object({
     )
     .min(1)
     .max(16),
-  purpose: z.enum(SPONSOR_PURPOSES as [SponsorPurpose, ...SponsorPurpose[]]),
+  purpose: z.enum(SPONSOR_PURPOSES as [ClientPurpose, ...ClientPurpose[]]),
 });
 const submitSchema = z.object({ id: z.string().uuid(), assertion: assertionSchema });
 const statusSchema = z.object({ userOpHash: z.string().regex(/^0x[0-9a-fA-F]{64}$/) });

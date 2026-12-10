@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { type Address, encodeFunctionData, erc20Abi, type Hex } from 'viem';
+import { type Address, encodeFunctionData, erc20Abi, type Hex, parseAbi } from 'viem';
 import { loadConfig } from '../../config';
 import { kernelPermissionAbi } from '../autoreload/install';
 import { callShapeRefusal, opGasRefusal, type PolicyAddresses, SELECTORS } from './callPolicy';
@@ -15,6 +15,8 @@ const addrs: PolicyAddresses = {
   numbers: A(0xa5),
   kyberRouter: A(0xa6),
   khype: A(0xa7),
+  splitter: A(0xa8),
+  relayTargets: [A(0xa9)],
 };
 const SENDER = A(0x5e);
 const op = { sender: SENDER } as const;
@@ -163,5 +165,60 @@ describe('SR-M1 sponsor config', () => {
       loadConfig({ BUNDLER_MODE: 'alto', SPONSOR_PER_ACCOUNT_DAILY_USD_MICROS: '30000000' }),
     ).toThrow();
     expect(() => loadConfig({ BUNDLER_MODE: 'alto', SPONSOR_MAX_OP_GAS: '100000000' })).toThrow();
+  });
+});
+
+// Issue fee step 4: the server-only card_pay purpose (design 3 step 5, 4 step 3).
+describe('card_pay call shapes', () => {
+  const depositAbi = parseAbi([
+    'function depositErc20(address depositor, address token, uint256 amount, bytes32 id)',
+  ]);
+  const dep = addrs.relayTargets?.[0] as Address;
+  const deposit = (depositor: Address, token: Address) =>
+    encodeFunctionData({
+      abi: depositAbi,
+      functionName: 'depositErc20',
+      args: [depositor, token, 10n, `0x${'ab'.repeat(32)}`],
+    });
+  const toSplitter = encodeFunctionData({
+    abi: erc20Abi,
+    functionName: 'transfer',
+    args: [addrs.splitter as Address, 5n],
+  });
+
+  test('card_pay sponsors only approve to the depository, the deposit from the sender in USDC, and the fee to the splitter', () => {
+    const usdc = addrs.usdc as Address;
+    const calls = [call(usdc, approve(dep)), call(dep, deposit(SENDER, usdc)), call(usdc, toSplitter)];
+    expect(callShapeRefusal('card_pay', calls, op, addrs)).toBeNull();
+    expect(callShapeRefusal('card_pay', calls.slice(0, 2), opNew, addrs)).toBeNull();
+    // approve to anything else, a transfer anywhere but the splitter, value, or a deposit on another contract
+    expect(callShapeRefusal('card_pay', [call(usdc, approve(addrs.escrow as Address))], op, addrs)).toBe(
+      'call_shape',
+    );
+    expect(callShapeRefusal('card_pay', [call(usdc, transfer)], op, addrs)).toBe('call_shape');
+    expect(callShapeRefusal('card_pay', [call(dep, deposit(SENDER, usdc), 1n)], op, addrs)).toBe(
+      'call_shape',
+    );
+    expect(callShapeRefusal('card_pay', [call(A(0xbad), deposit(SENDER, usdc))], op, addrs)).toBe(
+      'call_shape',
+    );
+    // the shapes are card_pay's alone: no other purpose sponsors a Relay deposit
+    expect(callShapeRefusal('pay', [call(dep, deposit(SENDER, usdc))], op, addrs)).toBe('call_shape');
+    // no splitter or depository known: nothing is sponsored
+    expect(
+      callShapeRefusal('card_pay', [call(usdc, toSplitter)], op, { ...addrs, splitter: undefined }),
+    ).toBe('call_shape');
+    expect(callShapeRefusal('card_pay', [call(usdc, approve(dep))], op, { ...addrs, relayTargets: [] })).toBe(
+      'call_shape',
+    );
+  });
+
+  test('card_pay refuses a deposit with another depositor', () => {
+    const usdc = addrs.usdc as Address;
+    expect(callShapeRefusal('card_pay', [call(dep, deposit(A(0xbad), usdc))], op, addrs)).toBe('call_shape');
+    // and a deposit of another token
+    expect(callShapeRefusal('card_pay', [call(dep, deposit(SENDER, A(0xbad)))], op, addrs)).toBe(
+      'call_shape',
+    );
   });
 });

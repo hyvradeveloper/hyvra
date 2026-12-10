@@ -53,8 +53,11 @@ export type SponsorPurpose =
   | 'number'
   | 'fund'
   | 'refund'
-  | 'withdraw';
-export const SPONSOR_PURPOSES: readonly SponsorPurpose[] = [
+  | 'withdraw'
+  // issue fee design 3-4: built by the server only (card.payBuild); never in SPONSOR_PURPOSES, so no client can name it
+  | 'card_pay';
+/** The purposes a client may name in account.prepare. */
+export const SPONSOR_PURPOSES: readonly Exclude<SponsorPurpose, 'card_pay'>[] = [
   'deploy',
   'reload',
   'autoreload_install',

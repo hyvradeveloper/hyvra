@@ -54,6 +54,13 @@ describe('account router', () => {
     expect(anon.status).toBe(401);
   });
 
+  test('a client cannot prepare with purpose card_pay', async () => {
+    const user = await signIn(t.db);
+    const headers = { cookie: user.cookie, 'x-forwarded-for': `2001:db8:${rand()}:${rand()}::1` };
+    const r = await post('account.prepare', { calls: [{ to: ADDR }], purpose: 'card_pay' }, headers);
+    expect(r.status).toBe(400);
+  });
+
   test('burst returns 429', async () => {
     // register*: 10/min per IP /64 (two addresses in one /64 share the bucket)
     const net = `2001:db8:${rand()}:${rand()}`;

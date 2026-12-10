@@ -41,6 +41,11 @@ const kyberSwapAbi = parseAbi([
   'function swap(SwapExecutionParams execution) payable returns (uint256 returnAmount, uint256 gasUsed)',
 ]);
 
+/** Relay depository deposit (chain-facts F37, F38): the step a Relay quote's second call makes. */
+const relayDepositoryAbi = parseAbi([
+  'function depositErc20(address depositor, address token, uint256 amount, bytes32 id)',
+]);
+
 // biome-ignore lint/suspicious/noExplicitAny: viem's getAbiItem over a union of ABIs
 const sel = (abi: any, name: string): Hex => toFunctionSelector(getAbiItem({ abi, name }) as never);
 
@@ -58,6 +63,7 @@ export const SELECTORS = {
   grantAccess: sel(kernelAbi, 'grantAccess'),
   uninstallValidation: sel(kernelAbi, 'uninstallValidation'),
   swap: sel(kyberSwapAbi, 'swap'),
+  depositErc20: sel(relayDepositoryAbi, 'depositErc20'),
 } as const;
 
 export type PolicyAddresses = {
@@ -68,6 +74,9 @@ export type PolicyAddresses = {
   numbers?: Address;
   kyberRouter?: Address;
   khype?: Address;
+  splitter?: Address;
+  /** RELAY_ALLOWED_TARGETS: the Relay depository addresses. */
+  relayTargets?: Address[];
 };
 
 /** Test hook: where the allowlisted contracts live (default: the deployment record via config). */
@@ -82,6 +91,8 @@ export const callPolicyDeps = {
       numbers: c.numbers,
       kyberRouter: KYBER_ROUTER,
       khype: KHYPE,
+      splitter: c.splitter,
+      relayTargets: config.RELAY_ALLOWED_TARGETS as Address[],
     };
   },
 };
@@ -89,7 +100,8 @@ export const callPolicyDeps = {
 type Ctx = { sender: Address; a: PolicyAddresses };
 /** One allowed call: target key ('self' = the sending account), selector, optional argument check, value allowed. */
 type Shape = {
-  to: keyof PolicyAddresses | 'self';
+  /** 'relay' = any RELAY_ALLOWED_TARGETS address. */
+  to: Exclude<keyof PolicyAddresses, 'relayTargets'> | 'self' | 'relay';
   selector: keyof typeof SELECTORS;
   args?: (data: Hex, ctx: Ctx) => boolean;
   value?: boolean;
@@ -98,7 +110,7 @@ type Shape = {
 const same = (x: Address | undefined, y: Address | undefined): boolean => !!x && !!y && isAddressEqual(x, y);
 /** ERC-20 approve whose spender is the named contract. */
 const approveTo =
-  (spender: keyof PolicyAddresses) =>
+  (spender: Exclude<keyof PolicyAddresses, 'relayTargets'>) =>
   (data: Hex, ctx: Ctx): boolean => {
     try {
       const d = decodeFunctionData({ abi: erc20Abi, data });
@@ -108,7 +120,47 @@ const approveTo =
     }
   };
 
+const inRelay = (x: Address, ctx: Ctx): boolean => (ctx.a.relayTargets ?? []).some((t) => same(x, t));
+/** ERC-20 approve whose spender is a Relay depository. */
+const approveToRelay = (data: Hex, ctx: Ctx): boolean => {
+  try {
+    const d = decodeFunctionData({ abi: erc20Abi, data });
+    return d.functionName === 'approve' && inRelay(d.args[0] as Address, ctx);
+  } catch {
+    return false;
+  }
+};
+/** Relay deposit of USDC, deposited by the sending account itself (refunds go to the depositor). */
+const depositFromSender = (data: Hex, ctx: Ctx): boolean => {
+  try {
+    const d = decodeFunctionData({ abi: relayDepositoryAbi, data });
+    return same(d.args[0], ctx.sender) && same(d.args[1], ctx.a.usdc);
+  } catch {
+    return false;
+  }
+};
+/** ERC-20 transfer to FeeSplitter only (the Hyvra fee on a direct top-up). */
+const transferToSplitter = (data: Hex, ctx: Ctx): boolean => {
+  try {
+    const d = decodeFunctionData({ abi: erc20Abi, data });
+    return d.functionName === 'transfer' && same(d.args[0] as Address, ctx.a.splitter);
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Issue fee design 3-4: `card_pay` is server only (never in the purposes a client may name, see SPONSOR_PURPOSES):
+ * card.payBuild builds it from a checked Relay quote. No value on any call.
+ */
+const CARD_PAY_SHAPES: readonly Shape[] = [
+  { to: 'usdc', selector: 'approve', args: approveToRelay },
+  { to: 'relay', selector: 'depositErc20', args: depositFromSender },
+  { to: 'usdc', selector: 'transfer', args: transferToSplitter },
+];
+
 const PURPOSE_SHAPES: Record<string, readonly Shape[]> = {
+  card_pay: CARD_PAY_SHAPES,
   reload: [
     { to: 'usdc', selector: 'approve', args: approveTo('escrow') },
     { to: 'escrow', selector: 'open' },
@@ -143,8 +195,9 @@ export const MAX_SPONSORED_CALLS = 4;
 export const MAX_SPONSORED_CALLDATA_BYTES = 8_192;
 
 function matches(call: Call, shape: Shape, ctx: Ctx): boolean {
-  const target = shape.to === 'self' ? ctx.sender : ctx.a[shape.to];
-  if (!same(call.to, target)) return false;
+  if (shape.to === 'relay') {
+    if (!inRelay(call.to, ctx)) return false;
+  } else if (!same(call.to, shape.to === 'self' ? ctx.sender : ctx.a[shape.to])) return false;
   if (call.data.slice(0, 10).toLowerCase() !== SELECTORS[shape.selector]) return false;
   if (call.value !== 0n && !shape.value) return false;
   return shape.args ? shape.args(call.data, ctx) : true;
