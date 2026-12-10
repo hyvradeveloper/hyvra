@@ -34,6 +34,8 @@ export const cardSettings = {
   issueDailyMax: config.CARD_ISSUE_DAILY_MAX as number,
   /** Issue fee design 3: open unpaid issue invoices across all accounts before new cards pause. */
   maxUnpaidInvoices: config.CARD_MAX_UNPAID_INVOICES as number,
+  /** Issue attempts one account may open per UTC day (expired included). */
+  issueAccountDailyMax: config.CARD_ISSUE_ACCOUNT_DAILY_MAX as number,
   /** Least time (s) an invoice must have left for a pay build. */
   payMinInvoiceLeftSec: config.CARD_PAY_MIN_INVOICE_LEFT_SEC as number,
   /** A paid row (deposited or processing) older than this (s) goes to review. */

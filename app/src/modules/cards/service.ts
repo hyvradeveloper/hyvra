@@ -154,11 +154,14 @@ const usdcText = (micros: bigint) => {
   return frac ? `${whole}.${frac}` : whole.toString();
 };
 
+export const ISSUE_ACCOUNT_DAY_MESSAGE =
+  'You have started the most card payments allowed today. Please try again tomorrow.';
+
 /**
  * Issue fee design 3 step 2: open unpaid issue invoices (all accounts) under CARD_MAX_UNPAID_INVOICES and issue
  * payments opened today (UTC) under CARD_ISSUE_DAILY_MAX. Counts on card_payments; one ops alert per breach window.
  */
-async function issueCapsOk(): Promise<boolean> {
+async function issueCapsOk(inflight = 1): Promise<boolean> {
   const dayStart = `${new Date(issueDeps.now()).toISOString().slice(0, 10)}T00:00:00Z`;
   const [c] = await db
     .select({
@@ -170,9 +173,10 @@ async function issueCapsOk(): Promise<boolean> {
     })
     .from(cardPayments)
     .where(eq(cardPayments.kind, 'issue'));
-  const unpaid = c?.unpaid ?? 0;
-  const today = c?.today ?? 0;
-  if (unpaid < cardSettings.maxUnpaidInvoices && today < cardSettings.issueDailyMax) return true;
+  // `inflight` counts this request and every other new attempt between its cap check and its row (izipay call open)
+  const unpaid = (c?.unpaid ?? 0) + inflight;
+  const today = (c?.today ?? 0) + inflight;
+  if (unpaid <= cardSettings.maxUnpaidInvoices && today <= cardSettings.issueDailyMax) return true;
   await sendAlert('card_pay:unpaid_cap', 'critical', 'card_pay:unpaid_cap: new cards refused', {
     unpaid,
     maxUnpaid: cardSettings.maxUnpaidInvoices,
@@ -181,6 +185,57 @@ async function issueCapsOk(): Promise<boolean> {
   });
   return false;
 }
+
+/** In-flight new issue attempts (a slot taken before the izipay call, released once the row exists or on refusal). */
+const ISSUE_SLOTS = 'cards:issue:inflight';
+/** A slot older than this is a crashed request's and no longer counts (longer than the worst create, F30). */
+const ISSUE_SLOT_TTL_MS = 10 * 60_000;
+const TAKE_ISSUE_SLOT =
+  "redis.call('zremrangebyscore', KEYS[1], '-inf', ARGV[1]) redis.call('zadd', KEYS[1], ARGV[2], ARGV[3]) redis.call('pexpire', KEYS[1], ARGV[4]) return redis.call('zcard', KEYS[1])";
+
+/**
+ * Sybil and race guard on the shared caps: one account opens at most CARD_ISSUE_ACCOUNT_DAILY_MAX issue attempts a
+ * UTC day (expired ones count), and a slot is taken atomically before the caps are read, so creates from many
+ * accounts at once all see each other. Returns the slot to release (in the caller's finally).
+ */
+async function takeIssueSlot(accountId: string): Promise<string> {
+  const now = issueDeps.now();
+  const dayStart = `${new Date(now).toISOString().slice(0, 10)}T00:00:00Z`;
+  const [mine] = await db
+    .select({ n: sql<number>`count(*)`.mapWith(Number) })
+    .from(cardPayments)
+    .where(
+      and(
+        eq(cardPayments.accountId, accountId),
+        eq(cardPayments.kind, 'issue'),
+        sql`${cardPayments.createdAt} >= ${dayStart}::timestamptz`,
+      ),
+    );
+  if ((mine?.n ?? 0) >= cardSettings.issueAccountDailyMax)
+    throw new AppError('RATE_LIMITED', ISSUE_ACCOUNT_DAY_MESSAGE, 429);
+  const slot = `${accountId}:${randomUUID()}`;
+  const wall = Date.now();
+  const inflight = Number(
+    await getRedis().eval(
+      TAKE_ISSUE_SLOT,
+      1,
+      ISSUE_SLOTS,
+      String(wall - ISSUE_SLOT_TTL_MS),
+      String(wall),
+      slot,
+      String(ISSUE_SLOT_TTL_MS),
+    ),
+  );
+  if (!(await issueCapsOk(inflight))) {
+    await releaseIssueSlot(slot);
+    throw PAUSED();
+  }
+  return slot;
+}
+
+const releaseIssueSlot = async (slot: string | null): Promise<void> => {
+  if (slot) await getRedis().zrem(ISSUE_SLOTS, slot);
+};
 
 /** card.create answer while the issue invoice waits on the account's own payment (design 3 step 4). */
 export type PendingIssue = {
@@ -306,6 +361,7 @@ export async function requestCard(
   if (cardSettings.mode === 'live' && sandboxInProduction()) throw unavailable();
   const lock = `cards:create:${accountId}`;
   const token = randomUUID();
+  let issueSlot: string | null = null;
   const { ttlMs } = createLockSettings;
   if ((await getRedis().set(lock, token, 'PX', ttlMs, 'NX')) !== 'OK') throw beingCreated();
   const renew = setInterval(() => {
@@ -363,7 +419,7 @@ export async function requestCard(
           400,
         );
       // a new attempt takes a slot of the unpaid and daily counts; a replay of the recorded attempt does not
-      if (rec !== prev && !(await issueCapsOk())) throw PAUSED();
+      if (rec !== prev) issueSlot = await takeIssueSlot(accountId);
     }
     // F6: recorded before the supplier call, so even a lost izipay answer is replayed under this key and type.
     // Design 8: a new attempt takes an email slot in the same transaction; a replay keeps its recorded slot.
@@ -493,6 +549,8 @@ export async function requestCard(
     return fellBack && !view.notice ? { ...view, notice: FALLBACK_MESSAGE } : view;
   } finally {
     clearInterval(renew);
+    // the row (if any) now counts in the caps; a refused or failed attempt frees its slot
+    await releaseIssueSlot(issueSlot);
     // F30: release only our own lock (a lock that expired and was taken by another request stays theirs)
     await getRedis().eval(RELEASE_OWN_LOCK, 1, lock, token);
   }

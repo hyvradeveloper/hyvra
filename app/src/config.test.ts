@@ -294,6 +294,7 @@ test('issue fee: new card pay settings and their defaults', () => {
   const d = loadConfig({}).config;
   expect(d.IZIPAY_CARDS_PER_EMAIL).toBe(0);
   expect(d.CARD_MAX_UNPAID_INVOICES).toBe(10);
+  expect(d.CARD_ISSUE_ACCOUNT_DAILY_MAX).toBe(2);
   expect(d.CARD_PAY_MIN_INVOICE_LEFT_SEC).toBe(600);
   expect(d.CARD_PAY_REVIEW_GRACE_SEC).toBe(1800);
   expect(d.RELAY_TOPUP_MAX_FEE_MICROS).toBe(2_500_000n);
@@ -320,6 +321,7 @@ test('issue fee: every new name has a line in env.example', async () => {
     'IZIPAY_CARDHOLDER_EMAILS',
     'IZIPAY_CARDS_PER_EMAIL',
     'CARD_MAX_UNPAID_INVOICES',
+    'CARD_ISSUE_ACCOUNT_DAILY_MAX',
     'CARD_PAY_MIN_INVOICE_LEFT_SEC',
     'CARD_PAY_REVIEW_GRACE_SEC',
     'RELAY_TOPUP_MAX_FEE_MICROS',

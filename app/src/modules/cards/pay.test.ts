@@ -21,7 +21,7 @@ import { geoSettings } from '../risk/geofence';
 import { getProgramState } from '../risk/state';
 import { izipayAdapter, setAdapter } from './adapter';
 import { buildCardPay, cardPayDeps, INVOICE_EXPIRED, ISSUE_PAY_REVIEW, payPass } from './pay';
-import { issueDeps, type PendingIssue, requestCard } from './service';
+import { ISSUE_ACCOUNT_DAY_MESSAGE, issueDeps, type PendingIssue, requestCard } from './service';
 import { cardSettings } from './settings';
 import {
   clearCardKeys,
@@ -356,6 +356,42 @@ describe('issue fee step 6: card.create opens an invoice the account pays itself
     await pending(createCard(await account()));
   });
 
+  test('one account opens at most CARD_ISSUE_ACCOUNT_DAILY_MAX issue attempts a day, expired ones included', async () => {
+    liveIssue();
+    Object.assign(cardSettings, { issueAccountDailyMax: 2 });
+    const acct = await account();
+    for (let i = 0; i < 2; i++) {
+      await pending(createCard(acct));
+      // the invoice expires unpaid: the attempt is dead and the next create opens a fresh one
+      await t.db.update(cardPayments).set({ status: 'expired' });
+    }
+    const before = issues().length;
+    const e = await refused(createCard(acct));
+    expect(e.code).toBe('RATE_LIMITED');
+    expect(e.message).toBe(ISSUE_ACCOUNT_DAY_MESSAGE);
+    expect(issues()).toHaveLength(before);
+    // other accounts are not held by this one
+    await pending(createCard(await account()));
+    clock += 24 * 3600_000;
+    await pending(createCard(acct));
+  });
+
+  test('creates from many accounts at once never pass the unpaid or daily caps', async () => {
+    liveIssue();
+    Object.assign(cardSettings, { maxUnpaidInvoices: 2, issueDailyMax: 3 });
+    const accts = await Promise.all([1, 2, 3, 4, 5].map(() => account()));
+    const all = await Promise.allSettled(accts.map((a) => createCard(a)));
+    const ok = all.filter((r) => r.status === 'fulfilled');
+    expect(ok).toHaveLength(2);
+    expect(issues()).toHaveLength(2);
+    // a refused create releases its slot: once both invoices expire, new cards open again up to the daily cap
+    await t.db.update(cardPayments).set({ status: 'expired' });
+    await pending(createCard(await account()));
+    expect((await refused(createCard(await account()))).message).toBe(
+      'New cards are paused. Please try again later.',
+    );
+  });
+
   test('an invoice above the shown fee is refused before any build', async () => {
     const acct = await account();
     liveIssue(() => ({ pay_amount: '10.000001' }));
@@ -377,6 +413,8 @@ describe('issue fee step 6: card.create opens an invoice the account pays itself
   test('a refunded or expired payment row frees the attempt; a review row never does', async () => {
     const acct = await account();
     liveIssue();
+    // three attempts in one day: above the per-account default of 2
+    Object.assign(cardSettings, { issueAccountDailyMax: 3 });
     for (const [i, status] of (['expired', 'refunded'] as const).entries()) {
       const v = await pending(createCard(acct));
       expect(new Set(keys).size).toBe(i + 1);

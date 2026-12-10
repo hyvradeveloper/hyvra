@@ -180,6 +180,8 @@ const envSchema = z
     IZIPAY_CARDS_PER_EMAIL: z.coerce.number().int().min(0).max(100_000).default(0),
     /** Open unpaid issue invoices across all accounts; at the cap new cards pause with one ops alert. */
     CARD_MAX_UNPAID_INVOICES: z.coerce.number().int().min(0).max(100_000).default(10),
+    /** Issue attempts one account may open per UTC day, expired ones included (a sybil cannot fill the shared caps alone). */
+    CARD_ISSUE_ACCOUNT_DAILY_MAX: z.coerce.number().int().min(0).max(1_000).default(2),
     /** No card pay build with less than this left on the izipay invoice. */
     CARD_PAY_MIN_INVOICE_LEFT_SEC: z.coerce.number().int().min(60).max(86_400).default(600),
     /** A paid card payment still not issued or credited after this goes to review with a critical alert. */
