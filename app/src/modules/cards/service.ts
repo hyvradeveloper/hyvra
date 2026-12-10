@@ -1,14 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import { and, eq, inArray } from 'drizzle-orm';
-import { getAddress, zeroAddress } from 'viem';
+import { and, eq, inArray, sql } from 'drizzle-orm';
+import { erc20Abi, getAddress, zeroAddress } from 'viem';
 import { db } from '../../db/client';
 import { accounts, CARD_PAYMENT_OPEN, cardEmails, cardPayments, cards, cardTypes, kv } from '../../db/schema';
 import { sendAlert } from '../../lib/alerts';
 import { AppError } from '../../lib/errors';
 import { logger } from '../../lib/logger';
 import { getRedis } from '../../lib/redis';
+import { publicClient } from '../../lib/viem';
+import { INVOICE_DEST, invoiceUnits, relaySettings } from '../relay/client';
 import { escrow } from '../reload/escrow';
-import { PayError, type PayState, payDeps, payerReady, payInvoice, payStateKey } from '../reload/invoicePay';
 import { allowCardOrder } from '../risk';
 import { APPLEPAY_TYPE, adapter, BalanceFundedError, type CardCodes, type CardDetails } from './adapter';
 import { sha256 } from './domain';
@@ -116,65 +117,101 @@ async function writeIssueAttempt(
     .onConflictDoUpdate({ target: kv.key, set: { value: a, updatedAt: new Date() } });
 }
 
-async function payStateOf(paymentId: string): Promise<PayState | null> {
-  const [row] = await db
-    .select()
-    .from(kv)
-    .where(eq(kv.key, payStateKey(paymentId)));
-  return (row?.value as PayState | undefined) ?? null;
-}
-
 /**
- * Nothing was or can be delivered for this attempt's invoice: Relay refunded it, the payment failed with no deposit
- * sent, or it expired with no payment started. A 'sending' row (outcome unknown) is never dead: ops reconcile it.
- * money re-review (2): a Relay 'failure' reported AFTER the deposit went out (txs recorded) is dead only once Relay
- * reports the refund; until then the first deposit's USDC may still sit at Relay and settlement is not paid again.
+ * Issue fee design 3 step 8: the attempt's invoice is dead when its payment row is `refunded` or `expired` (a fresh
+ * attempt opens with a new key). `review` is never dead: a person closes it. An attempt with no payment row yet
+ * (izipay answer lost before the row was written) is dead only once its recorded invoice expiry has passed: with no
+ * row there is no build, so nothing could have been paid.
  */
 async function attemptIsDead(a: IssueAttempt): Promise<boolean> {
   if (!a.paymentId) return false;
-  const st = await payStateOf(a.paymentId);
-  if (st?.status === 'failure' && st.txs?.length)
-    return (await payDeps.status(st.requestId).catch(() => null)) === 'refund';
-  if (st) return st.status === 'refund' || st.status === 'failure';
+  const [row] = await db
+    .select({ status: cardPayments.status })
+    .from(cardPayments)
+    .where(eq(cardPayments.paymentId, a.paymentId));
+  if (row) return row.status === 'refunded' || row.status === 'expired';
   const expires = a.expiresAt ? Date.parse(a.expiresAt) : Number.NaN;
-  return Number.isFinite(expires) && expires - payDeps.now() < payDeps.minInvoiceLeftMs;
+  return Number.isFinite(expires) && expires <= issueDeps.now();
 }
 
+/** Chain reads and the clock of card issue (swapped in tests). */
+export const issueDeps = {
+  usdcBalance: (owner: string): Promise<bigint> =>
+    publicClient.readContract({
+      address: getAddress(relaySettings.usdc),
+      abi: erc20Abi,
+      functionName: 'balanceOf',
+      args: [getAddress(owner)],
+    }) as Promise<bigint>,
+  now: () => Date.now(),
+};
+
+const PAUSED = () =>
+  new AppError('UPSTREAM_UNAVAILABLE', 'New cards are paused. Please try again later.', 503);
+const usdcText = (micros: bigint) => {
+  const whole = micros / 1_000_000n;
+  const frac = (micros % 1_000_000n).toString().padStart(6, '0').replace(/0+$/, '');
+  return frac ? `${whole}.${frac}` : whole.toString();
+};
+
 /**
- * F7 (move2 review): takes one issue from today's (UTC) settlement-paid count and `costMicros` from its USDC budget,
- * atomically (row lock on the day's kv row). Refuses above either cap with one ops alert per day.
+ * Issue fee design 3 step 2: open unpaid issue invoices (all accounts) under CARD_MAX_UNPAID_INVOICES and issue
+ * payments opened today (UTC) under CARD_ISSUE_DAILY_MAX. Counts on card_payments; one ops alert per breach window.
  */
-async function reserveIssueBudget(costMicros: bigint): Promise<boolean> {
-  const day = new Date(payDeps.now()).toISOString().slice(0, 10);
-  const key = `cards:issue:budget:${day}`;
-  const ok = await db.transaction(async (tx) => {
-    await tx
-      .insert(kv)
-      .values({ key, value: { count: 0, micros: '0' } })
-      .onConflictDoNothing();
-    const [row] = await tx.select().from(kv).where(eq(kv.key, key)).for('update');
-    const used = (row?.value ?? {}) as { count?: number; micros?: string };
-    const count = (used.count ?? 0) + 1;
-    const micros = BigInt(used.micros ?? '0') + costMicros;
-    if (count > cardSettings.issueDailyMax || micros > cardSettings.issueDailyBudgetMicros) return false;
-    await tx
-      .update(kv)
-      .set({ value: { count, micros: micros.toString() }, updatedAt: new Date() })
-      .where(eq(kv.key, key));
-    return true;
+async function issueCapsOk(): Promise<boolean> {
+  const dayStart = `${new Date(issueDeps.now()).toISOString().slice(0, 10)}T00:00:00Z`;
+  const [c] = await db
+    .select({
+      unpaid: sql<number>`count(*) filter (where ${cardPayments.status} = 'invoiced')`.mapWith(Number),
+      today:
+        sql<number>`count(*) filter (where ${cardPayments.createdAt} >= ${dayStart}::timestamptz)`.mapWith(
+          Number,
+        ),
+    })
+    .from(cardPayments)
+    .where(eq(cardPayments.kind, 'issue'));
+  const unpaid = c?.unpaid ?? 0;
+  const today = c?.today ?? 0;
+  if (unpaid < cardSettings.maxUnpaidInvoices && today < cardSettings.issueDailyMax) return true;
+  await sendAlert('card_pay:unpaid_cap', 'critical', 'card_pay:unpaid_cap: new cards refused', {
+    unpaid,
+    maxUnpaid: cardSettings.maxUnpaidInvoices,
+    today,
+    dailyMax: cardSettings.issueDailyMax,
   });
-  if (!ok)
-    await sendAlert(
-      `cards:issue:budget:${day}`,
-      'critical',
-      'card issue daily cap reached: new cards refused',
-      {
-        day,
-        max: cardSettings.issueDailyMax,
-        budgetMicros: cardSettings.issueDailyBudgetMicros.toString(),
-      },
-    );
-  return ok;
+  return false;
+}
+
+/** card.create answer while the issue invoice waits on the account's own payment (design 3 step 4). */
+export type PendingIssue = {
+  status: 'pending_payment';
+  /** card_payments row id (card.payBuild input). */
+  paymentId: string;
+  /** Issue fee izipay invoiced, USD micros. */
+  issueFee: string;
+  /** Most the Relay fee may be (RELAY_ISSUE_MAX_FEE_MICROS); the exact fee comes with the built operation. */
+  relayFeeMax: string;
+  invoiceExpiresAt: string;
+};
+
+const pendingOf = (r: typeof cardPayments.$inferSelect): PendingIssue => ({
+  status: 'pending_payment',
+  paymentId: r.id,
+  issueFee: r.amount.toString(),
+  relayFeeMax: cardSettings.relayIssueMaxFeeMicros.toString(),
+  invoiceExpiresAt: r.invoiceExpiresAt.toISOString(),
+});
+
+/**
+ * Design 3 step 3: an invoice above the issue fee shown, or with no expiry, is never shown as payable. Nothing is
+ * written; the alert names the izipay card so a person can follow it up.
+ */
+async function refuseInvoice(accountId: string, providerCardId: string, why: string): Promise<AppError> {
+  await sendAlert('card_pay:invoice_refused', 'warning', `card_pay:invoice_refused: ${why}`, {
+    accountId,
+    providerCardId,
+  });
+  return PAUSED();
 }
 
 /**
@@ -188,8 +225,6 @@ const RELEASE_OWN_LOCK =
   "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0";
 const RENEW_OWN_LOCK =
   "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('pexpire', KEYS[1], ARGV[2]) end return 0";
-/** A 'sending' pay row younger than this (two 120 s receipt waits plus a minute) is a payment still in progress. */
-const SENDING_YOUNG_MS = 2 * 120_000 + 60_000;
 const beingCreated = () =>
   new AppError('CONFLICT', 'Your card is being created. Try again in a moment.', 409);
 
@@ -218,7 +253,7 @@ async function issueToReview(
       paymentId: `review:${rec.key}`,
       payAddress: '',
       payAmount: '0',
-      invoiceExpiresAt: new Date(payDeps.now()),
+      invoiceExpiresAt: new Date(issueDeps.now()),
       emailSlot: rec.emailSlot ?? null,
       error: why,
     })
@@ -237,12 +272,15 @@ async function issueToReview(
 /** Live izipay (sandbox included) sends a team email; mock uses the pool only when one is configured. */
 const usesEmailPool = () => cardSettings.mode === 'live' || cardSettings.cardholderEmails.length > 0;
 
-/** One card per account at launch (R16): a second create returns the existing card. */
-export async function createCard(
+/**
+ * card.create. One card per account at launch (R16): a second create returns the existing card. A live issue answers
+ * the pending payment the account pays itself (issue fee design 3); mock and the izipay sandbox write the card at once.
+ */
+export async function requestCard(
   accountId: string,
   ctx: { ipCountry: string | null } = { ipCountry: null },
   cardType?: string,
-): Promise<CardView> {
+): Promise<CardView | PendingIssue> {
   const existing = await cardOf(accountId);
   if (existing) return viewOf(existing, await cardTypeOf(existing.id));
   const chosen = cardType ?? cardSettings.cardType;
@@ -293,31 +331,10 @@ export async function createCard(
         expiresAt: null,
       };
     }
-    // F5 + F22: before any supplier call, the settlement wallet must be able to pay the issue (as the filler does);
-    // skipped only when this attempt's invoice already has a payment under way or done
-    const budget = cardSettings.issueFeeMicros + cardSettings.relayIssueMaxFeeMicros;
-    const paying = rec.paymentId ? await payStateOf(rec.paymentId) : null;
-    // F30: a payment still inside its receipt window is in progress, not outcome unknown (no false critical alert)
-    if (paying?.status === 'sending' && payDeps.now() - Date.parse(paying.at) < SENDING_YOUNG_MS)
-      throw beingCreated();
-    if (!paying) {
-      const ready = await payerReady(budget);
-      if (!ready.ok) {
-        logger.warn({ accountId, code: ready.reason }, 'cards: issue refused before the supplier call');
-        throw new AppError('UPSTREAM_UNAVAILABLE', 'New cards are paused. Please try again later.', 503);
-      }
-    }
-    // F7: a new attempt that settlement will pay takes one slot of the daily count and budget (a replay does not)
-    if (
-      rec !== prev &&
-      cardSettings.mode === 'live' &&
-      !izipaySandbox() &&
-      !(await reserveIssueBudget(budget))
-    )
-      throw new AppError('UPSTREAM_UNAVAILABLE', 'New cards are paused. Please try again later.', 503);
-    // issue fee: one open issue payment per account; a row in review holds the account until a person closes it
+    // issue fee: one open issue payment per account. An unpaid or paying row answers that payment (no second izipay
+    // call); a row in review holds the account until a person closes it.
     const [open] = await db
-      .select({ id: cardPayments.id, status: cardPayments.status })
+      .select()
       .from(cardPayments)
       .where(
         and(
@@ -328,6 +345,26 @@ export async function createCard(
       );
     if (open?.status === 'review')
       throw new AppError('CONFLICT', `${REVIEW_MESSAGE} Support id ${open.id.slice(0, 8)}`, 409);
+    if (open) return pendingOf(open);
+    // the account pays its own invoice (live izipay, not the sandbox): it must hold the fee plus the Relay cap first
+    const pays = cardSettings.mode === 'live' && !izipaySandbox();
+    if (pays) {
+      const need = cardSettings.issueFeeMicros + cardSettings.relayIssueMaxFeeMicros;
+      const [acct] = await db
+        .select({ address: accounts.address })
+        .from(accounts)
+        .where(eq(accounts.id, accountId));
+      if (!acct) throw new AppError('NOT_FOUND', 'Account not found.', 404);
+      const held = await issueDeps.usdcBalance(acct.address);
+      if (held < need)
+        throw new AppError(
+          'INSUFFICIENT_BALANCE',
+          `You need ${usdcText(need)} USDC in your account to pay for the card.`,
+          400,
+        );
+      // a new attempt takes a slot of the unpaid and daily counts; a replay of the recorded attempt does not
+      if (rec !== prev && !(await issueCapsOk())) throw PAUSED();
+    }
     // F6: recorded before the supplier call, so even a lost izipay answer is replayed under this key and type.
     // Design 8: a new attempt takes an email slot in the same transaction; a replay keeps its recorded slot.
     if (rec !== prev) {
@@ -378,33 +415,61 @@ export async function createCard(
     }
     // step 5: a live (not sandbox) answer with no invoice, for an attempt that never stored one, was paid by someone
     // other than this account (the izipay balance): review, never a card
-    if (cardSettings.mode === 'live' && !izipaySandbox() && !issued.invoice && !rec.paymentId)
+    if (pays && !issued.invoice && !rec.paymentId)
       throw await issueToReview(accountId, rec, issued.providerCardId, 'paid_without_invoice');
-    // F6: card id and payment id are in the database before any payment is sent
+    // design 3 step 3: refuse an invoice above the issue fee shown, or one with no expiry, before it is payable
+    const inv = issued.invoice;
+    if (inv) {
+      const scale = 10n ** BigInt(INVOICE_DEST[inv.network].decimals - 6);
+      let units: bigint;
+      try {
+        units = invoiceUnits(inv.payAmount, inv.network);
+      } catch {
+        throw await refuseInvoice(accountId, issued.providerCardId, 'invoice amount unreadable');
+      }
+      if (units > cardSettings.issueFeeMicros * scale)
+        throw await refuseInvoice(accountId, issued.providerCardId, 'invoice above the issue fee');
+      if (!inv.expiresAt || !Number.isFinite(Date.parse(inv.expiresAt)))
+        throw await refuseInvoice(accountId, issued.providerCardId, 'invoice has no expiry');
+    }
+    // F6: card id and payment id are in the database before anything is payable
     rec = {
       ...rec,
       providerCardId: issued.providerCardId,
-      paymentId: issued.invoice?.paymentId ?? null,
-      expiresAt: issued.invoice?.expiresAt ?? null,
+      paymentId: inv?.paymentId ?? null,
+      expiresAt: inv?.expiresAt ?? null,
     };
     await writeIssueAttempt(accountId, rec);
     const issuedType = rec.cardType;
     const fellBack = rec.fellBack;
-    // BACKLOG 111: a live issue waits on its per-card BSC USDT invoice, paid through Relay from the settlement wallet
-    // (never the izipay balance). Refused: no card row is written; a retry replays the same izipay card and invoice
-    // while it can still be paid, or opens a fresh attempt once it cannot (F5 + F22).
-    if (issued.invoice) {
-      try {
-        // F2 + F21: payInvoice takes the shared settlement lock; the wait for it counts against these 45 s, measured
-        // on payInvoice's own clock (payDeps.now) so the lock wait and the Relay poll share one deadline
-        await payInvoice(issued.invoice, budget, {
-          untilMs: payDeps.now() + 45_000,
-        });
-      } catch (err) {
-        if (!(err instanceof PayError)) throw err;
-        logger.warn({ accountId, code: err.code }, 'cards: issue invoice not paid');
-        throw new AppError('UPSTREAM_UNAVAILABLE', 'New cards are paused. Please try again later.', 503);
-      }
+    // issue fee design 3 step 4: a live issue waits on its invoice, paid by the account itself (card.payBuild). One
+    // card_payments row, no cards row: the worker writes the card once izipay issues it.
+    if (inv) {
+      await db
+        .insert(cardPayments)
+        .values({
+          accountId,
+          kind: 'issue',
+          status: 'invoiced',
+          amount: cardSettings.issueFeeMicros.toString(),
+          network: inv.network,
+          izipayCardId: issued.providerCardId,
+          paymentId: inv.paymentId,
+          payAddress: inv.payAddress,
+          payAmount: inv.payAmount,
+          invoiceExpiresAt: new Date(inv.expiresAt as string),
+          emailSlot: rec.emailSlot ?? null,
+          maxTotal: (cardSettings.issueFeeMicros + cardSettings.relayIssueMaxFeeMicros).toString(),
+          // the daily count reads created_at on the same clock as its day window
+          createdAt: new Date(issueDeps.now()),
+        })
+        .onConflictDoNothing();
+      const [row] = await db.select().from(cardPayments).where(eq(cardPayments.paymentId, inv.paymentId));
+      if (!row || row.accountId !== accountId || row.kind !== 'issue')
+        throw new AppError('INTERNAL', 'card payment row missing after create', 500);
+      if (row.status === 'review')
+        throw new AppError('CONFLICT', `${REVIEW_MESSAGE} Support id ${row.id.slice(0, 8)}`, 409);
+      return pendingOf(row);
     }
     await db
       .insert(cards)
@@ -431,6 +496,17 @@ export async function createCard(
     // F30: release only our own lock (a lock that expired and was taken by another request stays theirs)
     await getRedis().eval(RELEASE_OWN_LOCK, 1, lock, token);
   }
+}
+
+/** requestCard for callers that need the card itself (mock, sandbox, fork scripts): a pending payment is refused. */
+export async function createCard(
+  accountId: string,
+  ctx: { ipCountry: string | null } = { ipCountry: null },
+  cardType?: string,
+): Promise<CardView> {
+  const v = await requestCard(accountId, ctx, cardType);
+  if ('paymentId' in v) throw new AppError('CONFLICT', 'Waiting for your payment', 409);
+  return v;
 }
 
 export async function getCard(accountId: string): Promise<CardView | null> {

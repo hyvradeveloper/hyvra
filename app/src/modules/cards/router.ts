@@ -5,9 +5,9 @@ import {
   cardCodes,
   cardDetails,
   cardTypeOptions,
-  createCard,
   freezeCard,
   getCard,
+  requestCard,
   unfreezeCard,
 } from './service';
 
@@ -23,7 +23,7 @@ export const cardRouter = t.router({
     .use(cardCreateLimit)
     .input(z.object({ cardType: cardType.optional() }).optional())
     .mutation(({ ctx, input }) =>
-      createCard(ctx.session.accountId, { ipCountry: ctx.ipCountry ?? null }, input?.cardType),
+      requestCard(ctx.session.accountId, { ipCountry: ctx.ipCountry ?? null }, input?.cardType),
     ),
   get: authedProcedure.query(({ ctx }) => getCard(ctx.session.accountId)),
   /** Card types offered at issue (IZIPAY_CARD_TYPES) and the default. */

@@ -30,9 +30,17 @@ export const cardSettings = {
   /** BACKLOG 111: Relay price-move headroom shown inside the reload quote's Relay fee line. */
   relayHeadroomMicros: config.RELAY_PAY_HEADROOM_MICROS as bigint,
   relayIssueMaxFeeMicros: config.RELAY_ISSUE_MAX_FEE_MICROS as bigint,
-  /** F7: card issues paid by the settlement wallet per UTC day (count and USDC micros). */
+  /** F7 kept as a count: card issue payments opened per UTC day (CARD_ISSUE_DAILY_BUDGET_MICROS is no longer read). */
   issueDailyMax: config.CARD_ISSUE_DAILY_MAX as number,
-  issueDailyBudgetMicros: config.CARD_ISSUE_DAILY_BUDGET_MICROS as bigint,
+  /** Issue fee design 3: open unpaid issue invoices across all accounts before new cards pause. */
+  maxUnpaidInvoices: config.CARD_MAX_UNPAID_INVOICES as number,
+  /** Least time (s) an invoice must have left for a pay build. */
+  payMinInvoiceLeftSec: config.CARD_PAY_MIN_INVOICE_LEFT_SEC as number,
+  /** A paid row (deposited or processing) older than this (s) goes to review. */
+  payReviewGraceSec: config.CARD_PAY_REVIEW_GRACE_SEC as number,
+  relayTopupMaxFeeMicros: config.RELAY_TOPUP_MAX_FEE_MICROS as bigint,
+  relayTopupMaxFeeBps: config.RELAY_TOPUP_MAX_FEE_BPS as number,
+  directFeeEnabled: config.CARD_DIRECT_FEE_ENABLED as boolean,
   /** The only network door of the live adapter (tests replace it to prove no I/O happens). */
   fetch: (url: string, init: RequestInit): Promise<Response> => fetch(url, init),
 };
