@@ -315,6 +315,8 @@ const envSchema = z
     GEOIP_DB_PATH: z.string().min(1).default('/var/lib/hyvra-geoip/dbip-country-lite.mmdb'),
     /** F12: a database built longer ago than this is stale and the geofence turns off (re-pin provision.sh monthly). */
     GEOIP_MAX_AGE_DAYS: z.coerce.number().int().min(1).max(365).default(75),
+    /** Ops alert (worker, daily) once the country database is this close to GEOIP_MAX_AGE_DAYS, and again when it is off. */
+    GEOIP_WARN_DAYS: z.coerce.number().int().min(1).max(364).default(21),
     /** F12: an unknown card country refuses the order. Unset: true in production, false elsewhere. */
     CARD_GEO_FAIL_CLOSED: z
       .enum(['', 'true', 'false'])

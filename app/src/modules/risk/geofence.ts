@@ -93,6 +93,8 @@ export const geoipSettings = {
   path: config.GEOIP_DB_PATH,
   /** Older than this (by the database's own build date) counts as stale: the geofence is off. */
   maxAgeDays: config.GEOIP_MAX_AGE_DAYS,
+  /** The worker warns this many days before the database goes stale (a new month needs provision.sh --geoip). */
+  warnDays: config.GEOIP_WARN_DAYS,
   /** How often the file is looked at again (a newer copy is picked up without a restart). */
   recheckMs: 10 * 60_000,
   cacheSize: 10_000,
@@ -145,6 +147,13 @@ function current(now = Date.now()): { db: CountryDb | null; state: GeoState } {
 /** F12: whether the card country check can see countries (the health answer reports it). */
 export function geofenceState(now = Date.now()): GeoState {
   return current(now).state;
+}
+
+/** Whole days until the database goes stale (0 or less: stale now); null when there is no readable database. */
+export function geofenceDaysLeft(now = Date.now()): number | null {
+  const { builtAt } = current(now).state;
+  if (!builtAt) return null;
+  return Math.floor((Date.parse(builtAt) + geoipSettings.maxAgeDays * 86_400_000 - now) / 86_400_000);
 }
 
 /** The country of a public address from the local database, cached; null when unknown or the database is off. */

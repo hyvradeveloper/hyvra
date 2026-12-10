@@ -229,3 +229,9 @@ test('F12 wiring: the geofence database settings are declared config names', () 
   expect(() => loadConfig({ GEOIP_DB_PATH: '' })).toThrow(ConfigError);
   expect(() => loadConfig({ CARD_GEO_FAIL_CLOSED: 'yes' })).toThrow(ConfigError);
 });
+
+test('F12 follow-up: GEOIP_WARN_DAYS (worker alert before the country database goes stale) is a config name', () => {
+  expect(loadConfig({}).config.GEOIP_WARN_DAYS).toBe(21);
+  expect(loadConfig({ GEOIP_WARN_DAYS: '30' }).config.GEOIP_WARN_DAYS).toBe(30);
+  expect(() => loadConfig({ GEOIP_WARN_DAYS: '0' })).toThrow(ConfigError);
+});
