@@ -95,6 +95,11 @@ export const Footer = () => {
           </p>
           <p className="md:col-span-2 lg:col-span-1 xl:col-span-2">
             <TextLink href={privacy.href}>{privacy.label}</TextLink>
+            <br />
+            {/* DB-IP Lite is CC BY 4.0: the API geolocates card orders with it (F12), so the site credits it. */}
+            <span className="text-muted">
+              <TextLink href="https://db-ip.com">IP Geolocation by DB-IP</TextLink>
+            </span>
           </p>
           {/* The token address, only once the team has set it (src/data/token.ts); nothing before. */}
           {token && (
