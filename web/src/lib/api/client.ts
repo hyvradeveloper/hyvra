@@ -60,6 +60,7 @@ const KINDS: Record<keyof ApiShapes, Kind> = {
   "account.get": "query", "account.settings": "mutation", "account.claimNumber": "mutation",
   "card.create": "mutation", "card.get": "query", "card.secrets": "mutation", "card.freeze": "mutation", "card.unfreeze": "mutation",
   "card.types": "query", "card.otp": "mutation", "card.applePayCode": "mutation",
+  "card.payBuild": "mutation", "card.topupQuote": "query", "card.topup": "mutation", "card.payment": "query",
   "reload.quote": "query", "reload.build": "mutation", "reload.status": "query", "reload.refund": "mutation",
   "autoreload.get": "query", "autoreload.set": "mutation", "autoreload.clear": "mutation",
   "rewards.menu": "query", "rewards.getMix": "query", "rewards.setMix": "mutation", "rewards.history": "query", "rewards.claimBuild": "mutation",

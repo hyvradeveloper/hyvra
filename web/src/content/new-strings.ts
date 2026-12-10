@@ -75,6 +75,34 @@ export const S = {
   autoSet: "Save policy", // pending team OK
   autoClear: "Turn off auto-reload", // pending team OK
   autoOverCap: "Limits cannot exceed the program caps shown on the status page.", // pending team OK
+  // direct card pay (issue fee design 9): {name} is filled by fill() with the server's numbers, never an estimate
+  payIssueFee: "Card issue fee (izipay): {amount} USD", // pending team OK (issue fee design 9)
+  payRelayFee: "Relay bridge fee: {amount} USDC", // pending team OK (issue fee design 9)
+  payTotal: "You pay: {amount} USDC from your Hyvra account", // pending team OK (issue fee design 9)
+  payDirectNote: "Paid from your own account through Relay, straight to the card provider. Hyvra does not hold it.", // pending team OK (issue fee design 9)
+  payWithin: "Pay within {time}", // pending team OK (issue fee design 9)
+  payButton: "Pay {amount} USDC", // pending team OK (issue fee design 9)
+  topupOnCard: "On your card: {amount} USD", // pending team OK (issue fee design 9)
+  topupIzipayFee: "izipay fee ({pct}%): {amount} USD", // pending team OK (issue fee design 9)
+  topupNetworkFee: "izipay network fee: {amount} USD", // pending team OK (issue fee design 9)
+  topupHyvraFee: "Hyvra fee ({pct}%): {amount} USDC", // pending team OK (issue fee design 9)
+  topupAmount: "Top-up (izipay): {amount} USD", // pending team OK (issue fee step 12: the built top-up's invoice line)
+  topupMin: "The smallest top-up is 5 USD. The Relay and Hyvra fees are added on top.", // pending team OK (issue fee design 9)
+  topupEta: "Top-ups arrive in about 1 to 3 min after the bridge.", // pending team OK (issue fee design 9)
+  topupPending: "Your previous card payment is still pending.", // pending team OK (issue fee design 9)
+  payWaiting: "Waiting for your payment", // pending team OK (issue fee design 9)
+  paySent: "Payment sent. Bridging through Relay.", // pending team OK (issue fee design 9)
+  payIssuing: "Paid. izipay is issuing your card (about 1 to 2 min).", // pending team OK (issue fee design 9)
+  payCrediting: "Paid. Waiting for izipay to credit your card.", // pending team OK (issue fee design 9)
+  payDone: "Done", // pending team OK (issue fee design 9)
+  payRefunded: "Relay returned the USDC to your account. You can start again.", // pending team OK (issue fee design 9)
+  payNothingMoved: "Nothing moved. Try again.", // pending team OK (issue fee design 9)
+  payExpired: "The invoice expired. Nothing was paid; start again.", // pending team OK (issue fee design 9)
+  payReview: "We are checking the outcome of this payment. Do not make another payment.", // pending team OK (issue fee design 9)
+  paySupportId: "Support id {id}", // pending team OK (issue fee design 9)
+  autoReloadOff: "Auto-reload is not available yet.", // pending team OK (issue fee design 9)
+  cardCodeLabel: "Card email {n} · card ending {last4}", // pending team OK (issue fee design 9)
+  cardCodeExpires: "Expires in {time}", // pending team OK (issue fee design 9)
   // rewards
   rewardSaved: "Reward mix saved. It applies from epoch", // pending team OK
   needsLink: "Link your HyperCore address first.", // pending team OK
@@ -116,3 +144,7 @@ export const S = {
   statusNeverRan: "Not started yet", // pending team OK
   statusStale: "Last known value", // pending team OK
 } as const;
+
+/** Fills the {name} slots of a string from S. A missing value leaves the slot visible (never a silent blank). */
+export const fill = (s: string, v: Record<string, string | number>): string =>
+  s.replace(/\{(\w+)\}/g, (m, k: string) => (k in v ? String(v[k]) : m));

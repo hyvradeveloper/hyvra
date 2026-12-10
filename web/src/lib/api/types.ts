@@ -10,7 +10,20 @@ export type CardView = { id: string; last4: string; status: "issued" | "frozen" 
 /** BACKLOG 108: card number, expiry and CVV. Component state only: never stored, cached or logged. */
 export type CardDetails = { number: string; expMonth: string; expYear: string; cvv: string };
 /** BACKLOG 108: recent card codes (email OTP or Apple Pay), newest first. */
-export type CardCodes = { codes: { code: string; kind: string | null; receivedAt: string | null }[]; windowMinutes: number | null };
+export type CardCodes = { codes: { code: string; kind: string | null; receivedAt: string | null }[]; windowMinutes: number | null;
+  /** Issue fee design 8: which team cardholder email (its number, never the address) and the card's last 4. */
+  label?: { emailNumber: number | null; last4: string | null } };
+/** Issue fee design 3 step 4: card.create while the issue invoice waits on the account's own payment. USD micros. */
+export type PendingIssue = { status: "pending_payment"; paymentId: string; issueFee: string; relayFeeMax: string; invoiceExpiresAt: string };
+/** card.payBuild: the one operation that pays a card invoice from the account; `lines` are that operation's own numbers. */
+export type CardPayBuilt = { id: string; userOp: Record<string, unknown>; hash: Hex; challenge: string; sponsored: boolean; notice: BuildNotice | null;
+  lines: { issueFee?: string; topupAmount?: string; hyvraFee?: string; relayFee: string; total: string }; invoiceExpiresAt: string };
+/** card.topupQuote (design 4 step 1): `amount` is what izipay charges; USD / USDC micros. */
+export type TopupQuote = { amount: string; onCard: string; izipayFeeBps: number; izipayFee: string; networkFee: string; hyvraFeeBps: number; hyvraFee: string;
+  feeCredit: string; relayFee: string; total: string; maxTotal: string };
+export type TopupAnswer = { status: "pending_payment" | "processing" | "done"; paymentId: string; amount: string; onCard: string; hyvraFee: string; maxTotal: string; invoiceExpiresAt: string };
+export type CardPaymentState = "invoiced" | "deposited" | "processing" | "done" | "refunded" | "expired" | "review";
+export type CardPayment = { status: CardPaymentState; kind: "issue" | "topup"; invoiceExpiresAt: string; supportId: string | null };
 export type Me = { accountId: string; address: Hex; number: string | number | null; tier: number; frozen: boolean };
 export type QuoteView = { amount: string; fee: string; total: string; capLeftAccountDay: string; capLeftGlobalDay: string; deadlineSec: number; sponsored: boolean;
   /** BACKLOG 108: izipay top-up lines in USD micros (fee_pct as basis points, fee_usd, network_fee, amount_on_card). */
@@ -25,6 +38,8 @@ export type ReloadStatus = { id: string | null; status: "none" | "open" | "fille
 export type MenuItem = { asset: string; route: string; offered: boolean; reason?: "needs_link" | "not_offered" };
 export type HistoryRow = { epoch: number; route: string; usdMicros: string; units: string; status: string; scaleE18: string | null; epochStatus: string | null; scaled: boolean; executedPrice?: string | null; executedPriceMicros?: string | null; swapTxs?: string[]; postTx?: string | null; claimTx?: string | null; tx?: string | null };
 export type AutoReloadView = {
+  /** Issue fee step 10: false while auto-reload is off on the server (the panel is hidden). Absent on older servers. */
+  enabled?: boolean;
   rule: null | { cardId: string; floor: string; target: string; dailyCap: string; maxPerReload: string; status: string; expiresAt: string; sessionKeyAddress: Hex; lastSkip: string | null };
   onChain: null | { installed: boolean | null }; todaySpent: string;
 };
@@ -63,6 +78,8 @@ export type StatusPublic = {
   sponsor: { leftToday: string };
   /** BACKLOG 111: izipay invoices sent through Relay and not yet settled. */
   relayPayments?: { inFlight: number; usdcIn: string };
+  /** Issue fee step 11: direct card payments by state. */
+  cardPayments?: Partial<Record<CardPaymentState, number>>;
   /** The $HYVR token address once the team has set it; null before. */
   token: { address: string | null };
   /** Seconds since the indexer's last pass; -1 when it has never run. */
@@ -88,7 +105,11 @@ export type ApiShapes = {
   "account.claimNumber": Q<undefined, BuiltUserOp & { number: string }>;
   /** No spec and no procedure: always answers "not found". The site keeps its stated unavailable state. */
   "account.settings": Q<{ name: string; notifications: boolean }, { ok: true }>;
-  "card.create": Q<{ cardType?: string } | undefined, CardView>;
+  "card.create": Q<{ cardType?: string } | undefined, CardView | PendingIssue>;
+  "card.payBuild": Q<{ paymentId: string }, CardPayBuilt>;
+  "card.topupQuote": Q<{ amount: string }, TopupQuote>;
+  "card.topup": Q<{ amount: string; maxTotal: string }, TopupAnswer>;
+  "card.payment": Q<{ paymentId: string }, CardPayment>;
   "card.types": Q<undefined, { types: string[]; defaultType: string }>;
   "card.otp": Q<undefined, CardCodes>;
   "card.applePayCode": Q<undefined, CardCodes>;

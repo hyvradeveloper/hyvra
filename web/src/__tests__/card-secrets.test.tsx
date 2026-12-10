@@ -2,7 +2,7 @@ import { cleanup } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); vi.clearAllMocks(); });
 import { describe, expect, it } from "vitest";
-import { S } from "@/content/new-strings";
+import { S, fill } from "@/content/new-strings";
 import { act } from "@testing-library/react";
 import { FakeError, click, fakeApi, fixtureAccount, renderTab, screen, waitFor } from "./helpers";
 
@@ -93,5 +93,23 @@ describe("card code panel", () => {
     renderTab("cards");
     await waitFor(() => screen.getByText(S.cardCodeRefresh));
     expect(screen.queryByText(S.cardCodeApplePay)).toBeNull();
+  });
+  it("the codes label shows no \"@\": the email number and the last 4, and the code's time left", async () => {
+    const receivedAt = new Date(Date.now() - 26 * 60_000 + 12_000).toISOString(); // 4:12 left of a 30 minute window
+    fakeApi({ "card.otp": () => ({ codes: [{ code: "654321", kind: "payment_3ds", receivedAt }], windowMinutes: 30, label: { emailNumber: 3, last4: "4821" } }) });
+    renderTab("cards");
+    click(S.cardCodeRefresh);
+    await waitFor(() => screen.getByText(fill(S.cardCodeLabel, { n: 3, last4: "4821" })));
+    expect(screen.getByText("Card email 3 · card ending 4821")).toBeTruthy();
+    expect(document.querySelector("[data-card-code]")!.textContent).not.toContain("@");
+    expect(document.querySelector("[data-code-expires]")!.textContent).toMatch(/^Expires in 04:(1[0-2]|0\d)$/);
+  });
+  it("an expired code shows no time left", async () => {
+    const receivedAt = new Date(Date.now() - 31 * 60_000).toISOString();
+    fakeApi({ "card.otp": () => ({ codes: [{ code: "654321", kind: "payment_3ds", receivedAt }], windowMinutes: 30, label: { emailNumber: 1, last4: "4242" } }) });
+    renderTab("cards");
+    click(S.cardCodeRefresh);
+    await waitFor(() => screen.getByText("654321"));
+    expect(document.querySelector("[data-code-expires]")).toBeNull();
   });
 });

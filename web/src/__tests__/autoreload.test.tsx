@@ -30,4 +30,21 @@ describe("auto-reload", () => {
     await waitFor(() => expect(signUserOp).toHaveBeenCalled());
     expect(readFileSync("src/views/dashboard/account.ts", "utf8")).not.toContain("applyAutoReload");
   });
+  it("the auto-reload panel is hidden when off", async () => {
+    fakeApi({});
+    renderTab("cards", fixtureAccount({ autoreload: { enabled: false, rule: null, onChain: null, todaySpent: "0" } }));
+    await waitFor(() => screen.getByText(S.quoteButton));
+    expect(screen.queryByText("Auto-reload policy")).toBeNull();
+    expect(screen.queryByRole("button", { name: S.autoSet })).toBeNull();
+  });
+  it("off with an old rule: only the clear button shows, and it still signs the revoke", async () => {
+    const rule = { cardId: "c", floor: "25000000", target: "100000000", dailyCap: "250000000", maxPerReload: "100000000", status: "active", expiresAt: "2027-03-01T00:00:00Z", sessionKeyAddress: ("0x" + "22".repeat(20)) as `0x${string}`, lastSkip: null };
+    const calls = fakeApi({ "autoreload.clear": () => built });
+    renderTab("cards", fixtureAccount({ autoreload: { enabled: false, rule, onChain: { installed: true }, todaySpent: "0" } }));
+    screen.getByText(S.autoReloadOff);
+    expect(screen.queryByRole("button", { name: S.autoSet })).toBeNull();
+    click(S.autoClear);
+    await waitFor(() => expect(calls.some(c => c.proc === "autoreload.clear")).toBe(true));
+    await waitFor(() => expect(signUserOp).toHaveBeenCalled());
+  });
 });

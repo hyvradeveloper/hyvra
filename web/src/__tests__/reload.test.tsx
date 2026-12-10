@@ -1,124 +1,108 @@
-import { cleanup, act } from "@testing-library/react";
+import { cleanup } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); vi.clearAllMocks(); });
 import { describe, expect, it } from "vitest";
-import { S } from "@/content/new-strings";
+import { S, fill } from "@/content/new-strings";
 import { signUserOp } from "@/lib/passkey";
-import { recordedHyperBuilt } from "./recorded";
+import { recordedHyperBuilt, recordedStatements, recordedStatus } from "./recorded";
 import { FakeError, click, fakeApi, fixtureAccount, renderTab, screen, type, waitFor } from "./helpers";
 
-const quoteOf = (amount: string) => ({ amount, fee: String(Math.floor(Number(amount) * 0.015)), total: String(Math.floor(Number(amount) * 1.015)), capLeftAccountDay: "0", capLeftGlobalDay: "0", deadlineSec: 900, sponsored: true });
-// BACKLOG 71.2: the build returns a bytes32 orderRef; the server answers status only for that ref (or a decimal id)
-const REF = "0x" + "5a".repeat(32);
-const reloadHandlers = (status: () => string) => ({
-  "reload.quote": (i: unknown) => { const a = (i as { amount: string }).amount; if (BigInt(a) > BigInt(250000000)) throw new FakeError(400, "OVER_CAP", "Over the per-reload cap."); return quoteOf(a); },
-  "reload.build": (i: unknown) => ({ prepId: "p1", challenge: "0x00", hash: "0x" + "00".repeat(32), sponsored: true, orderRef: REF, quote: quoteOf((i as { amount: string }).amount) }),
-  "reload.status": (i: unknown) => { if ((i as { orderRef?: string }).orderRef !== REF) throw new FakeError(400, "VALIDATION", "Invalid input."); return { id: "77", status: status(), source: "chain" }; },
+// issue fee design 4 and 9: a manual top-up is paid by the account itself; the escrow reload form is gone
+const PAY_ID = "11111111-2222-4333-8444-555555555555";
+const expiresIn = (sec: number) => new Date(Date.now() + sec * 1000).toISOString();
+// the design's own example: 10 USD invoiced, 7.75 on card, izipay 2.5% + 2.00, Hyvra 1.5%, Relay 1.33
+const topupQuote = (amount = "10000000") => ({ amount, onCard: "7750000", izipayFeeBps: 250, izipayFee: "250000", networkFee: "2000000", hyvraFeeBps: 150, hyvraFee: "150000", feeCredit: "0", relayFee: "1330000", total: "11480000", maxTotal: "12000000" });
+const topupBuilt = () => ({ id: "prep-t", userOp: {}, hash: "0x" + "cd".repeat(32), challenge: "0x00", sponsored: true, notice: null,
+  lines: { topupAmount: "10000000", hyvraFee: "150000", relayFee: "1320000", total: "11470000" }, invoiceExpiresAt: expiresIn(1500) });
+const topupHandlers = (over: Record<string, (i: unknown) => unknown> = {}) => ({
+  "card.topupQuote": (i: unknown) => { const a = (i as { amount: string }).amount; if (BigInt(a) < BigInt(5000000)) throw new FakeError(400, "BAD_REQUEST", S.topupMin); return topupQuote(a); },
+  "card.topup": () => ({ status: "pending_payment", paymentId: PAY_ID, amount: "10000000", onCard: "7750000", hyvraFee: "150000", maxTotal: "12000000", invoiceExpiresAt: expiresIn(1500) }),
+  "card.payBuild": () => topupBuilt(),
+  "card.payment": () => ({ status: "invoiced", kind: "topup", invoiceExpiresAt: expiresIn(1500), supportId: null }),
+  ...over,
 });
-async function quote(amount: string) { renderTabWith(); type(/Amount/, amount); click(S.quoteButton); }
-function renderTabWith() { return renderTab("cards"); }
+async function quote(amount: string, account = fixtureAccount()) { renderTab("cards", account); type(/Amount/, amount); click(S.quoteButton); await waitFor(() => screen.getByText(S.confirmReload)); }
 
-describe("reload", () => {
-  it("BACKLOG 108: the quote shows Hyvra's fee and izipay's 3% + network fee and the amount on card, as the server answers", async () => {
-    // the server's numbers for 20 USDC on polygon (izipay sandbox: fee 0.60, network 0.10, on card 19.30)
-    fakeApi({ ...reloadHandlers(() => "open"), "reload.quote": () => ({ ...quoteOf("20000000"), cardFeeBps: 300, cardFee: "600000", networkFee: "100000", amountOnCard: "19300000" }) });
-    await quote("20.00");
-    await waitFor(() => screen.getByText(S.confirmReload));
-    expect(screen.getByText("0.30 USDC")).toBeTruthy();
-    expect(screen.getByText(`${S.quoteCardFee} (3%)`)).toBeTruthy();
-    expect(screen.getByText("0.60 USD")).toBeTruthy();
-    expect(screen.getByText("0.10 USD")).toBeTruthy();
-    expect(screen.getByText(S.quoteOnCard)).toBeTruthy();
-    expect(screen.getByText("19.30 USD")).toBeTruthy();
-  });
-  it("filled: quote, build with the exact quoted amount, sign, poll to filled", async () => {
-    const calls = fakeApi(reloadHandlers(() => "filled"));
-    await quote("100.00");
-    await waitFor(() => screen.getByText(S.confirmReload));
-    expect(screen.getByText("1.50 USDC")).toBeTruthy(); // fee 1.5% comes from the server
-    click(S.confirmReload);
-    await waitFor(() => expect(signUserOp).toHaveBeenCalled());
-    expect(calls.find(c => c.proc === "reload.build")!.input).toMatchObject({ amount: "100000000" });
-    await waitFor(() => screen.getByText(S.filled));
-    expect(calls.find(c => c.proc === "reload.status")!.input).toEqual({ orderRef: REF });
-  });
-  it("shows the build notice message (an object, not a string) and nothing when it is null", async () => {
-    const msg = "Gas is paid by you this time: a reload is already open.";
-    fakeApi({ ...reloadHandlers(() => "open"), "reload.build": (i: unknown) => ({ prepId: "p1", challenge: "0x00", hash: "0x" + "00".repeat(32), sponsored: false, orderRef: REF, quote: quoteOf((i as { amount: string }).amount), notice: { code: "SPONSOR_RELOAD_OPEN", message: msg } }) });
+describe("top-up", () => {
+  it("the top-up step shows every fee line", async () => {
+    fakeApi(topupHandlers());
     await quote("10.00");
-    await waitFor(() => screen.getByText(S.confirmReload));
-    click(S.confirmReload);
-    await waitFor(() => screen.getByText(msg));
+    screen.getByText(fill(S.topupOnCard, { amount: "7.75" }));
+    screen.getByText(fill(S.topupIzipayFee, { pct: "2.5", amount: "0.25" }));
+    screen.getByText(fill(S.topupNetworkFee, { amount: "2.00" }));
+    screen.getByText(fill(S.topupHyvraFee, { pct: "1.5", amount: "0.15" }));
+    screen.getByText(fill(S.payRelayFee, { amount: "1.33" }));
+    screen.getByText(fill(S.payTotal, { amount: "11.48" }));
+    screen.getByText(S.topupEta);
+    screen.getByText(S.topupMin);
   });
-  it("shows no notice line when the build notice is null", async () => {
-    fakeApi({ ...reloadHandlers(() => "open"), "reload.build": (i: unknown) => ({ prepId: "p1", challenge: "0x00", hash: "0x" + "00".repeat(32), sponsored: true, orderRef: REF, quote: quoteOf((i as { amount: string }).amount), notice: null }) });
+  it("pays the exact quote: top-up with the shown maximum, one build, its own lines, one passkey prompt", async () => {
+    const calls = fakeApi(topupHandlers());
     await quote("10.00");
-    await waitFor(() => screen.getByText(S.confirmReload));
     click(S.confirmReload);
-    await waitFor(() => screen.getByText(S.pending));
-    expect(document.querySelector("[data-notice]")).toBeNull();
+    await waitFor(() => screen.getByText(fill(S.payTotal, { amount: "11.47" })));
+    expect(calls.find(c => c.proc === "card.topup")!.input).toEqual({ amount: "10000000", maxTotal: "12000000" });
+    expect(calls.find(c => c.proc === "card.payBuild")!.input).toEqual({ paymentId: PAY_ID });
+    screen.getByText(fill(S.topupAmount, { amount: "10.00" }));
+    screen.getByText(fill(S.topupHyvraFee, { pct: "1.5", amount: "0.15" }));
+    screen.getByText(fill(S.payRelayFee, { amount: "1.32" }));
+    expect(signUserOp).not.toHaveBeenCalled();
+    click(fill(S.payButton, { amount: "11.47" }));
+    await waitFor(() => expect(signUserOp).toHaveBeenCalledTimes(1));
+    await waitFor(() => screen.getByText(S.payWaiting));
+    expect(calls.filter(c => c.proc === "card.payBuild")).toHaveLength(1);
+    expect(calls.some(c => c.proc === "reload.build" || c.proc === "reload.quote")).toBe(false);
   });
-  it("refunded after deadline", async () => {
-    fakeApi(reloadHandlers(() => "refunded"));
-    await quote("10.00");
-    await waitFor(() => screen.getByText(S.confirmReload));
-    click(S.confirmReload);
-    await waitFor(() => screen.getByText(S.refunded));
+  it("below 5 USD is refused with the server's line", async () => {
+    fakeApi(topupHandlers());
+    renderTab("cards"); type(/Amount/, "4.99"); click(S.quoteButton);
+    await waitFor(() => screen.getByRole("alert"));
+    expect(screen.getByRole("alert").textContent).toContain(S.topupMin);
+    expect(screen.queryByText(S.confirmReload)).toBeNull();
   });
-  it("stale for over 20 minutes shows Refund", async () => {
-    fakeApi({ ...reloadHandlers(() => "open"), "reload.refund": () => ({ prepId: "r1", challenge: "0x00", hash: "0x" + "00".repeat(32), sponsored: true }) });
+  it("an open top-up answers the pending line and nothing is signed", async () => {
+    fakeApi(topupHandlers({ "card.topup": () => { throw new FakeError(409, "CONFLICT", S.topupPending); } }));
     await quote("10.00");
-    await waitFor(() => screen.getByText(S.confirmReload));
-    vi.useFakeTimers({ shouldAdvanceTime: true });
     click(S.confirmReload);
-    await waitFor(() => screen.getByText(S.pending));
-    expect(screen.queryByText(S.refundButton)).toBeNull();
-    await act(async () => { await vi.advanceTimersByTimeAsync(21 * 60_000); });
-    await waitFor(() => screen.getByText(S.refundButton));
+    await waitFor(() => screen.getByRole("alert"));
+    expect(screen.getByRole("alert").textContent).toContain(S.topupPending);
+    expect(signUserOp).not.toHaveBeenCalled();
   });
-  it("refund sends the order to reload.refund and signs the built op", async () => {
-    const calls = fakeApi({ ...reloadHandlers(() => "open"), "reload.refund": () => recordedHyperBuilt });
-    await quote("10.00");
-    await waitFor(() => screen.getByText(S.confirmReload));
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    click(S.confirmReload);
-    await waitFor(() => screen.getByText(S.pending));
-    await act(async () => { await vi.advanceTimersByTimeAsync(21 * 60_000); });
+  it("frozen card: the note shows and the top-up is not offered", async () => {
+    fakeApi(topupHandlers());
+    await quote("10.00", fixtureAccount({ card: { ...fixtureAccount().card!, status: "frozen" } }));
+    screen.getByText(S.frozenCard);
+    expect((screen.getByRole("button", { name: S.confirmReload }) as HTMLButtonElement).disabled).toBe(true);
+  });
+  it("program paused: no quote", async () => {
+    fakeApi({ ...topupHandlers(), "status.public": () => ({ ...recordedStatus, program: { active: "paused", bin: null, note: "maintenance" } }) });
+    renderTab("cards");
+    await waitFor(() => screen.getByText(/Reloads are paused/));
+    expect((screen.getByRole("button", { name: S.quoteButton }) as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+describe("old escrow order", () => {
+  const openOrder = { id: "reload:reload:77:0xabc", date: "2026-12-01T15:00:00.000Z", title: "Card reload", category: "Card", amount: { asset: "USDC", chainId: 31337, raw: "-10000000", decimals: 6 }, status: "Pending", kind: "reload", ref: "reload:77:0xabc" };
+  it("an open escrow order keeps its refund button, which signs the refund", async () => {
+    const calls = fakeApi({ "statements.list": () => [openOrder, ...recordedStatements], "reload.refund": () => recordedHyperBuilt });
+    renderTab("cards");
     await waitFor(() => screen.getByText(S.refundButton));
     click(S.refundButton);
-    await waitFor(() => expect(calls.find(c => c.proc === "reload.refund")?.input).toEqual({ orderRef: REF }));
+    await waitFor(() => expect(calls.find(c => c.proc === "reload.refund")?.input).toEqual({ orderId: "77" }));
     await waitFor(() => expect(signUserOp).toHaveBeenCalledWith(recordedHyperBuilt));
   });
   it("a refund the server refuses before the deadline shows the not-ready string", async () => {
-    fakeApi({ ...reloadHandlers(() => "open"), "reload.refund": () => { throw new FakeError(409, "CONFLICT", "This reload cannot be refunded yet."); } });
-    await quote("10.00");
-    await waitFor(() => screen.getByText(S.confirmReload));
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    click(S.confirmReload);
-    await waitFor(() => screen.getByText(S.pending));
-    await act(async () => { await vi.advanceTimersByTimeAsync(21 * 60_000); });
+    fakeApi({ "statements.list": () => [openOrder], "reload.refund": () => { throw new FakeError(409, "CONFLICT", "This reload cannot be refunded yet."); } });
+    renderTab("cards");
     await waitFor(() => screen.getByText(S.refundButton));
     click(S.refundButton);
     await waitFor(() => screen.getByText(S.refundNotReady));
   });
-  it("at cap: exactly 250.00 is accepted", async () => {
-    fakeApi(reloadHandlers(() => "open"));
-    await quote("250.00");
-    await waitFor(() => screen.getByText(S.confirmReload));
-  });
-  it("over cap: 250.01 is refused with the server's code", async () => {
-    fakeApi(reloadHandlers(() => "open"));
-    await quote("250.01");
-    await waitFor(() => screen.getByText(/OVER_CAP/));
-    expect(screen.queryByText(S.confirmReload)).toBeNull();
-  });
-  it("frozen card refused", async () => {
-    fakeApi({ ...reloadHandlers(() => "open"), "reload.build": () => { throw new FakeError(403, "FORBIDDEN", "Reloads are paused for this account."); } });
-    renderTab("cards", fixtureAccount({ card: { ...fixtureAccount().card!, status: "frozen" } }));
-    screen.getByText(S.frozenCard);
-    type(/Amount/, "5.00"); click(S.quoteButton);
-    await waitFor(() => screen.getByText(S.confirmReload));
-    click(S.confirmReload);
-    await waitFor(() => screen.getByText(/FORBIDDEN/));
+  it("no open escrow order: no refund button", async () => {
+    fakeApi({ "statements.list": () => [{ ...openOrder, status: "Completed" }, ...recordedStatements] });
+    renderTab("cards");
+    await waitFor(() => screen.getByText(S.quoteButton));
+    expect(screen.queryByText(S.refundButton)).toBeNull();
   });
 });
