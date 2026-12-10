@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { and, eq, like, sql } from 'drizzle-orm';
 import { type Address, createWalletClient, custom, erc20Abi, getAddress, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
-import { secrets } from '../../config';
+import { config, secrets } from '../../config';
 import { db } from '../../db/client';
 import { kv } from '../../db/schema';
 import { sendAlert } from '../../lib/alerts';
@@ -34,6 +34,8 @@ import { escrow } from './escrow';
  */
 export type PayCode =
   | 'PAYER_NOT_CONFIGURED'
+  /** auto-reload is off: settlement pays no izipay invoice, even for an escrow order opened on chain directly */
+  | 'PAYER_AUTORELOAD_OFF'
   | 'PAYER_NOT_SETTLEMENT'
   | 'PAYER_UNKNOWN'
   | 'PAYER_LOW'
@@ -91,6 +93,8 @@ function settlementAccount() {
 
 /** Chain and service hooks (swapped in tests). Nothing here runs at import. */
 export const payDeps = {
+  /** AUTORELOAD_ENABLED: off, the settlement wallet never pays an invoice (design 5: the filler skips, the order refunds). */
+  autoreloadEnabled: (): boolean => config.AUTORELOAD_ENABLED,
   payerAddress: (): Address | null => settlementAccount()?.address ?? null,
   /** ReloadEscrow.settlement(): the payer must be this address (it holds the escrow-released USDC). */
   settlement: async (): Promise<Address | null> => {
@@ -244,6 +248,7 @@ export async function payerReady(
 ): Promise<{ ok: true } | { ok: false; reason: PayCode }> {
   if (sandboxInProduction()) return { ok: false, reason: 'PAYER_SANDBOX_IN_PRODUCTION' };
   if (cardSettings.mode === 'mock' || izipaySandbox()) return { ok: true };
+  if (!payDeps.autoreloadEnabled()) return { ok: false, reason: 'PAYER_AUTORELOAD_OFF' };
   const payer = payDeps.payerAddress();
   if (!payer) return { ok: false, reason: 'PAYER_NOT_CONFIGURED' };
   let settlement: Address | null;

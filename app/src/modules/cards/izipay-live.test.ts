@@ -289,6 +289,7 @@ describe('izipay live adapter (sandbox shapes)', () => {
     const payer = '0x5e771e0000000000000000000000000000005e77' as const;
     try {
       Object.assign(payDeps, {
+        autoreloadEnabled: () => true,
         payerAddress: () => payer,
         settlement: async () => payer,
         usdcBalance: async () => 25_500_000n,

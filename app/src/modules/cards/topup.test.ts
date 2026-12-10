@@ -417,10 +417,7 @@ describe('issue fee: manual top-up paid from the account', () => {
     const { accountId } = await holder();
     const { p, b } = await openAndBuild(accountId);
     // the invoice expires with the signed build not yet sent (its nonce has not moved)
-    await t.db
-      .update(cardPayments)
-      .set({ status: 'expired' })
-      .where(eq(cardPayments.id, p.paymentId));
+    await t.db.update(cardPayments).set({ status: 'expired' }).where(eq(cardPayments.id, p.paymentId));
     await land(b.hash, 'pending');
     expect(await statusOf(p.paymentId)).toBe('review');
     const [r] = await rows();

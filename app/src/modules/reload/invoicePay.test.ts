@@ -156,6 +156,7 @@ beforeEach(async () => {
     return quoteOverride ? quoteOverride(q) : q;
   };
   Object.assign(payDeps, savedPay, {
+    autoreloadEnabled: () => true,
     payerAddress: () => FAKE_SETTLEMENT,
     settlement: async () => FAKE_SETTLEMENT,
     usdcBalance: async () => 1_000_000_000n,
@@ -386,6 +387,20 @@ describe('BACKLOG 111: the filler pays the top-up invoice before it fills', () =
     expect(o.topups).toEqual([18_650_000n]);
     expect(sends).toHaveLength(1);
     expect(o.f.state.fills).toEqual([o.id]);
+    setAdapter(undefined);
+  });
+
+  test('auto-reload off: a stray escrow order is never paid from the settlement float, even with the key set', async () => {
+    const o = await liveOrder();
+    payDeps.autoreloadEnabled = () => false;
+    expect(await payerReady(1n)).toEqual({ ok: false, reason: 'PAYER_AUTORELOAD_OFF' });
+    expect(await fillOne(o.id)).toBe('skipped');
+    expect(o.topups).toEqual([]);
+    expect(sends).toHaveLength(0);
+    expect(quotes).toHaveLength(0);
+    expect(o.f.state.fills).toEqual([]);
+    const [op] = await t.db.select().from(cardOperations);
+    expect(op?.error).toBe('PAYER_AUTORELOAD_OFF');
     setAdapter(undefined);
   });
 
