@@ -6,7 +6,7 @@
 #   hyvra-token-ca status   what was accepted, which steps are done
 #   hyvra-token-ca reset    forget the accepted address (the old state is archived), so a new one can be accepted
 # The pipeline is /usr/local/lib/hyvra-release/token_ca.py (root-owned); settings /etc/hyvra/token-ca.json.
-# The bot token is read by the pipeline from /etc/hyvra/release.env and never printed.
+# The bot token is read by the pipeline from /etc/hyvra/token-listen.env (install.sh makes it from /etc/hyvra-release/env) and never printed.
 set -u
 LIB=/usr/local/lib/hyvra-release
 # a test sandbox may point at its own copy, never under sudo

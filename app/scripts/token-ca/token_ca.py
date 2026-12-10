@@ -73,7 +73,7 @@ def cfg():
         "listen_state": E("TL_LISTEN_STATE", "/var/lib/hyvra/token-listen/listen.json"),
         "sbin": E("TL_SBIN", "/usr/local/sbin"),
         "tg_api": E("TG_API", "https://api.telegram.org").rstrip("/"),
-        "secrets": E("SECRETS_ENV", "/etc/hyvra/release.env"),
+        "secrets": E("SECRETS_ENV", "/etc/hyvra/token-listen.env"),
         "systemctl": E("TL_SYSTEMCTL", "systemctl"),
         "wait_s": float(E("TL_WAIT_SCALE", "1")),
     }

@@ -2,8 +2,8 @@
 Description=Hyvra launch day: re-check the spooled token address and run the launch steps once (root)
 After=network-online.target
 Wants=network-online.target
-# without the launch secrets or the settings nothing runs (a spooled request waits)
-ConditionPathExists=/etc/hyvra/release.env
+# without the bot credential (install.sh makes it from /etc/hyvra-release/env) or the settings nothing runs (a spooled request waits)
+ConditionPathExists=/etc/hyvra/token-listen.env
 ConditionPathExists=/etc/hyvra/token-ca.json
 
 [Service]
@@ -13,7 +13,7 @@ Environment=TZ=UTC
 Environment=TL_SETTINGS=/etc/hyvra/token-ca.json
 Environment=TL_HOME=/var/lib/hyvra-token-ca
 Environment=TL_SPOOL=/var/lib/hyvra/token-listen/spool/request.json
-Environment=SECRETS_ENV=/etc/hyvra/release.env
+Environment=SECRETS_ENV=/etc/hyvra/token-listen.env
 # the wrapper's pipeline takes the lock itself; a second start while one runs exits at once
 ExecStart=/usr/local/sbin/hyvra-token-ca run
 # the public copy, the site and the API restart can take a while

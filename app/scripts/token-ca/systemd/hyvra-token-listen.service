@@ -15,7 +15,7 @@ Environment=TL_SETTINGS=/etc/hyvra/token-ca.json
 Environment=TL_HOME=/var/lib/hyvra-token-ca
 Environment=TL_SPOOL=/var/lib/hyvra/token-listen/spool/request.json
 Environment=TL_LISTEN_STATE=/var/lib/hyvra/token-listen/listen.json
-# only the bot token and the team chat id (a root-made copy of two lines of release.env), never the other secrets
+# only the bot token and the team chat id (a root-made two-line copy from /etc/hyvra-release/env), never the other secrets
 LoadCredential=tg.env:/etc/hyvra/token-listen.env
 ExecStart=/usr/bin/python3 -I /usr/local/lib/hyvra-release/token_ca.py listen
 Restart=on-failure

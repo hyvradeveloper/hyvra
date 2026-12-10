@@ -290,6 +290,16 @@ class TokenCA(unittest.TestCase):
         BotAPI.state.update({"updates": [], "sent": [], "repo": self.repo, "health": 200, "health_hits": 0, "methods": []})
         self.uid = 0
 
+    def box_env(self, root, chat_key="TELEGRAM_OPS_CHAT_ID"):
+        """The box keeps the bot token and the team chat in the release runner's env (/etc/hyvra-release/env), with
+        the chat under TELEGRAM_OPS_CHAT_ID (BACKLOG 99)."""
+        os.makedirs(f"{root}/etc/hyvra-release", exist_ok=True)
+        f = f"{root}/etc/hyvra-release/env"
+        open(f, "w").write(f"OTHER_SECRET=x\nTELEGRAM_BOT_TOKEN={TOKEN}\n" + (f"{chat_key}={CHAT}\n" if chat_key else "")
+                           + "DEADMAN_URL=https://example.invalid/ping\n")
+        os.chmod(f, 0o600)
+        return f
+
     def write_settings(self):
         open(f"{self.d}/settings.json", "w").write(json.dumps(self.settings, indent=2) + "\n")
 
@@ -691,10 +701,10 @@ class TokenCA(unittest.TestCase):
         root = f"{self.d}/root"
         os.makedirs(f"{root}/etc/hyvra")
         os.makedirs(f"{root}/etc/systemd/system")
-        shutil.copy(self.secrets, f"{root}/etc/hyvra/release.env")
+        self.box_env(root)
         env = dict(self.env, TL_ROOT=root, SYSTEMCTL=f"{self.d}/stub-systemctl")
         other = f"{root}/etc/systemd/system/hyvra-alerts.service"
-        open(other, "w").write("[Service]\nEnvironmentFile=/etc/hyvra/release.env\nExecStart=/bin/true\n")
+        open(other, "w").write("[Service]\nEnvironmentFile=/etc/hyvra-release/env\nExecStart=/bin/true\n")
         code, out = sh(["bash", os.path.join(TCA, "install.sh")], env=env, check=False)
         self.assertNotEqual(code, 0)
         self.assertIn("hyvra-alerts.service also uses the bot token file", out)
@@ -755,7 +765,7 @@ class TokenCA(unittest.TestCase):
         --enable is refused while the settings are incomplete. Nothing is started by the install."""
         root = f"{self.d}/root"
         os.makedirs(f"{root}/etc/hyvra")
-        shutil.copy(self.secrets, f"{root}/etc/hyvra/release.env")
+        self.box_env(root)
         env = dict(self.env, TL_ROOT=root, SYSTEMCTL=f"{self.d}/stub-systemctl")
         sh(["bash", os.path.join(TCA, "install.sh")], env=env)
         cred = f"{root}/etc/hyvra/token-listen.env"
@@ -772,6 +782,40 @@ class TokenCA(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertIn("settings incomplete", out)
         self.assertEqual(self.calls(), [])
+
+
+    # ------------------------------------------------------------------ BACKLOG 99: the box's release env
+    def test_install_maps_release_runner_env(self):
+        """BACKLOG 99: install.sh reads the runner's /etc/hyvra-release/env (no hand copy), maps TELEGRAM_OPS_CHAT_ID to
+        TELEGRAM_CHAT_ID in the 0600 credential, copies no other line, prints no value, and fails closed when the file
+        or a key is missing. The pipeline unit reads that same two-line credential, never the full secrets file."""
+        root = f"{self.d}/root"
+        os.makedirs(f"{root}/etc/hyvra")
+        env = dict(self.env, TL_ROOT=root, SYSTEMCTL=f"{self.d}/stub-systemctl")
+        cred = f"{root}/etc/hyvra/token-listen.env"
+        code, out = sh(["bash", os.path.join(TCA, "install.sh")], env=env, check=False)
+        self.assertNotEqual(code, 0)
+        self.assertIn("no /etc/hyvra-release/env", out)
+        self.assertFalse(os.path.exists(cred))
+        self.box_env(root, chat_key=None)
+        code, out = sh(["bash", os.path.join(TCA, "install.sh")], env=env, check=False)
+        self.assertNotEqual(code, 0)
+        self.assertIn("lacks TELEGRAM_BOT_TOKEN or TELEGRAM_OPS_CHAT_ID", out)
+        self.assertFalse(os.path.exists(cred))
+        self.assert_no_secret(out)
+        for key in ("TELEGRAM_OPS_CHAT_ID", "TELEGRAM_CHAT_ID"):
+            self.box_env(root, chat_key=key)
+            code, out = sh(["bash", os.path.join(TCA, "install.sh")], env=env, check=False)
+            self.assertEqual(code, 0, out)
+            self.assertEqual(oct(os.stat(cred).st_mode & 0o777), "0o600")
+            self.assertEqual(open(cred).read(), f"TELEGRAM_BOT_TOKEN={TOKEN}\nTELEGRAM_CHAT_ID={CHAT}\n", key)
+            self.assert_no_secret(out)
+        unit = open(os.path.join(TCA, "systemd", "hyvra-token-ca.service")).read()
+        live = "\n".join(l for l in unit.splitlines() if not l.startswith("#"))
+        self.assertRegex(live, r"(?m)^Environment=SECRETS_ENV=/etc/hyvra/token-listen.env$")
+        self.assertRegex(live, r"(?m)^ConditionPathExists=/etc/hyvra/token-listen.env$")
+        self.assertNotIn("release.env", live)
+        self.assertIn('E("SECRETS_ENV", "/etc/hyvra/token-listen.env")', open(os.path.join(TCA, "token_ca.py")).read())
 
 
 if __name__ == "__main__":

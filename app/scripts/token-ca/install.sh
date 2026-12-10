@@ -5,20 +5,22 @@
 #                                                        settings are incomplete: symbol must be set)
 #   bash app/scripts/token-ca/install.sh --disable           stop both (state and spool stay)
 #   bash app/scripts/token-ca/install.sh --verify            what is installed and running
-# The listener gets only TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID (a root-only copy of two lines of release.env, handed
-# over by systemd LoadCredential). No value is ever printed. TL_ROOT=<dir> installs into a test tree (no users, no systemd).
+# The bot token and the team chat live in the release runner's env, /etc/hyvra-release/env (chat key
+# TELEGRAM_OPS_CHAT_ID; TELEGRAM_CHAT_ID also accepted). The install writes a root-only two-line copy,
+# /etc/hyvra/token-listen.env (TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID), the only secrets file the listener (systemd
+# LoadCredential) and the launch pipeline read (BACKLOG 99). No value is ever printed. TL_ROOT=<dir> installs into a test tree (no users, no systemd).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="${TL_ROOT:-}"
 LIBD="$ROOT/usr/local/lib/hyvra-release"; SBIN="$ROOT/usr/local/sbin"; UNITS="$ROOT/etc/systemd/system"
-SECRETS="$ROOT/etc/hyvra/release.env"; CRED="$ROOT/etc/hyvra/token-listen.env"; SETTINGS="$ROOT/etc/hyvra/token-ca.json"
+SECRETS="$ROOT/etc/hyvra-release/env"; CRED="$ROOT/etc/hyvra/token-listen.env"; SETTINGS="$ROOT/etc/hyvra/token-ca.json"
 BOTU=hyvra-tokenbot  # the listener's system user (a user, not a unit: the unit is hyvra-token-listen)
 SYSTEMCTL="${SYSTEMCTL:-systemctl}"
 die() { echo "install-token-ca: $*" >&2; exit 1; }
 say() { echo "install-token-ca: $*"; }
 [[ -n "$ROOT" || "$(id -u)" == 0 ]] || die "run as root"
 # R8: one getUpdates consumer per bot token (a second one makes Telegram answer 409 and both miss messages). Refused
-# when any other unit names the bot token file (release.env) or the listener's copy; ours are the two token units.
+# when any other unit names the bot token file (/etc/hyvra-release/env) or the listener's copy; ours are the two token units.
 single_consumer() {
   local f n
   for f in "$UNITS"/*.service "$UNITS"/*.timer; do
@@ -64,10 +66,13 @@ case "${1:-}" in
   "") ;;
   *) die "usage: install.sh [--settings FILE | --enable | --disable | --verify]" ;;
 esac
-[[ -r "$SECRETS" ]] || die "no $SECRETS"
+[[ -r "$SECRETS" ]] || die "no ${SECRETS#"$ROOT"}"
 single_consumer
-n="$(grep -cE '^(TELEGRAM_BOT_TOKEN|TELEGRAM_CHAT_ID)=.+' "$SECRETS" || true)"
-[[ "$n" -ge 2 ]] || die "$SECRETS lacks TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID"
+# the last non-empty value of a key, quotes, spaces and CR dropped (as install-runner.sh reads it); never printed
+envval() { sed -n "s/^$1=//p" "$SECRETS" | tr -d '"'"'"' \r' | sed '/^$/d' | tail -n 1; }
+tg_token="$(envval TELEGRAM_BOT_TOKEN)"
+tg_chat="$(envval TELEGRAM_OPS_CHAT_ID)"; [[ -n "$tg_chat" ]] || tg_chat="$(envval TELEGRAM_CHAT_ID)"
+[[ -n "$tg_token" && -n "$tg_chat" ]] || die "${SECRETS#"$ROOT"} lacks TELEGRAM_BOT_TOKEN or TELEGRAM_OPS_CHAT_ID"
 if [[ -z "$ROOT" ]]; then
   # the listener's state dir is /var/lib/hyvra/token-listen (named after its unit); /var/lib/hyvra is 0750
   # root:hyvra from the box setup, so the user needs group hyvra to reach it
@@ -93,7 +98,8 @@ if [[ -n "$SRC_SETTINGS" ]]; then
 elif [[ ! -e "$SETTINGS" ]]; then
   install ${OWN[@]+"${OWN[@]}"} -m 0644 "$HERE/settings.example.json" "$SETTINGS"
 fi
-( umask 077; grep -E '^(TELEGRAM_BOT_TOKEN|TELEGRAM_CHAT_ID)=' "$SECRETS" >"$CRED.tmp" )
+( umask 077; printf 'TELEGRAM_BOT_TOKEN=%s\nTELEGRAM_CHAT_ID=%s\n' "$tg_token" "$tg_chat" >"$CRED.tmp" )
+unset tg_token tg_chat
 chmod 0600 "$CRED.tmp"; mv -f "$CRED.tmp" "$CRED"
 [[ -z "$ROOT" ]] && "$SYSTEMCTL" daemon-reload
 TL_SETTINGS="$SETTINGS" python3 -I "$LIBD/token_ca.py" check-settings || say "settings incomplete: fill $SETTINGS before --enable"
