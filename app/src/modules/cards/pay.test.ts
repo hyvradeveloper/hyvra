@@ -391,13 +391,84 @@ describe('issue fee step 6: card.create opens an invoice the account pays itself
     for (const r of all)
       if (r.status === 'rejected')
         expect((r.reason as AppError).message).toBe('New cards are paused. Please try again later.');
-    // a refused create releases its slot: once the invoices expire, new cards open again up to the daily cap
-    await t.db.update(cardPayments).set({ status: 'expired' });
+    // a refused create releases its slot: once the invoices are paid, new cards open again up to the daily cap
+    await t.db.update(cardPayments).set({ status: 'deposited' });
     Object.assign(cardSettings, { issueDailyMax: ok.length + 1 });
-    await pending(createCard(await account()));
+    const last = await pending(createCard(await account()));
+    await t.db.update(cardPayments).set({ status: 'deposited' }).where(eq(cardPayments.id, last.paymentId));
     expect((await refused(createCard(await account()))).message).toBe(
       'New cards are paused. Please try again later.',
     );
+  });
+
+  test('sybil fill: N accounts each opening one unpaid invoice never pause cards for a real user', async () => {
+    liveIssue();
+    // the launch defaults: unpaid invoices have their own, larger ceiling; only paid issues fill the daily cap
+    expect(cardSettings.maxUnpaidInvoices).toBe(25);
+    expect(cardSettings.issueDailyMax).toBe(10);
+    const sybils = await Promise.all(Array.from({ length: cardSettings.issueDailyMax }, () => account()));
+    for (const a of sybils) await pending(createCard(a));
+    // a real user still gets a card invoice, and no ops alert fired
+    await pending(createCard(await account()));
+    expect(alerts.filter((a) => a.includes('card_pay:unpaid_cap'))).toHaveLength(0);
+    // 5 accounts calling twice each (expire and recreate) do not pause it either
+    await t.db.update(cardPayments).set({ status: 'expired' });
+    const five = await Promise.all([1, 2, 3, 4, 5].map(() => account()));
+    for (let i = 0; i < 2; i++) {
+      for (const a of five) await pending(createCard(a));
+      await t.db.update(cardPayments).set({ status: 'expired' });
+    }
+    await pending(createCard(await account()));
+    expect(alerts.filter((a) => a.includes('card_pay:unpaid_cap'))).toHaveLength(0);
+  });
+
+  test('an unpaid invoice leaves the unpaid ceiling when it expires, before any job marks it', async () => {
+    liveIssue();
+    Object.assign(cardSettings, { maxUnpaidInvoices: 2 });
+    await pending(createCard(await account()));
+    await pending(createCard(await account()));
+    const late = await account();
+    expect((await refused(createCard(late))).message).toBe('New cards are paused. Please try again later.');
+    clock += 20 * 60_000 + 1_000; // both invoices (20 min) expired, still 'invoiced' on the row
+    await pending(createCard(late));
+  });
+
+  test('only paid issues count toward the daily cap, at create and at build', async () => {
+    liveIssue();
+    Object.assign(cardSettings, { issueDailyMax: 2 });
+    const accts = await Promise.all([1, 2, 3].map(() => account()));
+    const opened: PendingIssue[] = [];
+    for (const a of accts) opened.push(await pending(createCard(a)));
+    for (const v of opened.slice(0, 2))
+      await t.db.update(cardPayments).set({ status: 'deposited' }).where(eq(cardPayments.id, v.paymentId));
+    // two paid today: a new create and the third account's build are both refused
+    expect((await refused(createCard(await account()))).message).toBe(
+      'New cards are paused. Please try again later.',
+    );
+    const third = opened[2] as PendingIssue;
+    expect((await refused(buildCardPay(accts[2] as string, third.paymentId))).message).toBe(
+      'New cards are paused. Please try again later.',
+    );
+    expect(chain.prepared).toHaveLength(0);
+    Object.assign(cardSettings, { issueDailyMax: 3 });
+    await buildCardPay(accts[2] as string, third.paymentId);
+    expect(chain.prepared).toHaveLength(1);
+  });
+
+  test('the account must still hold the fee plus the Relay cap at build, not only at create', async () => {
+    liveIssue();
+    const acct = await account();
+    const addr = lastAddress;
+    usdc.set(addr, 12_000_000n);
+    const v = await pending(createCard(acct));
+    // the USDC was passed on to another account after create
+    usdc.set(addr, 11_999_999n);
+    const e = await refused(buildCardPay(acct, v.paymentId));
+    expect(e.message).toBe('You need 12 USDC in your account to pay for the card.');
+    expect(chain.prepared).toHaveLength(0);
+    usdc.set(addr, 12_000_000n);
+    await buildCardPay(acct, v.paymentId);
+    expect(chain.prepared).toHaveLength(1);
   });
 
   test('an invoice above the shown fee is refused before any build', async () => {

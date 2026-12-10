@@ -178,8 +178,11 @@ const envSchema = z
     IZIPAY_CARDHOLDER_EMAILS: cardholderEmailList,
     /** Most cards per active email (0 = no cap). Every active email full: new cards pause with an alert. */
     IZIPAY_CARDS_PER_EMAIL: z.coerce.number().int().min(0).max(100_000).default(0),
-    /** Open unpaid issue invoices across all accounts; at the cap new cards pause with one ops alert. */
-    CARD_MAX_UNPAID_INVOICES: z.coerce.number().int().min(0).max(100_000).default(10),
+    /**
+     * Unpaid issue invoices still payable, across all accounts (an expired one leaves the count); at the cap new cards
+     * pause with one ops alert. Larger than CARD_ISSUE_DAILY_MAX, which counts only paid issues (sybil fill).
+     */
+    CARD_MAX_UNPAID_INVOICES: z.coerce.number().int().min(0).max(100_000).default(25),
     /** Issue attempts one account may open per UTC day, expired ones included (a sybil cannot fill the shared caps alone). */
     CARD_ISSUE_ACCOUNT_DAILY_MAX: z.coerce.number().int().min(0).max(1_000).default(2),
     /** No card pay build with less than this left on the izipay invoice. */
@@ -250,8 +253,8 @@ const envSchema = z
     /** Most Relay may take to pay a card issue invoice (micros above the issue price); a dearer quote refuses the issue. */
     RELAY_ISSUE_MAX_FEE_MICROS: micros(2_000_000n),
     /**
-     * F7 (move2 review): card issues per UTC day (count). Above it new cards are refused with one ops alert. The default
-     * stays 10 (the F7 fix): it now bounds unpaid izipay invoices an account farmer can open a day.
+     * F7 (move2 review): card issues per UTC day (count) that reached paid (deposit landed or later). At it new cards
+     * and issue builds are refused with one ops alert. Unpaid invoices never count (CARD_MAX_UNPAID_INVOICES bounds them).
      * CARD_ISSUE_DAILY_BUDGET_MICROS is still accepted so an old env file boots; nothing reads it (the user pays the issue).
      */
     CARD_ISSUE_DAILY_MAX: z.coerce.number().int().min(0).max(100_000).default(10),

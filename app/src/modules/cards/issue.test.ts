@@ -240,9 +240,11 @@ describe('F6: the issue attempt is recorded before the invoice and reused whatev
 });
 
 describe('F7 (kept as a count): card issue payments opened per UTC day', () => {
-  test('the count cap refuses before any supplier call, with one ops alert; the next day opens again', async () => {
+  test('the count cap (paid issues only) refuses before any supplier call, with one ops alert; the next day opens again', async () => {
     Object.assign(cardSettings, { issueDailyMax: 2 });
     for (let i = 0; i < 2; i++) await pending(createCard(await account()));
+    // unpaid invoices never fill the daily cap (sybil fill); paid ones do
+    await t.db.update(cardPayments).set({ status: 'deposited' });
     const third = await account();
     expect((await refused(createCard(third))).status).toBe(503);
     expect((await refused(createCard(await account()))).status).toBe(503);

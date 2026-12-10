@@ -37,7 +37,7 @@ import {
 } from '../relay/client';
 import { getProgramState } from '../risk/state';
 import { adapter } from './adapter';
-import { finishIssue } from './service';
+import { assertIssueBuildAllowed, finishIssue } from './service';
 import {
   assertWritesAllowed,
   cardSettings,
@@ -326,6 +326,8 @@ export async function buildCardPay(accountId: string, paymentId: string): Promis
   } else if (program.ordersPaused || program.active === 'paused')
     throw new AppError('UPSTREAM_UNAVAILABLE', 'New cards are paused. Please try again later.', 503);
   const sender = getAddress(acct.address);
+  // sybil fill: an issue build needs the fee plus the Relay cap held now, and today's paid issues under the cap
+  if (!topup) await assertIssueBuildAllowed(sender);
 
   const lock = `cards:pay:build:${row.id}`;
   const token = randomUUID();

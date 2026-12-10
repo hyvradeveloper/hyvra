@@ -293,7 +293,8 @@ test('issue fee: the email list rules', () => {
 test('issue fee: new card pay settings and their defaults', () => {
   const d = loadConfig({}).config;
   expect(d.IZIPAY_CARDS_PER_EMAIL).toBe(0);
-  expect(d.CARD_MAX_UNPAID_INVOICES).toBe(10);
+  expect(d.CARD_MAX_UNPAID_INVOICES).toBe(25);
+  expect(d.CARD_MAX_UNPAID_INVOICES).toBeGreaterThan(d.CARD_ISSUE_DAILY_MAX);
   expect(d.CARD_ISSUE_ACCOUNT_DAILY_MAX).toBe(2);
   expect(d.CARD_PAY_MIN_INVOICE_LEFT_SEC).toBe(600);
   expect(d.CARD_PAY_REVIEW_GRACE_SEC).toBe(1800);

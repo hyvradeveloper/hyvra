@@ -157,33 +157,72 @@ const usdcText = (micros: bigint) => {
 export const ISSUE_ACCOUNT_DAY_MESSAGE =
   'You have started the most card payments allowed today. Please try again tomorrow.';
 
+/** An issue attempt that reached paid: its deposit landed (or later). Only these count toward CARD_ISSUE_DAILY_MAX. */
+export const ISSUE_PAID_STATUSES = ['deposited', 'processing', 'done', 'refunded', 'review'] as const;
+
 /**
- * Issue fee design 3 step 2: open unpaid issue invoices (all accounts) under CARD_MAX_UNPAID_INVOICES and issue
- * payments opened today (UTC) under CARD_ISSUE_DAILY_MAX. Counts on card_payments; one ops alert per breach window.
+ * Issue fee design 3 step 2, sybil-hard: unpaid issue invoices still payable (all accounts, an invoice past its expiry
+ * leaves the count with it) under CARD_MAX_UNPAID_INVOICES, and issue attempts opened today (UTC) that reached paid
+ * under CARD_ISSUE_DAILY_MAX. An unpaid invoice costs only gas, so it never fills the daily cap; a paid one costs the
+ * issue fee. Counts on card_payments.
  */
-async function issueCapsOk(inflight = 1): Promise<boolean> {
-  const dayStart = `${new Date(issueDeps.now()).toISOString().slice(0, 10)}T00:00:00Z`;
+async function issueCounts(): Promise<{ unpaid: number; paidToday: number }> {
+  const now = issueDeps.now();
+  const dayStart = `${new Date(now).toISOString().slice(0, 10)}T00:00:00Z`;
+  const nowIso = new Date(now).toISOString();
+  const paid = sql.raw(ISSUE_PAID_STATUSES.map((x) => `'${x}'`).join(', '));
   const [c] = await db
     .select({
-      unpaid: sql<number>`count(*) filter (where ${cardPayments.status} = 'invoiced')`.mapWith(Number),
-      today:
-        sql<number>`count(*) filter (where ${cardPayments.createdAt} >= ${dayStart}::timestamptz)`.mapWith(
+      unpaid:
+        sql<number>`count(*) filter (where ${cardPayments.status} = 'invoiced' and ${cardPayments.invoiceExpiresAt} > ${nowIso}::timestamptz)`.mapWith(
+          Number,
+        ),
+      paidToday:
+        sql<number>`count(*) filter (where ${cardPayments.status} in (${paid}) and ${cardPayments.createdAt} >= ${dayStart}::timestamptz)`.mapWith(
           Number,
         ),
     })
     .from(cardPayments)
     .where(eq(cardPayments.kind, 'issue'));
-  // `inflight` counts this request and every other new attempt between its cap check and its row (izipay call open)
-  const unpaid = (c?.unpaid ?? 0) + inflight;
-  const today = (c?.today ?? 0) + inflight;
-  if (unpaid <= cardSettings.maxUnpaidInvoices && today <= cardSettings.issueDailyMax) return true;
-  await sendAlert('card_pay:unpaid_cap', 'critical', 'card_pay:unpaid_cap: new cards refused', {
+  return { unpaid: c?.unpaid ?? 0, paidToday: c?.paidToday ?? 0 };
+}
+
+const capAlert = (unpaid: number, paidToday: number) =>
+  sendAlert('card_pay:unpaid_cap', 'critical', 'card_pay:unpaid_cap: new cards refused', {
     unpaid,
     maxUnpaid: cardSettings.maxUnpaidInvoices,
-    today,
+    paidToday,
     dailyMax: cardSettings.issueDailyMax,
   });
+
+/** One ops alert per breach window (sendAlert dedupes by key). */
+async function issueCapsOk(inflight = 1): Promise<boolean> {
+  const c = await issueCounts();
+  // `inflight` counts this request and every other new attempt between its cap check and its row (izipay call open)
+  const unpaid = c.unpaid + inflight;
+  if (unpaid <= cardSettings.maxUnpaidInvoices && c.paidToday < cardSettings.issueDailyMax) return true;
+  await capAlert(unpaid, c.paidToday);
   return false;
+}
+
+/**
+ * card.payBuild for an issue: the account must still hold the fee plus the Relay cap (it can have passed the USDC on
+ * since create), and today's paid issues must be under CARD_ISSUE_DAILY_MAX. Builds racing each other can land a few
+ * past the cap (each is a real paid card); the cap bounds paid issues, the unpaid ceiling bounds free invoices.
+ */
+export async function assertIssueBuildAllowed(address: string): Promise<void> {
+  const need = cardSettings.issueFeeMicros + cardSettings.relayIssueMaxFeeMicros;
+  if ((await issueDeps.usdcBalance(address)) < need)
+    throw new AppError(
+      'INSUFFICIENT_BALANCE',
+      `You need ${usdcText(need)} USDC in your account to pay for the card.`,
+      400,
+    );
+  const c = await issueCounts();
+  if (c.paidToday >= cardSettings.issueDailyMax) {
+    await capAlert(c.unpaid, c.paidToday);
+    throw PAUSED();
+  }
 }
 
 /** In-flight new issue attempts (a slot taken before the izipay call, released once the row exists or on refusal). */
