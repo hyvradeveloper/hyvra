@@ -2,8 +2,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:tes
 import { eq } from 'drizzle-orm';
 import { encodeFunctionData, erc20Abi, type Hex, parseAbi } from 'viem';
 import { setupTestDb, type TestDb } from '../../../test/db-setup';
-import { cardOperations, cards } from '../../db/schema';
-import { closeRedis } from '../../lib/redis';
+import { cardOperations, cards, kv, riskEvents } from '../../db/schema';
+import { alertSettings } from '../../lib/alerts';
+import { closeRedis, getRedis } from '../../lib/redis';
 import { type CardAdapter, mockAdapter, setAdapter } from '../cards/adapter';
 import type { StoredInvoice } from '../cards/domain';
 import { cardRefOf, cardSettings } from '../cards/settings';
@@ -15,7 +16,7 @@ import {
   type RelayRequestState,
   relaySettings,
 } from '../relay/client';
-import { fillerDeps, fillOne } from './filler';
+import { fillerDeps, fillOne, lateCreditPass } from './filler';
 import { type PayError, payDeps, payInvoice, payStateKey, relayPaymentsInFlight } from './invoicePay';
 import { planDeps, planForOrder, reloadPlan, rememberPlan } from './plan';
 
@@ -321,42 +322,42 @@ describe('BACKLOG 111 rule 3: quote = card amount + izipay fee + live Relay fee,
   });
 });
 
-describe('BACKLOG 111: the filler pays the top-up invoice before it fills', () => {
-  async function liveOrder(invoiceOver: Partial<StoredInvoice> = {}) {
-    const f = fakeEscrow();
-    f.state.now = BigInt(Math.floor(now / 1000));
-    fillerDeps.escrow = () => f.e;
-    const s = await seedCard(t.db);
-    const { providerCardId } = await mockAdapter.createCard(s.accountId, `k-${s.card.id}`);
-    await t.db
-      .update(cards)
-      .set({ providerCardId, cardRef: cardRefOf(providerCardId) })
-      .where(eq(cards.id, s.card.id));
-    const topups: bigint[] = [];
-    let state: 'pending' | 'credited' = 'pending';
-    const live: CardAdapter = {
-      ...mockAdapter,
-      kind: 'izipay',
-      async reloadCard(_id, amount) {
-        topups.push(amount);
-        return {
-          providerRef: 'ctopup_1',
-          state: 'pending',
-          invoice: tronInvoice({ payAmount: '18.65', ...invoiceOver }),
-        };
-      },
-      reloadStatus: async () => state,
-    };
-    setAdapter(live);
-    const id = f.open(s.address, cardRefOf(providerCardId), 20_000_000n);
-    await rememberPlan(s.address, {
-      amountMicros: 20_000_000n,
-      topupMicros: 18_650_000n,
-      relayFeeMicros: 1_350_000n,
-    });
-    return { f, id, topups, credit: () => (state = 'credited') };
-  }
+async function liveOrder(invoiceOver: Partial<StoredInvoice> = {}) {
+  const f = fakeEscrow();
+  f.state.now = BigInt(Math.floor(now / 1000));
+  fillerDeps.escrow = () => f.e;
+  const s = await seedCard(t.db);
+  const { providerCardId } = await mockAdapter.createCard(s.accountId, `k-${s.card.id}`);
+  await t.db
+    .update(cards)
+    .set({ providerCardId, cardRef: cardRefOf(providerCardId) })
+    .where(eq(cards.id, s.card.id));
+  const topups: bigint[] = [];
+  let state: 'pending' | 'credited' = 'pending';
+  const live: CardAdapter = {
+    ...mockAdapter,
+    kind: 'izipay',
+    async reloadCard(_id, amount) {
+      topups.push(amount);
+      return {
+        providerRef: 'ctopup_1',
+        state: 'pending',
+        invoice: tronInvoice({ payAmount: '18.65', ...invoiceOver }),
+      };
+    },
+    reloadStatus: async () => state,
+  };
+  setAdapter(live);
+  const id = f.open(s.address, cardRefOf(providerCardId), 20_000_000n);
+  await rememberPlan(s.address, {
+    amountMicros: 20_000_000n,
+    topupMicros: 18_650_000n,
+    relayFeeMicros: 1_350_000n,
+  });
+  return { f, id, s, topups, credit: () => (state = 'credited') };
+}
 
+describe('BACKLOG 111: the filler pays the top-up invoice before it fills', () => {
   test('pays through Relay within the order amount, then fills once izipay credits', async () => {
     const o = await liveOrder();
     payDeps.status = async () => {
@@ -395,6 +396,120 @@ describe('BACKLOG 111: the filler pays the top-up invoice before it fills', () =
     expect(o.f.state.fills).toEqual([]);
     const [op] = await t.db.select().from(cardOperations);
     expect(op?.error).toBe('RELAY_REFUNDED');
+    setAdapter(undefined);
+  });
+});
+
+/** Captures alert bodies for one test; restore with the returned function. */
+function captureAlerts(): { sent: string[]; restore: () => void } {
+  const saved = { ...alertSettings };
+  const sent: string[] = [];
+  alertSettings.url = 'http://alerts.invalid/hook';
+  alertSettings.fetch = async (_u, init) => {
+    sent.push(String(init.body));
+    return new Response('ok');
+  };
+  return { sent, restore: () => Object.assign(alertSettings, saved) };
+}
+
+async function expectFloatLoss(o: Awaited<ReturnType<typeof liveOrder>>, sent: string[]) {
+  o.f.state.now += 1_000n;
+  expect((await o.f.e.refund(o.id)).status).toBe('success');
+  o.credit();
+  expect((await lateCreditPass()).losses).toBe(1);
+  expect((await t.db.select().from(riskEvents)).map((r) => r.kind)).toEqual(['float_loss']);
+  expect(sent.join()).toContain('after it refunded');
+  expect(o.f.state.fills).toEqual([]);
+}
+
+describe('F1 (move2 review): a paid top-up is never marked skipped', () => {
+  test('F1: a resumed pass past the pay gate keeps the paid op pending, and a late credit is a float loss', async () => {
+    const a = captureAlerts();
+    try {
+      const o = await liveOrder();
+      // Relay pays at once; izipay has not credited when the poll stops at deadline - 120 s
+      fillerDeps.sleep = async () => {
+        o.f.state.now += 100n;
+      };
+      expect(await fillOne(o.id)).toBe('not_credited');
+      expect(sends).toHaveLength(1);
+      // the next pass is past every pay gate: the paid invoice is resumed, never skipped, never paid again
+      await fillOne(o.id);
+      const [op] = await t.db.select().from(cardOperations);
+      expect(op?.status).toBe('pending');
+      expect(sends).toHaveLength(1);
+      await expectFloatLoss(o, a.sent);
+    } finally {
+      a.restore();
+      setAdapter(undefined);
+    }
+  });
+
+  test('F1: a Relay timeout after the send keeps the op pending (not skipped) and a late credit is a float loss', async () => {
+    const a = captureAlerts();
+    try {
+      const o = await liveOrder();
+      relayState = 'pending';
+      let clock = now;
+      payDeps.now = () => (clock += 30_000);
+      fillerDeps.sleep = async () => {
+        o.f.state.now += 100n;
+      };
+      expect(await fillOne(o.id)).toBe('not_credited');
+      expect(sends).toHaveLength(1);
+      const [op] = await t.db.select().from(cardOperations);
+      expect(op?.status).toBe('pending');
+      await expectFloatLoss(o, a.sent);
+    } finally {
+      a.restore();
+      setAdapter(undefined);
+    }
+  });
+
+  test('F1: lateCreditPass also scans a skipped op whose invoice was paid', async () => {
+    const a = captureAlerts();
+    try {
+      const o = await liveOrder();
+      const inv = tronInvoice({ payAmount: '18.65' });
+      await t.db.insert(cardOperations).values({
+        cardId: o.s.card.id,
+        accountId: o.s.accountId,
+        reloadOrderId: o.id,
+        kind: 'reload',
+        amount: '20000000',
+        status: 'skipped',
+        error: 'too_late_to_pay',
+        providerTxnId: 'ctopup_1',
+      });
+      await getRedis().set('reload:invoice:ctopup_1', JSON.stringify(inv));
+      await t.db.insert(kv).values({
+        key: payStateKey(inv.paymentId),
+        value: { status: 'sent', paymentId: inv.paymentId, requestId: REQUEST_ID, amountIn: '19700000' },
+      });
+      await expectFloatLoss(o, a.sent);
+    } finally {
+      a.restore();
+      setAdapter(undefined);
+    }
+  });
+
+  test('F1: a skipped op with no payment is never a float loss', async () => {
+    const o = await liveOrder();
+    await t.db.insert(cardOperations).values({
+      cardId: o.s.card.id,
+      accountId: o.s.accountId,
+      reloadOrderId: o.id,
+      kind: 'reload',
+      amount: '20000000',
+      status: 'skipped',
+      error: 'QUOTE_SHORT',
+      providerTxnId: 'ctopup_1',
+    });
+    await getRedis().set('reload:invoice:ctopup_1', JSON.stringify(tronInvoice()));
+    o.f.state.now += 1_000n;
+    await o.f.e.refund(o.id);
+    o.credit();
+    expect((await lateCreditPass()).losses).toBe(0);
     setAdapter(undefined);
   });
 });

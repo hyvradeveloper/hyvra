@@ -152,6 +152,14 @@ export async function payerReady(
   return balance >= budgetMicros ? { ok: true } : { ok: false, reason: 'PAYER_LOW' };
 }
 
+/** F1: a payment in these states reached the chain (or may have): its order is never skipped, only pending. */
+export const SENT_PAY_STATES: readonly PayState['status'][] = ['sending', 'sent', 'success'];
+
+/** The stored Relay payment state of an izipay invoice, or null when nothing was ever sent for it. */
+export async function payStateOf(paymentId: string): Promise<PayState | null> {
+  return readState(paymentId);
+}
+
 async function readState(paymentId: string): Promise<PayState | null> {
   const [row] = await db
     .select()

@@ -1,4 +1,4 @@
-import { and, eq, getTableColumns, inArray } from 'drizzle-orm';
+import { and, eq, getTableColumns, gt, inArray, isNotNull } from 'drizzle-orm';
 import { getAddress, type Hex, keccak256, toHex } from 'viem';
 import { config } from '../../config';
 import { db } from '../../db/client';
@@ -11,7 +11,7 @@ import { supplierFeeOf } from '../cards/fees';
 import { liveWritesBlocked, mockInProduction } from '../cards/settings';
 import { allowFill } from '../risk';
 import { type Escrow, type EscrowOrder, escrow, FILLED, OPEN, REFUNDED } from './escrow';
-import { PayError, payerReady, payInvoice } from './invoicePay';
+import { PayError, payDeps, payerReady, payInvoice, payStateOf, SENT_PAY_STATES } from './invoicePay';
 import { planForOrder } from './plan';
 
 const invoiceKey = (providerRef: string) => `reload:invoice:${providerRef}`;
@@ -28,15 +28,28 @@ async function payTopup(
   opId: string,
 ) {
   const leftMs = Number(order.deadline - fillerDeps.stopBeforeSec - now) * 1000;
-  // never start paying an invoice the order could refund under (a late payment would be a settlement loss)
-  if (leftMs < 60_000) return skip(orderId, 'too_late_to_pay', opId);
+  // never start paying an invoice the order could refund under (a late payment would be a settlement loss); an invoice
+  // already paid (or maybe paid) is only resumed, never refused: its op must stay visible to lateCreditPass (F1)
+  if (!(await paymentSent(invoice.paymentId)) && leftMs < 60_000)
+    return skip(orderId, 'too_late_to_pay', opId);
   try {
-    await payInvoice(invoice, order.amount, { untilMs: Date.now() + leftMs });
+    await payInvoice(invoice, order.amount, { untilMs: payDeps.now() + Math.max(leftMs, 0) });
     return null;
   } catch (err) {
-    if (err instanceof PayError) return skip(orderId, err.code, opId);
-    throw err;
+    if (!(err instanceof PayError)) throw err;
+    // F1: once the payment was sent the op is never skipped: keep polling izipay, then stay pending (late credit check)
+    if (await paymentSent(invoice.paymentId)) {
+      await setOp(opId, { status: 'pending', error: err.code });
+      return null;
+    }
+    return skip(orderId, err.code, opId);
   }
+}
+
+/** F1: true once a Relay payment for this invoice reached the chain, or may have. */
+async function paymentSent(paymentId: string): Promise<boolean> {
+  const st = await payStateOf(paymentId);
+  return st !== null && SENT_PAY_STATES.includes(st.status);
 }
 
 // The only path that spends settlement money (todo 11 "Filler sequence"). Every step re-reads the chain first, so a crash
@@ -268,6 +281,29 @@ export async function lateCreditPass(): Promise<{ losses: number }> {
     .from(cardOperations)
     .where(and(eq(cardOperations.kind, 'reload'), inArray(cardOperations.status, ['pending', 'credited'])))
     .limit(100);
+  // F1: a skipped op whose invoice was nevertheless paid (an older build skipped after the send) is pending again
+  const skipped = await db
+    .select(opCols)
+    .from(cardOperations)
+    .where(
+      and(
+        eq(cardOperations.kind, 'reload'),
+        eq(cardOperations.status, 'skipped'),
+        isNotNull(cardOperations.providerTxnId),
+        gt(cardOperations.updatedAt, new Date(Date.now() - 8 * 86_400_000)),
+      ),
+    )
+    .limit(100);
+  for (const op of skipped) {
+    try {
+      const raw = op.providerTxnId ? await getRedis().get(invoiceKey(op.providerTxnId)) : null;
+      if (!raw || !(await paymentSent((JSON.parse(raw) as StoredInvoice).paymentId))) continue;
+      await setOp(op.id, { status: 'pending' });
+      rows.push({ ...op, status: 'pending' });
+    } catch (err) {
+      logger.warn({ opId: op.id, err: (err as Error).message }, 'reload: skipped op payment check failed');
+    }
+  }
   let losses = 0;
   for (const op of rows) {
     try {
