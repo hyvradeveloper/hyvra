@@ -1,7 +1,7 @@
-import { and, eq, gte, lt, ne, sql } from 'drizzle-orm';
+import { and, eq, gte, lt, ne, notInArray, sql } from 'drizzle-orm';
 import { config } from '../../config';
 import { db } from '../../db/client';
-import { accounts, reloadOrders } from '../../db/schema';
+import { accounts, cardPayments, reloadOrders } from '../../db/schema';
 
 /** An order's deadline is its open time plus the 15 minute window (reload/quote.ts DEADLINE_SEC). */
 const ORDER_WINDOW_SEC = 900;
@@ -29,7 +29,23 @@ async function usedToday(now: Date, accountId?: string): Promise<bigint> {
         accountId ? eq(reloadOrders.accountId, accountId) : undefined,
       ),
     );
-  return BigInt((r?.n ?? '0').split('.')[0] as string);
+  // issue fee design 4: direct top-ups (paid from the account through Relay) opened today count, except those that
+  // moved nothing (expired) or came back (refunded)
+  const dayFrom = utcDayStart(now);
+  const [d] = await db
+    .select({ n: sql<string>`coalesce(sum(${cardPayments.amount}), 0)` })
+    .from(cardPayments)
+    .where(
+      and(
+        eq(cardPayments.kind, 'topup'),
+        gte(cardPayments.createdAt, dayFrom),
+        lt(cardPayments.createdAt, new Date(dayFrom.getTime() + 86_400_000)),
+        notInArray(cardPayments.status, ['expired', 'refunded']),
+        accountId ? eq(cardPayments.accountId, accountId) : undefined,
+      ),
+    );
+  const whole = (v: string | undefined) => BigInt((v ?? '0').split('.')[0] as string);
+  return whole(r?.n) + whole(d?.n);
 }
 
 export type VelocityResult =

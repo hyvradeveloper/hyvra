@@ -4,6 +4,7 @@ import {
   type Address,
   decodeEventLog,
   decodeFunctionData,
+  encodeFunctionData,
   erc20Abi,
   getAddress,
   type Hex,
@@ -12,8 +13,9 @@ import {
 } from 'viem';
 import { entryPoint07Abi } from 'viem/account-abstraction';
 import { db } from '../../db/client';
-import { accounts, cardPayments, cardPayOps } from '../../db/schema';
+import { accounts, cardPayments, cardPayOps, cards } from '../../db/schema';
 import { sendAlert } from '../../lib/alerts';
+import { requireAddress } from '../../lib/contracts';
 import { AppError } from '../../lib/errors';
 import { logger } from '../../lib/logger';
 import { getRedis } from '../../lib/redis';
@@ -39,10 +41,12 @@ import { finishIssue } from './service';
 import {
   assertWritesAllowed,
   cardSettings,
+  FROZEN_MESSAGE,
   mockInProduction,
   sandboxInProduction,
   unavailable,
 } from './settings';
+import { feeCreditOf, relayTopupCap } from './topup';
 
 // Issue fee design 3 steps 5-7: the user's own account pays an izipay invoice through Relay in one user operation
 // (USDC.approve to the Relay depository, then depositErc20 from the account). The server builds and records it; the
@@ -66,6 +70,8 @@ export const cardPayDeps = {
   quote: quoteInvoicePay,
   relayStatus: (requestId: string): Promise<RelayRequestState> => relayRequestStatus(requestId),
   prepare: prepareUserOp,
+  /** FeeSplitter (the Hyvra fee on a direct top-up goes there and nowhere else). */
+  splitter: (): Address => requireAddress('splitter'),
   receipt: (hash: Hex) => currentBundler().receipt(hash),
   /** The account's EntryPoint nonce (key 0) at a block, and that block. */
   async nonceAt(sender: Address): Promise<{ nonce: bigint; block: bigint }> {
@@ -171,15 +177,20 @@ export async function settleBuilds(
   const ops = await db.select().from(cardPayOps).where(eq(cardPayOps.paymentId, row.id));
   let landed = false;
   let unresolved = false;
+  let feePaid = 0n;
   for (const op of ops) {
     const st = await settleBuild(op, sender);
-    if (st === 'landed') landed = true;
+    if (st === 'landed') {
+      landed = true;
+      // the fee transfer is a call of the same operation: it landed with the deposit (design 4 fee credit)
+      feePaid += BigInt(op.fee);
+    }
     if (st === 'unresolved') unresolved = true;
   }
   if (landed)
     await db
       .update(cardPayments)
-      .set({ status: 'deposited', updatedAt: new Date(cardPayDeps.now()) })
+      .set({ status: 'deposited', feePaid: feePaid.toString(), updatedAt: new Date(cardPayDeps.now()) })
       .where(and(eq(cardPayments.id, row.id), eq(cardPayments.status, 'invoiced')));
   return { landed, unresolved };
 }
@@ -226,16 +237,40 @@ export type CardPayBuild = {
   challenge: string;
   sponsored: boolean;
   notice: { code: string; message: string } | null;
-  /** The built operation's own numbers (USD / USDC micros): izipay fee, Relay fee, total sent. */
-  lines: { issueFee: string; relayFee: string; total: string };
+  /**
+   * The built operation's own numbers (USD / USDC micros). Issue: izipay fee, Relay fee, total sent. Top-up: the
+   * amount izipay invoiced, the Relay fee, the Hyvra fee sent to FeeSplitter, and the total sent.
+   */
+  lines: { issueFee?: string; topupAmount?: string; hyvraFee?: string; relayFee: string; total: string };
   invoiceExpiresAt: string;
 };
+
+/** Design 4 fee credit: the fee due on this top-up less the account's credit (CARD_DIRECT_FEE_ENABLED off: 0). */
+async function feeToPay(row: PayRow): Promise<bigint> {
+  if (!cardSettings.directFeeEnabled) return 0n;
+  const due = BigInt(row.feeDue);
+  if (due <= 0n) return 0n;
+  const credit = await feeCreditOf(row.accountId);
+  return due > credit ? due - credit : 0n;
+}
+
+/**
+ * Design 4 step 3: the most Relay may take in for a top-up of A: the smaller of A + RELAY_TOPUP_MAX_FEE_MICROS +
+ * RELAY_TOPUP_MAX_FEE_BPS of A, and what the user agreed to (max total, headroom included) less the fee call.
+ */
+function topupMaxIn(row: PayRow, fee: bigint): bigint {
+  const amount = BigInt(row.amount);
+  const cap = amount + relayTopupCap(amount);
+  const agreed = BigInt(row.maxTotal ?? 0) - fee;
+  return agreed < cap ? agreed : cap;
+}
 
 /** card.payBuild: the one user operation that pays the account's own invoice (design 3 step 5). */
 export async function buildCardPay(accountId: string, paymentId: string): Promise<CardPayBuild> {
   const [row] = await db.select().from(cardPayments).where(eq(cardPayments.id, paymentId));
   if (!row || row.accountId !== accountId) throw new AppError('NOT_FOUND', 'Payment not found.', 404);
-  if (row.kind !== 'issue') throw new AppError('VALIDATION', 'Not a card issue payment.');
+  if (row.kind !== 'issue' && row.kind !== 'topup') throw new AppError('VALIDATION', 'Not a card payment.');
+  const topup = row.kind === 'topup';
   if (row.status !== 'invoiced')
     throw new AppError('CONFLICT', 'This payment is not waiting for you to pay.', 409);
   const now = cardPayDeps.now();
@@ -248,7 +283,13 @@ export async function buildCardPay(accountId: string, paymentId: string): Promis
   if (!acct) throw new AppError('NOT_FOUND', 'Account not found.', 404);
   if (acct.frozen) throw new AppError('FORBIDDEN', 'This account is frozen.', 403);
   const program = await getProgramState();
-  if (program.ordersPaused || program.active === 'paused')
+  if (topup) {
+    if (program.active === 'paused')
+      throw new AppError('UPSTREAM_UNAVAILABLE', 'Reloads are paused. Please try again later.', 503);
+    const [card] = row.cardId ? await db.select().from(cards).where(eq(cards.id, row.cardId)) : [];
+    if (!card || card.accountId !== accountId) throw new AppError('NOT_FOUND', 'Payment not found.', 404);
+    if (card.status === 'frozen') throw new AppError('CONFLICT', `${FROZEN_MESSAGE}.`, 409);
+  } else if (program.ordersPaused || program.active === 'paused')
     throw new AppError('UPSTREAM_UNAVAILABLE', 'New cards are paused. Please try again later.', 503);
   const sender = getAddress(acct.address);
 
@@ -272,6 +313,9 @@ export async function buildCardPay(accountId: string, paymentId: string): Promis
       logger.warn({ err: (err as Error).message }, 'card pay: quote failed');
       throw new AppError('UPSTREAM_UNAVAILABLE', 'Relay is not answering. Try again in a moment.', 503);
     }
+    // design 4 step 3: the top-up fee call pays the fee due less the account's fee credit
+    const fee = topup ? await feeToPay(row) : 0n;
+    const maxInMicros = topup ? topupMaxIn(row, fee) : owed + cardSettings.relayIssueMaxFeeMicros;
     let amountIn: bigint;
     try {
       amountIn = assertInvoiceQuoteIsSafe(q, {
@@ -279,7 +323,7 @@ export async function buildCardPay(accountId: string, paymentId: string): Promis
         recipient: row.payAddress,
         network,
         outUnits,
-        maxInMicros: owed + cardSettings.relayIssueMaxFeeMicros,
+        maxInMicros,
       });
     } catch (err) {
       logger.warn({ err: (err as Error).message }, 'card pay: quote refused');
@@ -287,8 +331,25 @@ export async function buildCardPay(accountId: string, paymentId: string): Promis
     }
     const requestId = quoteRequestId(q);
     if (!requestId) throw unavailable();
-    const calls = quoteTxs(q);
-    assertPayCalls(calls, sender, amountIn);
+    const quoted = quoteTxs(q);
+    assertPayCalls(quoted, sender, amountIn);
+    if (topup && amountIn + fee > BigInt(row.maxTotal ?? 0))
+      throw new AppError('CONFLICT', 'The price changed. Get a new quote.', 409);
+    const calls =
+      fee > 0n
+        ? [
+            ...quoted,
+            {
+              to: getAddress(relaySettings.usdc),
+              data: encodeFunctionData({
+                abi: erc20Abi,
+                functionName: 'transfer',
+                args: [cardPayDeps.splitter(), fee],
+              }),
+              value: 0n,
+            },
+          ]
+        : quoted;
     const built = await cardPayDeps.prepare(accountId, calls, { purpose: 'card_pay' });
     // recorded before the answer leaves: the worker can always settle a build the user may sign
     await db.insert(cardPayOps).values({
@@ -297,6 +358,7 @@ export async function buildCardPay(accountId: string, paymentId: string): Promis
       nonce: built.userOp.nonce.toString(),
       relayRequestId: requestId,
       amountIn: amountIn.toString(),
+      fee: fee.toString(),
     });
     const userOp = Object.fromEntries(
       Object.entries(built.userOp).map(([k, v]) => [k, typeof v === 'bigint' ? v.toString() : v]),
@@ -308,11 +370,18 @@ export async function buildCardPay(accountId: string, paymentId: string): Promis
       challenge: built.challenge,
       sponsored: built.sponsored,
       notice: built.notice ?? null,
-      lines: {
-        issueFee: owed.toString(),
-        relayFee: (amountIn > owed ? amountIn - owed : 0n).toString(),
-        total: amountIn.toString(),
-      },
+      lines: topup
+        ? {
+            topupAmount: owed.toString(),
+            hyvraFee: fee.toString(),
+            relayFee: (amountIn > owed ? amountIn - owed : 0n).toString(),
+            total: (amountIn + fee).toString(),
+          }
+        : {
+            issueFee: owed.toString(),
+            relayFee: (amountIn > owed ? amountIn - owed : 0n).toString(),
+            total: amountIn.toString(),
+          },
       invoiceExpiresAt: row.invoiceExpiresAt.toISOString(),
     };
   } finally {
@@ -413,6 +482,28 @@ export async function advancePayment(row: PayRow): Promise<PayRow['status']> {
     }
     if (graceOver) {
       await move(row, toReview('deposited', 'relay past the grace time'));
+      return 'review';
+    }
+    return row.status;
+  }
+  if (row.status === 'processing' && row.kind === 'topup' && row.izipayTopupId) {
+    // design 4 step 5: izipay credited ends the top-up; rejected after payment goes to review
+    const st = await adapter().reloadStatus(row.izipayTopupId);
+    if (st === 'credited') {
+      const doneAt = new Date(now);
+      const moved = await db
+        .update(cardPayments)
+        .set({ status: 'done', doneAt, updatedAt: doneAt })
+        .where(and(eq(cardPayments.id, row.id), eq(cardPayments.status, 'processing')))
+        .returning({ id: cardPayments.id });
+      return moved.length ? 'done' : row.status;
+    }
+    if (st === 'rejected') {
+      await move(row, toReview('processing', 'izipay rejected the top-up after payment'));
+      return 'review';
+    }
+    if (graceOver) {
+      await move(row, toReview('processing', 'izipay past the grace time'));
       return 'review';
     }
     return row.status;

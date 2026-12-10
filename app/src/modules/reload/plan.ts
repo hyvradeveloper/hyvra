@@ -27,13 +27,21 @@ const PROBE_USER = '0x000000000000000000000000000000000000dEaD';
 
 export const planDeps = { quote: quoteInvoicePay };
 
-/** Live Relay fee (micros of USDC in above the output) to deliver `outMicros` USD of USDT on `network`. */
-async function liveRelayFee(network: InvoiceNetwork, outMicros: bigint): Promise<bigint> {
+/**
+ * Live Relay fee (micros of USDC in above the output) to deliver `outMicros` USD of USDT on `network`, quoted for
+ * `user` (issue fee design 4: a direct payment quotes with the paying account; with none, the settlement payer or a
+ * probe address).
+ */
+async function liveRelayFee(
+  network: InvoiceNetwork,
+  outMicros: bigint,
+  user: string | null = null,
+): Promise<bigint> {
   const outUnits = outMicros * 10n ** BigInt(INVOICE_DEST[network].decimals - 6);
   let amountIn: bigint;
   try {
     const q = await planDeps.quote({
-      user: payDeps.payerAddress() ?? getAddress(PROBE_USER),
+      user: user ? getAddress(user) : (payDeps.payerAddress() ?? getAddress(PROBE_USER)),
       recipient: PROBE_RECIPIENT[network],
       network,
       outUnits,
@@ -60,11 +68,20 @@ export async function reloadPlan(amountMicros: bigint): Promise<ReloadPlan> {
   return { amountMicros, topupMicros: floorCents(amountMicros - relayFeeMicros), relayFeeMicros };
 }
 
-/** Card issue price: izipay's issue fee plus the live Relay fee to pay its BSC invoice. */
-export async function issuePlan(): Promise<IssuePlan> {
+/** Card issue price: izipay's issue fee plus the live Relay fee to pay its BSC invoice (quoted for `user`). */
+export async function issuePlan(user: string | null = null): Promise<IssuePlan> {
   const issueFeeMicros = cardSettings.issueFeeMicros;
-  const relayFeeMicros = noRelay() ? 0n : ceilCents(await liveRelayFee('bsc', issueFeeMicros));
+  const relayFeeMicros = noRelay() ? 0n : ceilCents(await liveRelayFee('bsc', issueFeeMicros, user));
   return { issueFeeMicros, relayFeeMicros, totalMicros: issueFeeMicros + relayFeeMicros };
+}
+
+/**
+ * Issue fee design 4: the Relay fee line of a direct top-up of `amountMicros` (USD izipay invoices), quoted live with
+ * the paying account as `user`, rounded up to the cent. Zero in mock and sandbox.
+ */
+export async function topupRelayFee(user: string, amountMicros: bigint): Promise<bigint> {
+  if (noRelay()) return 0n;
+  return ceilCents(await liveRelayFee(topupInvoiceNetwork(), amountMicros, user));
 }
 
 const planKey = (account: string, amount: bigint) =>

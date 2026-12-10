@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { setupTestDb, type TestDb } from '../../../test/db-setup';
-import { reloadOrders } from '../../db/schema';
+import { cardPayments, reloadOrders } from '../../db/schema';
 import { closeRedis } from '../../lib/redis';
+import { seedCard } from '../cards/testkit';
 import { allowReload } from './index';
 import { makeAccount } from './testkit';
 import { checkVelocity, velocitySettings } from './velocity';
@@ -80,5 +81,57 @@ describe('velocity', () => {
       deadline: new Date(Date.now() - 2 * 86_400_000),
     });
     expect(await checkVelocity(b.id, 100_000_000n)).toMatchObject({ ok: true });
+  });
+
+  test('direct top-ups count toward the day caps and refunded ones do not', async () => {
+    const a = await makeAccount(t.db, 4, { ageDays: 1 });
+    const { card } = await seedCard(t.db, { accountId: a.id });
+    let n = 0;
+    const topup = (amount: bigint, status: string, createdAt = new Date()) =>
+      t.db.insert(cardPayments).values({
+        accountId: a.id,
+        cardId: card.id,
+        kind: 'topup',
+        status,
+        amount: amount.toString(),
+        network: 'tron',
+        paymentId: `pay_v${++n}`,
+        payAddress: 'TKzxdSv2FZKQrEqkKVgp5DcwEXBEKMg2Ax',
+        payAmount: '1',
+        invoiceExpiresAt: new Date(Date.now() + 600_000),
+        createdAt,
+      });
+    await topup(100_000_000n, 'done');
+    await topup(50_000_000n, 'invoiced');
+    await topup(40_000_000n, 'done'); // one open top-up per card: the rest are closed
+    // refunded and expired top-ups moved nothing: they free their amount
+    await topup(90_000_000n, 'refunded');
+    await topup(90_000_000n, 'expired');
+    // yesterday's does not count today
+    await topup(90_000_000n, 'done', new Date(Date.now() - 2 * 86_400_000));
+    // an issue payment is not a top-up
+    await t.db.insert(cardPayments).values({
+      accountId: a.id,
+      kind: 'issue',
+      status: 'done',
+      amount: '10000000',
+      network: 'bsc',
+      paymentId: 'pay_issue',
+      payAddress: '0x1234567890abcdef1234567890abcdef12345678',
+      payAmount: '10',
+      invoiceExpiresAt: new Date(Date.now() + 600_000),
+    });
+    await order(a.id, 20_000_000n);
+    // 250 - 100 - 50 - 40 - 20 = 40 left
+    expect(await checkVelocity(a.id, 40_000_000n)).toMatchObject({ ok: true });
+    expect(await checkVelocity(a.id, 40_000_001n)).toEqual({
+      ok: false,
+      reason: 'velocity_day',
+      left: 40_000_000n,
+    });
+    // the global cap counts them too
+    velocitySettings.globalDayMicros = 250_000_000n;
+    const old = await makeAccount(t.db, 5, { ageDays: 30 });
+    expect(await checkVelocity(old.id, 40_000_001n)).toMatchObject({ ok: false, reason: 'velocity_global' });
   });
 });
