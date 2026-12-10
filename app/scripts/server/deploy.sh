@@ -283,13 +283,39 @@ chmod -R go-w,a+rX "$R"
 bun_install() { (cd "$R/app" && capped ${AS_HYVRA[@]+"${AS_HYVRA[@]}"} env HOME=/opt/hyvra/home PATH="$(dirname "$BUN"):/usr/bin:/bin" "$BUN" install --frozen-lockfile --production --ignore-scripts); }
 log "bun install --frozen-lockfile --production (MemoryMax ${HYVRA_BUILD_MEMORY_MAX:-1200M})"
 retry "bun install" bun_install || die "bun install failed (tried 3 times)"
+# F16: env_exec <sha> <role> <file>... -- <command...>: runs the command with only PATH, HOME, the files' KEY=VALUE lines
+# (systemd EnvironmentFile= rules: blank and #/; lines skipped, whitespace around the value trimmed, one pair of
+# matching outer quotes removed, nothing expanded or executed; a later file wins), APP_VERSION and ROLE.
+ENV_EXEC='
+import os, re, sys
+a = sys.argv[1:]
+sep = a.index("--")
+sha, role, files, cmd = a[0], a[1], a[2:sep], a[sep + 1:]
+env = {"PATH": os.environ["PATH"], "HOME": "/tmp"}
+for f in files:
+    with open(f, encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line or line[0] in "#;" or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k, v = k.strip(), v.strip()
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k):
+                continue
+            if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"\x27":
+                v = v[1:-1]
+            env[k] = v
+env["APP_VERSION"], env["ROLE"] = sha, role
+os.execvpe(cmd[0], cmd, env)
+'
 for role in api worker migrate; do
   # each role gets the env files of its unit (migrate: no worker.env, dr3-I1); root reads only root-owned files
   # (/etc/hyvra), APP_VERSION is set from the sha (release.env in the build user's tree is never sourced by root)
   files=("$ETC/db.env" "$ETC/api.env"); [[ "$role" != worker ]] || files+=("$ETC/worker.env")
   [[ -f "$ETC/rehearsal.env" ]] && files+=("$ETC/rehearsal.env")
-  (cd "$R/app" && env -i PATH="$(dirname "$BUN"):/usr/sbin:/usr/bin:/sbin:/bin" HOME=/tmp bash -c 'n="$1"; shift; set -a; for ((i = 0; i < n; i++)); do . "$1"; shift; done; APP_VERSION='"$SHA"'; ROLE='"$role"'; set +a; exec "$@" -e "const { loadConfig } = await import(\"./src/config.ts\"); loadConfig(process.env);"' \
-    _ "${#files[@]}" "${files[@]}" ${AS_API[@]+"${AS_API[@]}"} "$BUN") >/dev/null \
+  # F16: the files are PARSED the way systemd's EnvironmentFile= reads them (never sourced by root's shell)
+  (cd "$R/app" && env -i PATH="$(dirname "$BUN"):/usr/sbin:/usr/bin:/sbin:/bin" HOME=/tmp python3 -I -c "$ENV_EXEC" \
+    "$SHA" "$role" "${files[@]}" -- ${AS_API[@]+"${AS_API[@]}"} "$BUN" -e 'const { loadConfig } = await import("./src/config.ts"); loadConfig(process.env);') >/dev/null \
     || die "the $role environment does not load through src/config.ts (names above)"
 done
 log "config ok for api, worker and migrate"

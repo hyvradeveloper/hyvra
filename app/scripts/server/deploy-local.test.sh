@@ -53,7 +53,7 @@ cat >"$P/opt/hyvra/bin/bun" <<'EOF'
 FAKE="$(cd "$(dirname "$0")/../../../.." && pwd)"   # deploy.sh runs the config check under env -i
 case "$1" in
   install) [[ -e "$FAKE/bun_fail" ]] && exit 1; mkdir -p node_modules/hono; echo '{}' >node_modules/hono/package.json ;;
-  -e) [[ -e "$FAKE/config_fail" ]] && { echo "Invalid backend configuration: PIMLICO_API_KEY" >&2; exit 1; }; exit 0 ;;
+  -e) env >"$FAKE/config_env.${ROLE:-none}"; [[ -e "$FAKE/config_fail" ]] && { echo "Invalid backend configuration: PIMLICO_API_KEY" >&2; exit 1; }; exit 0 ;;
   --version) echo 1.4.5 ;;
 esac
 EOF
@@ -140,6 +140,24 @@ dep "$SX"; rc=$?
 check "F28: an owner line this release no longer reads is named but does not block" '[[ $rc == 0 && "$(cur)" == "$SX" ]] && grep -q "no longer read.*FLOAT_PAYER_ADDRESS" "$T/out"'
 cp "$T/api.env.full" "$P/etc/hyvra/api.env"
 S2="$SX"   # the live release the failure tests below go back to
+
+# ---- F16: the config check gets the env files' values the way systemd reads them; root never sources them
+cp "$P/etc/hyvra/api.env" "$T/api.env.full"
+cat >>"$P/etc/hyvra/api.env" <<EOF2
+ALERT_WEBHOOK_URL=https://x/y?wait=true&thread=5
+ADMIN_ADDRESSES=0xabc, 0xdef
+IZIPAY_API_SECRET=ab\$cd#e
+TELEGRAM_OPS_CHAT_ID=\$(touch $T/pwned)
+LOG_LEVEL="warn"
+EOF2
+SV="$(newsha env-values)"; sleep 1
+dep "$SV"; rc=$?
+E="$T/config_env.api"
+check "F16: values reach the config check literally (no expansion, no word splitting, quotes stripped)" '[[ $rc == 0 ]] && grep -qx "ALERT_WEBHOOK_URL=https://x/y?wait=true&thread=5" "$E" && grep -qx "ADMIN_ADDRESSES=0xabc, 0xdef" "$E" && grep -qxF "IZIPAY_API_SECRET=ab\$cd#e" "$E" && grep -qx "LOG_LEVEL=warn" "$E"'
+check "F16: a command in a value is never run" '[[ ! -e "$T/pwned" ]] && grep -qF "TELEGRAM_OPS_CHAT_ID=\$(touch" "$E"'
+check "F16: deploy.sh never sources an env file" '! grep -nE "(^|[;&|[:space:]])(\\.|source) +\"?\\\$(1|file|f|ETC)" "$DEPLOY" && ! grep -q "set -a" "$DEPLOY"'
+cp "$T/api.env.full" "$P/etc/hyvra/api.env"
+S2="$SV"
 
 # ---- failures after the switch go back to the previous release
 S3="$(newsha three)"; sleep 1
