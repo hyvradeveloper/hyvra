@@ -1,11 +1,9 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { pageText } from "./fixtures/copy";
-import { dbValue, fund, providerCardId, rewardRun, setSupplierBalance, supplier, supplierCard, warp } from "./fixtures/fork";
+import { autoreloadOn, dbValue, fund, providerCardId, rewardRun, setSupplierBalance, supplier, supplierCard, warp } from "./fixtures/fork";
 import { injectWallet, walletAccount } from "./fixtures/wallet";
 import { expect, test, type Session } from "./fixtures/site";
-
-const usdc = (micros: string | bigint) => Number(BigInt(micros)) / 1e6;
 
 async function getCard(s: Session): Promise<void> {
   await s.openTab("Virtual card");
@@ -13,17 +11,23 @@ async function getCard(s: Session): Promise<void> {
   await expect(s.page.getByRole("button", { name: "Freeze card" })).toBeVisible();
 }
 
-/** Reload through the real page: quote, sign, then returns the quote lines. */
-async function reload(s: Session, amount: string): Promise<{ amount: number; fee: number; total: number }> {
+const amountIn = (line: string) => Number(/([\d,]+\.\d+)/.exec(line)?.[1]?.replace(/,/g, "") ?? Number.NaN);
+
+/**
+ * Direct top-up through the real page (issue fee: the escrow reload form is gone): quote, confirm, then returns the
+ * quote's lines. Mock supplier (the fork's IZIPAY_MODE=mock): no invoice, nothing to pay; izipay credits the card at
+ * once and card.payment follows it to done. A live izipay top-up adds the PayStep (lines, one passkey prompt).
+ */
+async function topup(s: Session, amount: string): Promise<{ onCard: number; total: number }> {
   const p = s.panel("Reload your card");
-  await p.getByLabel("Amount · USDC").fill(amount);
+  await p.getByLabel("Amount · USD").fill(amount);
   await p.getByRole("button", { name: "Get a quote" }).click();
   const q = p.locator("[data-quote]");
   await expect(q).toBeVisible();
-  const lines = await q.locator(".detail-line strong").allInnerTexts();
-  const [a, f, t] = lines.map((l) => Number(l.replace(" USDC", "")));
+  const onCard = amountIn(await q.locator('[data-line="on-card"]').innerText());
+  const total = amountIn(await q.locator('[data-line="total"]').innerText());
   await p.getByRole("button", { name: "Confirm reload" }).click();
-  return { amount: a, fee: f, total: t };
+  return { onCard, total };
 }
 
 /** Fills the allocation picker. It re-reads the saved mix (rewards.getMix) when it loads and would overwrite early typing, so fill until the values hold. */
@@ -79,9 +83,10 @@ test("R2 fund-shows-routes", async ({ s }) => {
   await s.shot("funded-300");
 });
 
-const phase = (s: Session) => s.page.locator("[data-phase]");
+const phase = (s: Session) => s.page.locator("[data-pay-phase]");
+const micros = (usd: number) => BigInt(Math.round(usd * 1e6));
 
-test("R3 reload-filled", async ({ s }) => {
+test("R3 topup-direct", async ({ s }) => {
   await s.register();
   const acct = await s.account();
   fund(acct.address, 300);
@@ -89,25 +94,22 @@ test("R3 reload-filled", async ({ s }) => {
   const cardId = providerCardId(acct.address);
   const before = { acct: BigInt((await s.account()).usdc), card: BigInt(supplierCard(cardId).balance) };
   await s.shot("card");
-  const q = await reload(s, "100.00");
-  expect(q.amount).toBe(100);
-  expect(q.fee).toBeGreaterThan(0);
-  expect(q.total).toBeCloseTo(q.amount + q.fee, 6);
+  const q = await topup(s, "100.00");
+  expect(q.onCard).toBeGreaterThan(0);
+  expect(q.onCard).toBeLessThan(100);
+  expect(q.total).toBeGreaterThanOrEqual(100);
   await s.shot("quote-confirmed");
-  await expect(phase(s)).toHaveAttribute("data-phase", /pending|filled/, { timeout: 60_000 });
-  await s.shot("pending");
-  // money: the supplier card is credited by the filler and the account is debited by amount + fee, exactly the quote
-  await expect.poll(() => BigInt(supplierCard(cardId).balance) - before.card, { timeout: 120_000 }).toBe(BigInt(Math.round(q.amount * 1e6)));
-  const after = { acct: BigInt((await s.account()).usdc), card: BigInt(supplierCard(cardId).balance) };
-  expect(usdc(before.acct - after.acct)).toBeCloseTo(q.total, 6);
-  expect(usdc(after.card - before.card)).toBeCloseTo(q.amount, 6);
+  // money: the supplier card gets exactly the quoted on-card amount; the mock top-up has no invoice, so nothing leaves
+  // the account (a live top-up pays its invoice from the account through Relay: cards/pay.fork.test.ts)
+  await expect.poll(() => BigInt(supplierCard(cardId).balance) - before.card, { timeout: 120_000 }).toBe(micros(q.onCard));
+  expect(BigInt((await s.account()).usdc)).toBe(before.acct);
   await s.shot("money-moved");
-  // the page polls reload.status by orderRef (BACKLOG 71) and ends on Done
-  await expect(phase(s)).toHaveAttribute("data-phase", "filled", { timeout: 90_000 });
-  await s.shot("filled");
+  // the page follows card.payment and ends on done
+  await expect(phase(s)).toHaveAttribute("data-pay-phase", "done", { timeout: 90_000 });
+  await s.shot("done");
 });
 
-test("R4 reload-refunded @warp", async ({ s }) => {
+test("R4 topup-rejected", async ({ s }) => {
   await s.register();
   const acct = await s.account();
   fund(acct.address, 300);
@@ -115,18 +117,14 @@ test("R4 reload-refunded @warp", async ({ s }) => {
   const cardId = providerCardId(acct.address);
   supplier("fail", cardId);
   const start = BigInt((await s.account()).usdc);
-  const q = await reload(s, "20.00");
-  await expect(phase(s)).toHaveAttribute("data-phase", /pending|refunded/, { timeout: 60_000 });
-  await s.shot("pending");
-  await expect.poll(async () => BigInt((await s.account()).usdc), { timeout: 30_000 }).toBeLessThan(start);
-  expect(usdc(start - BigInt((await s.account()).usdc))).toBeCloseTo(q.total, 6);
-  await warp(15 * 60 + 1);
-  await expect.poll(async () => BigInt((await s.account()).usdc), { timeout: 150_000, intervals: [3000] }).toBe(start);
-  await s.shot("balance-restored");
+  await topup(s, "20.00");
+  // izipay rejects the top-up: the payment goes to review with a support id; nothing moved
+  await expect(phase(s)).toHaveAttribute("data-pay-phase", "review", { timeout: 60_000 });
+  await expect(s.page.locator("[data-support-id]")).toBeVisible();
+  await s.shot("review");
+  expect(BigInt((await s.account()).usdc)).toBe(start);
   expect(BigInt(supplierCard(cardId).balance)).toBe(0n);
   supplier("ok", cardId);
-  await expect(phase(s)).toHaveAttribute("data-phase", "refunded", { timeout: 90_000 });
-  await s.shot("refunded");
 });
 
 /** After "Get a quote": wait for a quote or a refusal; a quote is then confirmed so the build is refused too. */
@@ -135,7 +133,7 @@ async function settle(p: ReturnType<Session["panel"]>): Promise<void> {
   if (await p.locator("[data-quote]").isVisible()) await p.getByRole("button", { name: "Confirm reload" }).click();
 }
 
-const REFUSED = /status of 4\d\d .*\/trpc\/reload\.(quote|build)/;
+const REFUSED = /status of 4\d\d .*\/trpc\/card\.(topupQuote|topup)/;
 
 test("R5 reload-at-cap", async ({ s }) => {
   s.allowed.push(REFUSED);
@@ -144,13 +142,14 @@ test("R5 reload-at-cap", async ({ s }) => {
   fund(acct.address, 600);
   await getCard(s);
   const cardId = providerCardId(acct.address);
-  const q = await reload(s, "250.00");
-  expect(q.amount).toBe(250);
-  await expect(phase(s)).toHaveAttribute("data-phase", /pending|filled/, { timeout: 60_000 });
-  await expect.poll(() => BigInt(supplierCard(cardId).balance), { timeout: 120_000 }).toBe(250_000_000n);
+  const q = await topup(s, "250.00");
+  await expect(phase(s)).toHaveAttribute("data-pay-phase", "done", { timeout: 60_000 });
+  await expect.poll(() => BigInt(supplierCard(cardId).balance), { timeout: 120_000 }).toBe(micros(q.onCard));
   await s.shot("250-accepted");
+  // the 250 USDC account day cap counts direct top-ups: the next one is refused
+  await s.page.reload();
   const p = s.panel("Reload your card");
-  await p.getByLabel("Amount · USDC").fill("0.01");
+  await p.getByLabel("Amount · USD").fill("10.00");
   await p.getByRole("button", { name: "Get a quote" }).click();
   await settle(p);
   const alert = p.getByRole("alert");
@@ -171,7 +170,7 @@ test("R6 freeze", async ({ s }) => {
   await expect(s.page.getByText("Your card is frozen.")).toBeVisible();
   await s.shot("frozen");
   const p = s.panel("Reload your card");
-  await p.getByLabel("Amount · USDC").fill("10.00");
+  await p.getByLabel("Amount · USD").fill("10.00");
   await p.getByRole("button", { name: "Get a quote" }).click();
   await settle(p);
   await expect(p.getByRole("alert")).toContainText("Reloads are paused for this card.");  // the server's FROZEN_MESSAGE (the todo text "Unfreeze your card before reloading." exists nowhere in app or site)
@@ -201,6 +200,9 @@ test("R7 card-details", async ({ s }) => {
 });
 
 test("R8 auto-reload", async ({ s }) => {
+  // escrow and the keeper are auto-reload only, and auto-reload is off at launch (issue fee): run with
+  // AUTORELOAD_ENABLED=true in the fork env to cover it
+  test.skip(!autoreloadOn(), "auto-reload is off in the fork env (launch default)");
   await s.register();
   const acct = await s.account();
   fund(acct.address, 300);
@@ -354,8 +356,11 @@ test("R13 statement-csv", async ({ s }) => {
   fund(acct.address, 300);
   await getCard(s);
   const cardId = providerCardId(acct.address);
-  await reload(s, "20.00");
-  await expect.poll(() => BigInt(supplierCard(cardId).balance), { timeout: 120_000 }).toBe(20_000_000n);
+  const q = await topup(s, "20.00");
+  await expect.poll(() => BigInt(supplierCard(cardId).balance), { timeout: 120_000 }).toBe(micros(q.onCard));
+  // a mock top-up has no on-chain payment (no invoice): funding up to 350 (a second USDC transfer in) gives the table
+  // its second row
+  fund(acct.address, 350);
   await s.openTab("Activity");
   const rows = s.page.locator(".activity-table tbody tr");
   await expect(async () => {

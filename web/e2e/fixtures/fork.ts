@@ -85,3 +85,15 @@ export function rewardRun(address: string, spendUsdc: number): { epoch: number; 
 }
 
 export const dbValue = psql;
+
+/**
+ * Issue fee: escrow orders come only from auto-reload, off at launch. True when the fork env turns it on
+ * (AUTORELOAD_ENABLED=true in .fork/backend.env.fork); escrow and keeper cases run only then.
+ */
+export function autoreloadOn(): boolean {
+  try {
+    return /^AUTORELOAD_ENABLED=true$/m.test(readFileSync(path.join(ROOT, ".fork/backend.env.fork"), "utf8"));
+  } catch {
+    return false;
+  }
+}

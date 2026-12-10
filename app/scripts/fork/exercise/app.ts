@@ -5,6 +5,8 @@
  * the shipped indexer (runOnce) has applied the blocks. Worker jobs (filler, refunder, keeper, runner, delivery) are
  * called in-process with their shipped code; the worker itself is stopped for the run (exercise.ts).
  *
+ * Escrow rows are auto-reload only since the issue fee change: harness() turns manual escrow and auto-reload on in this
+ * process (both are off at launch).
  * Cards run in IZIPAY_MODE=mock from the fork env (the launch mode until BACKLOG 7, runbooks/11): the live provider
  * reaches the fork's izipay mock since BACKLOG 55, but every live fill refunds by design (reload/float.ts).
  * - BACKLOG 51: the API's bundler is Alto without a paymaster on the fork, so this process points the account service
@@ -44,6 +46,17 @@ export async function harness(c: Ctx) {
   sessionOpDeps.rpc = (async (method: string, params: unknown[]) =>
     rpc(sponsorUrl, method, params, 1)) as never;
   sessionOpDeps.client = (() => c.client) as never;
+  // issue fee: manual escrow reloads are off at launch (reload.build answers 409; top-ups are paid directly) and so is
+  // auto-reload. These rows exercise the escrow engine auto-reload uses, so this process turns both on in-process
+  // (the running API keeps the launch defaults; its reads are unaffected).
+  const { reloadRouteSettings } = await import('../../../src/modules/reload/router');
+  const { reloadGateDeps } = await import('../../../src/modules/accounts/reloadGate');
+  const { autoreloadSettings } = await import('../../../src/modules/autoreload/router');
+  reloadRouteSettings.manualEscrow = () => true;
+  reloadGateDeps.autoreloadEnabled = () => true;
+  autoreloadSettings.enabled = () => true;
+  const { keeperDeps } = await import('../../../src/modules/autoreload/keeper');
+  keeperDeps.enabled = () => true;
   const testing = await import('../../../src/api/testing');
   const app = testing.testApp();
   const origin = (process.env.CORS_ORIGINS ?? '').split(',')[0] || testing.ORIGIN;

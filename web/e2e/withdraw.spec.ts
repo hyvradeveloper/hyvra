@@ -1,12 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { fund, providerCardId, rewardRun, supplier, warp } from "./fixtures/fork";
+import { autoreloadOn, fund, providerCardId, rewardRun, setSupplierBalance, supplier, warp } from "./fixtures/fork";
 import { expect, test, type Session } from "./fixtures/site";
 
 /**
  * Todo 23 R10/R11: the static withdraw page on the fork. A FRESH account (new virtual authenticator) registers, is
- * funded, earns a reward leaf and opens a reload that is never filled; then the API and the worker are STOPPED
+ * funded, earns a reward leaf and (auto-reload only, see below) has an escrow reload that is never filled; then the API
+ * and the worker are STOPPED
  * (SIGSTOP by their recorded PIDs, never a pattern) and the page alone claims the leaf, refunds the order (sponsored
  * gas) and sends all USDC out paying its own gas in HYPE (R11: sponsor off). Every UserOp is signed by the passkey.
  *   FORK_PORTS=lane-23c (ports exported) bunx playwright test e2e/withdraw.spec.ts --project desktop
@@ -61,17 +62,25 @@ test("R10 withdraw with the servers off, R11 own gas", async ({ s }) => {
   // a leaf: the shipped reward run over a seeded purchase (scripts/fork/web-reward-run.ts), published after the veto window
   const run = rewardRun(acct.address, 400);
   expect(run.last).toBeTruthy();
-  // a reload that is never filled: the worker (filler) is paused, the order stays Open past its 15 min deadline
-  const pids = readFileSync(path.join(ROOT, ".fork/pids"), "utf8").split("\n").map((l) => l.trim().split(/\s+/));
-  const worker = Number(pids.filter((p) => p[0] === "worker").at(-1)?.[1]);
-  process.kill(worker, "SIGSTOP");
-  supplier("fail", providerCardId(acct.address));
-  const p = s.panel("Reload your card");
-  await p.getByLabel("Amount · USDC").fill("20.00");
-  await p.getByRole("button", { name: "Get a quote" }).click();
-  await expect(p.locator("[data-quote]")).toBeVisible();
-  await p.getByRole("button", { name: "Confirm reload" }).click();
-  await expect.poll(async () => usdcOf(acct.address), { timeout: 120_000 }).toBeLessThan(300_000_000n);
+  // issue fee: manual top-ups are paid directly (no escrow order); an escrow order comes only from auto-reload, off at
+  // launch. With AUTORELOAD_ENABLED=true in the fork env the keeper opens one under the floor, the supplier rejects it
+  // and the order stays Open past its 15 min deadline; otherwise the refund half is skipped.
+  const escrow = autoreloadOn();
+  if (escrow) {
+    const cardId = providerCardId(acct.address);
+    supplier("fail", cardId);
+    setSupplierBalance(cardId, 5_000_000n);
+    const p = s.panel("Auto-reload policy");
+    await p.getByLabel("Floor · USDC").fill("25.00");
+    await p.getByLabel("Target · USDC").fill("45.00");
+    await p.getByLabel("Daily cap · USDC").fill("250.00");
+    await p.getByLabel("Maximum per reload · USDC").fill("20.00");
+    await p.getByRole("button", { name: "Save policy" }).click();
+    await expect.poll(async () => usdcOf(acct.address), { timeout: 240_000, intervals: [3000] }).toBeLessThan(300_000_000n);
+    const pids = readFileSync(path.join(ROOT, ".fork/pids"), "utf8").split("\n").map((l) => l.trim().split(/\s+/));
+    const worker = Number(pids.filter((p) => p[0] === "worker").at(-1)?.[1]);
+    process.kill(worker, "SIGSTOP");
+  } else test.info().annotations.push({ type: "note", description: "auto-reload off (launch default): no escrow order, refund half skipped" });
   await warp(3_700);
   // the exported leaves (shipped export, proofs checked against the on-chain roots) and the page config
   execFileSync(BUN, ["--env-file=.fork/backend.env.fork", "run", "app/scripts/shutdown/export-leaves.ts", "--out", path.join(OUT, "leaves"), "--rpc", ELY], { cwd: ROOT, env });
@@ -87,7 +96,7 @@ test("R10 withdraw with the servers off, R11 own gas", async ({ s }) => {
     const leaf = s.page.locator("#leaves li").first();
     await expect(leaf).toBeVisible({ timeout: 60_000 });
     const order = s.page.locator("#orders li").first();
-    await expect(order).toBeVisible();
+    if (escrow) await expect(order).toBeVisible();
     await s.shot("withdraw-open");
 
     const before = await usdcOf(acct.address);
@@ -97,11 +106,14 @@ test("R10 withdraw with the servers off, R11 own gas", async ({ s }) => {
       await expect(s.page.locator("#status")).toContainText("Done.", { timeout: 120_000 });
       await expect(s.page.locator("#leaves li")).toHaveCount(n - 1, { timeout: 30_000 });
     }
-    await order.getByRole("button", { name: "Refund" }).click();
-    await expect(s.page.locator("#status")).toContainText("Done.", { timeout: 120_000 });
+    if (escrow) {
+      await order.getByRole("button", { name: "Refund" }).click();
+      await expect(s.page.locator("#status")).toContainText("Done.", { timeout: 120_000 });
+    }
     await expect(s.page.locator("#orders li")).toHaveCount(0, { timeout: 30_000 });
     const afterRefund = await usdcOf(acct.address);
-    expect(afterRefund).toBeGreaterThan(before);
+    if (escrow) expect(afterRefund).toBeGreaterThan(before);
+    else expect(afterRefund).toBeGreaterThanOrEqual(before);
     await s.shot("claimed-and-refunded");
 
     // R11: sponsor off. No HYPE: the page says so and links the fund routes; with HYPE the account pays its own gas.
