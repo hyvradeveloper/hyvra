@@ -413,6 +413,20 @@ describe('issue fee: manual top-up paid from the account', () => {
     expect(second.b.lines.hyvraFee).toBe('50000');
   });
 
+  test('a build that lands after the invoice expired records its fee on the review row', async () => {
+    const { accountId } = await holder();
+    const { p, b } = await openAndBuild(accountId);
+    // the invoice expires with the signed build not yet sent (its nonce has not moved)
+    await t.db
+      .update(cardPayments)
+      .set({ status: 'expired' })
+      .where(eq(cardPayments.id, p.paymentId));
+    await land(b.hash, 'pending');
+    expect(await statusOf(p.paymentId)).toBe('review');
+    const [r] = await rows();
+    expect(r?.feePaid.toString()).toBe('150000');
+  });
+
   test('fee flag off adds no fee call', async () => {
     const { accountId } = await holder();
     // a top-up opened with the fee on, then the flag turned off before the build: no fee call

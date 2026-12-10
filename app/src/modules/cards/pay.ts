@@ -209,11 +209,19 @@ export async function settleBuilds(
     }
     if (st === 'unresolved') unresolved = true;
   }
-  if (landed)
+  if (landed) {
+    // the fee landed whatever the row's status (a late build on an expired invoice goes to review with its fee
+    // recorded, so a refund close credits it)
+    if (feePaid > 0n)
+      await db
+        .update(cardPayments)
+        .set({ feePaid: feePaid.toString() })
+        .where(and(eq(cardPayments.id, row.id), eq(cardPayments.feePaid, '0')));
     await db
       .update(cardPayments)
-      .set({ status: 'deposited', feePaid: feePaid.toString(), updatedAt: new Date(cardPayDeps.now()) })
+      .set({ status: 'deposited', updatedAt: new Date(cardPayDeps.now()) })
       .where(and(eq(cardPayments.id, row.id), eq(cardPayments.status, 'invoiced')));
+  }
   return { landed, unresolved };
 }
 
