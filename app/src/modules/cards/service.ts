@@ -120,10 +120,14 @@ async function payStateOf(paymentId: string): Promise<PayState | null> {
 /**
  * Nothing was or can be delivered for this attempt's invoice: Relay refunded it, the payment failed with no deposit
  * sent, or it expired with no payment started. A 'sending' row (outcome unknown) is never dead: ops reconcile it.
+ * money re-review (2): a Relay 'failure' reported AFTER the deposit went out (txs recorded) is dead only once Relay
+ * reports the refund; until then the first deposit's USDC may still sit at Relay and settlement is not paid again.
  */
 async function attemptIsDead(a: IssueAttempt): Promise<boolean> {
   if (!a.paymentId) return false;
   const st = await payStateOf(a.paymentId);
+  if (st?.status === 'failure' && st.txs?.length)
+    return (await payDeps.status(st.requestId).catch(() => null)) === 'refund';
   if (st) return st.status === 'refund' || st.status === 'failure';
   const expires = a.expiresAt ? Date.parse(a.expiresAt) : Number.NaN;
   return Number.isFinite(expires) && expires - payDeps.now() < payDeps.minInvoiceLeftMs;

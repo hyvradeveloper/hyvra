@@ -240,12 +240,35 @@ describe('F5 + F22: the payer is checked first, and a dead issue invoice is retr
     expect(sends).toBe(1);
   });
 
+  test('money re-review (2): a Relay failure after the deposit is not paid again until Relay reports the refund', async () => {
+    const acct = await account();
+    relayState = 'failure';
+    expect((await refused(createCard(acct))).status).toBe(503);
+    // still failure (the deposit's USDC may sit at Relay): no fresh card, no second settlement payment
+    expect((await refused(createCard(acct))).status).toBe(503);
+    expect(new Set(iz.issues.map((i) => i.key)).size).toBe(1);
+    expect(sends).toBe(1);
+    relayState = 'refund';
+    // Relay refunded: the attempt is dead, the retry asks for a fresh card and pays once more
+    await createCard(acct).catch(() => {});
+    expect(new Set(iz.issues.map((i) => i.key)).size).toBe(2);
+    expect(sends).toBe(2);
+  });
+
   for (const terminal of ['refund', 'failure'] as const) {
     test(`a Relay ${terminal} on the issue invoice: the retry asks izipay for a fresh card and invoice`, async () => {
       const acct = await account();
       relayState = terminal;
       expect((await refused(createCard(acct))).status).toBe(503);
-      relayState = 'success';
+      relayState = terminal === 'failure' ? 'refund' : 'success';
+      if (terminal === 'failure') {
+        // Relay refunds the failed request; the retry's own payment then succeeds
+        payDeps.status = async () => {
+          const s = relayState;
+          relayState = 'success';
+          return s;
+        };
+      }
       const v = await createCard(acct);
       expect(v.status).toBe('pending');
       expect(iz.issues).toHaveLength(2);
