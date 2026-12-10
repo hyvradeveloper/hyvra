@@ -15,6 +15,7 @@ import { PayError, payDeps, payerReady, payInvoice, payStateOf, SENT_PAY_STATES 
 import { planForOrder } from './plan';
 
 const invoiceKey = (providerRef: string) => `reload:invoice:${providerRef}`;
+const SUPPLIER_BELOW_QUOTE = 'supplier_below_quote';
 
 /**
  * BACKLOG 111: pays the top-up's izipay invoice through Relay from the settlement wallet, spending at most the order
@@ -160,6 +161,8 @@ async function fillLocked(e: Escrow, orderId: bigint): Promise<FillResult> {
   if (order.status !== OPEN) return 'skipped';
   let now = await e.chainNow();
   const op0 = await opFor(orderId);
+  // F9: izipay offered less on the card than the quote showed; its invoice is never paid (the order refunds)
+  if (op0?.status === 'skipped' && op0.error === SUPPLIER_BELOW_QUOTE) return 'skipped';
   // a credit already made (crash after reloadCard) skips the time gate: only the deadline matters for fill
   if (!op0?.providerTxnId && order.deadline - now < fillerDeps.minRemainingSec) return 'too_late';
   if (now >= order.deadline) return 'too_late';
@@ -231,6 +234,13 @@ async function fillLocked(e: Escrow, orderId: bigint): Promise<FillResult> {
             gotFeeBps: res.supplier.feeBps,
           },
         );
+      // F9, quote equals execution: less on the card than the quote showed is refused while the invoice is unpaid (the
+      // top-up only happens once it is paid); the invoice is not stored, so no later pass can pay it. A top-up izipay
+      // already credited is filled as before (refusing it would be a float loss), with the alert above.
+      if (res.state === 'pending' && res.invoice && res.supplier.onCardMicros < quoted.onCardMicros) {
+        await setOp(op.id, { providerTxnId: providerRef });
+        return skip(orderId, SUPPLIER_BELOW_QUOTE, op.id);
+      }
     }
     state = res.state;
     await setOp(op.id, { providerTxnId: providerRef, status: state });

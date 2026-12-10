@@ -5,8 +5,9 @@ import { setupTestDb, type TestDb } from '../../../test/db-setup';
 import { accounts, cardOperations, cards, kv, riskEvents } from '../../db/schema';
 import { alertSettings } from '../../lib/alerts';
 import { closeRedis, getRedis } from '../../lib/redis';
-import { type CardAdapter, mockAdapter, setAdapter } from '../cards/adapter';
+import { adapter, type CardAdapter, mockAdapter, setAdapter } from '../cards/adapter';
 import type { StoredInvoice } from '../cards/domain';
+import { supplierFeeOf } from '../cards/fees';
 import { cardRefOf, cardSettings } from '../cards/settings';
 import { clearCardKeys, FAKE_SETTLEMENT, fakeEscrow, resetCardSettings, seedCard } from '../cards/testkit';
 import {
@@ -699,6 +700,48 @@ describe('F8 (move2 review): kill switches are re-checked before a resumed payme
     expect(await fillOne(o.id)).toBe('skipped');
     expect(await lastError()).toBe('risk');
     expect(sends).toHaveLength(0);
+    setAdapter(undefined);
+  });
+});
+
+describe('F9 (move2 review): an izipay on-card amount below the quote is never paid', () => {
+  async function withSupplier(onCardDelta: bigint) {
+    const o = await liveOrder();
+    fillerDeps.sleep = async () => {
+      o.f.state.now += 100n;
+    };
+    const live = adapter();
+    const quoted = supplierFeeOf(18_650_000n);
+    setAdapter({
+      ...live,
+      async reloadCard(id, amount, key) {
+        const r = await live.reloadCard(id, amount, key);
+        return { ...r, supplier: { ...quoted, onCardMicros: quoted.onCardMicros + onCardDelta } };
+      },
+    });
+    return o;
+  }
+
+  test('F9: on-card below the quote skips before paying, and a later pass never pays the stored invoice', async () => {
+    const o = await withSupplier(-10_000n);
+    expect(await fillOne(o.id)).toBe('skipped');
+    expect(await fillOne(o.id)).toBe('skipped');
+    expect(sends).toHaveLength(0);
+    expect(o.f.state.fills).toEqual([]);
+    const [op] = await t.db.select().from(cardOperations);
+    expect(op?.error).toBe('supplier_below_quote');
+    expect(await getRedis().get('reload:invoice:ctopup_1')).toBeNull();
+    setAdapter(undefined);
+  });
+
+  test('F9: on-card equal to the quote pays and fills', async () => {
+    const o = await withSupplier(0n);
+    payDeps.status = async () => {
+      o.credit();
+      return 'success';
+    };
+    expect(await fillOne(o.id)).toBe('filled');
+    expect(sends).toHaveLength(1);
     setAdapter(undefined);
   });
 });
