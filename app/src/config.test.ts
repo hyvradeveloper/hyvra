@@ -158,7 +158,9 @@ test('F4 + F26: production refuses an izipay sandbox key (izpk_test_) in any mod
     }),
   ).toContain('IZIPAY_API_KEY');
   // outside production the sandbox key stays usable (rehearsals, scripts/izipay-sandbox)
-  expect(loadConfig({ IZIPAY_MODE: 'live', IZIPAY_API_KEY: sandboxKey }).secrets.IZIPAY_API_KEY).toBe(sandboxKey);
+  expect(loadConfig({ IZIPAY_MODE: 'live', IZIPAY_API_KEY: sandboxKey }).secrets.IZIPAY_API_KEY).toBe(
+    sandboxKey,
+  );
   expect(refusedNames({ ...prod, IZIPAY_API_KEY: 'izpk_live_fake_value_123' })).toEqual([]);
 });
 

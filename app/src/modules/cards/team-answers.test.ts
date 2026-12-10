@@ -5,11 +5,12 @@ import { call, data, signIn, testApp } from '../../api/testing';
 import { cards } from '../../db/schema';
 import { logger } from '../../lib/logger';
 import { closeRedis } from '../../lib/redis';
+import { payDeps } from '../reload/invoicePay';
 import { izipayAdapter, mockCode, mockControl, normalizeCodes } from './adapter';
 import { supplierFeeFromResponse, supplierFeeOf } from './fees';
 import { FALLBACK_MESSAGE } from './service';
 import { cardSettings } from './settings';
-import { clearCardKeys, resetCardSettings } from './testkit';
+import { clearCardKeys, FAKE_SETTLEMENT, resetCardSettings } from './testkit';
 
 // BACKLOG 108 (team answers on izipay, 2026-12-09). Every card number, CVV and code below is a FAKE test value.
 
@@ -293,28 +294,39 @@ describe('izipay live adapter: details, codes and card type on the wire (fake fe
     ]);
   });
   test('Apple Pay refused with 403 CARD_TYPE_UNAVAILABLE: second issue is mastercard_online under its own key', async () => {
-    live((p) =>
-      p === '/api/v1/cards/issue' && paths.length === 1
-        ? { status: 403, body: { success: false, error: { code: 'CARD_TYPE_UNAVAILABLE', message: 'x' } } }
-        : {
-            status: 201,
-            body: {
-              success: true,
-              data: { card_id: 'card_test_2', issue_status: 'issued', card: { last4: '7450' } },
+    // F5 + F22: a live issue checks the settlement payer before izipay is called (fake, funded payer)
+    const savedPay = { ...payDeps };
+    Object.assign(payDeps, {
+      payerAddress: () => FAKE_SETTLEMENT,
+      settlement: async () => FAKE_SETTLEMENT,
+      usdcBalance: async () => 1_000_000_000n,
+    });
+    try {
+      live((p) =>
+        p === '/api/v1/cards/issue' && paths.length === 1
+          ? { status: 403, body: { success: false, error: { code: 'CARD_TYPE_UNAVAILABLE', message: 'x' } } }
+          : {
+              status: 201,
+              body: {
+                success: true,
+                data: { card_id: 'card_test_2', issue_status: 'issued', card: { last4: '7450' } },
+              },
             },
-          },
-    );
-    const u = await signIn(t.db);
-    const v = data<View>(
-      await call(app, 'card.create', { cardType: 'mastercard_applepay' }, { cookie: u.cookie }),
-    );
-    expect([v.cardType, v.notice]).toEqual(['mastercard_online', FALLBACK_MESSAGE]);
-    const issues = bodies.filter((_, i) => paths[i] === 'POST /api/v1/cards/issue') as {
-      card_type: string;
-      client_card_ref: string;
-    }[];
-    expect(issues.map((b) => b.card_type)).toEqual(['mastercard_applepay', 'mastercard_online']);
-    expect(issues[0]?.client_card_ref).not.toBe(issues[1]?.client_card_ref);
+      );
+      const u = await signIn(t.db);
+      const v = data<View>(
+        await call(app, 'card.create', { cardType: 'mastercard_applepay' }, { cookie: u.cookie }),
+      );
+      expect([v.cardType, v.notice]).toEqual(['mastercard_online', FALLBACK_MESSAGE]);
+      const issues = bodies.filter((_, i) => paths[i] === 'POST /api/v1/cards/issue') as {
+        card_type: string;
+        client_card_ref: string;
+      }[];
+      expect(issues.map((b) => b.card_type)).toEqual(['mastercard_applepay', 'mastercard_online']);
+      expect(issues[0]?.client_card_ref).not.toBe(issues[1]?.client_card_ref);
+    } finally {
+      Object.assign(payDeps, savedPay);
+    }
   });
   test('top-up answer carries izipay fee lines back to the filler', async () => {
     // the sandbox run's settings (3%, polygon); live defaults are 2.5% and trc20 (BACKLOG 111)

@@ -1,12 +1,12 @@
 import { and, eq, inArray } from 'drizzle-orm';
 import { getAddress, zeroAddress } from 'viem';
 import { db } from '../../db/client';
-import { accounts, cards, cardTypes } from '../../db/schema';
+import { accounts, cards, cardTypes, kv } from '../../db/schema';
 import { AppError } from '../../lib/errors';
 import { logger } from '../../lib/logger';
 import { getRedis } from '../../lib/redis';
 import { escrow } from '../reload/escrow';
-import { PayError, payInvoice } from '../reload/invoicePay';
+import { PayError, type PayState, payDeps, payerReady, payInvoice, payStateKey } from '../reload/invoicePay';
 import { allowCardOrder } from '../risk';
 import { APPLEPAY_TYPE, adapter, type CardCodes, type CardDetails } from './adapter';
 import { sha256 } from './domain';
@@ -67,6 +67,59 @@ async function requireCard(accountId: string): Promise<CardRow> {
   return row;
 }
 
+/**
+ * F5 + F22 (move2 review): the account's current issue attempt, kept in the kv table (no migration). Each attempt has
+ * its own deterministic izipay key; attempt 0 keeps the original key so cards issued before this change replay.
+ */
+export type IssueAttempt = {
+  attempt: number;
+  providerCardId: string | null;
+  paymentId: string | null;
+  expiresAt: string | null;
+};
+export const issueAttemptKey = (accountId: string) => `cards:issue:${providerScope()}:${accountId}`;
+
+/** attempt 0: sha256("hyvra.card.create:<scope>:<account>"), the pre-review key; later attempts add ":attempt:<n>". */
+export function issueKey(accountId: string, attempt: number, fallbackType?: string): string {
+  const base = `hyvra.card.create:${providerScope()}:${accountId}${attempt > 0 ? `:attempt:${attempt}` : ''}`;
+  return sha256(fallbackType ? `${base}:${fallbackType}` : base).slice(0, 48);
+}
+
+async function readIssueAttempt(accountId: string): Promise<IssueAttempt | null> {
+  const [row] = await db
+    .select()
+    .from(kv)
+    .where(eq(kv.key, issueAttemptKey(accountId)));
+  return (row?.value as IssueAttempt | undefined) ?? null;
+}
+
+async function writeIssueAttempt(accountId: string, a: IssueAttempt): Promise<void> {
+  await db
+    .insert(kv)
+    .values({ key: issueAttemptKey(accountId), value: a })
+    .onConflictDoUpdate({ target: kv.key, set: { value: a, updatedAt: new Date() } });
+}
+
+async function payStateOf(paymentId: string): Promise<PayState | null> {
+  const [row] = await db
+    .select()
+    .from(kv)
+    .where(eq(kv.key, payStateKey(paymentId)));
+  return (row?.value as PayState | undefined) ?? null;
+}
+
+/**
+ * Nothing was or can be delivered for this attempt's invoice: Relay refunded it, the payment failed with no deposit
+ * sent, or it expired with no payment started. A 'sending' row (outcome unknown) is never dead: ops reconcile it.
+ */
+async function attemptIsDead(a: IssueAttempt): Promise<boolean> {
+  if (!a.paymentId) return false;
+  const st = await payStateOf(a.paymentId);
+  if (st) return st.status === 'refund' || st.status === 'failure';
+  const expires = a.expiresAt ? Date.parse(a.expiresAt) : Number.NaN;
+  return Number.isFinite(expires) && expires - payDeps.now() < payDeps.minInvoiceLeftMs;
+}
+
 /** One card per account at launch (R16): a second create returns the existing card. */
 export async function createCard(
   accountId: string,
@@ -96,8 +149,22 @@ export async function createCard(
   if ((await getRedis().set(lock, '1', 'EX', 60, 'NX')) !== 'OK')
     throw new AppError('CONFLICT', 'Your card is being created. Try again in a moment.');
   try {
-    // deterministic key: a retried create can never issue a second card at the supplier
-    const key = sha256(`hyvra.card.create:${providerScope()}:${accountId}`).slice(0, 48);
+    // F5 + F22: a dead issue invoice (refunded, failed, or expired unpaid) starts a fresh attempt with a new key
+    const prev = await readIssueAttempt(accountId);
+    const attempt = prev && (await attemptIsDead(prev)) ? prev.attempt + 1 : (prev?.attempt ?? 0);
+    const live = prev?.attempt === attempt ? prev : null;
+    // F5 + F22: before any supplier call, the settlement wallet must be able to pay the issue (as the filler does);
+    // skipped only when this attempt's invoice already has a payment under way or done
+    const budget = cardSettings.issueFeeMicros + cardSettings.relayIssueMaxFeeMicros;
+    if (!(live?.paymentId && (await payStateOf(live.paymentId)))) {
+      const ready = await payerReady(budget);
+      if (!ready.ok) {
+        logger.warn({ accountId, code: ready.reason }, 'cards: issue refused before the supplier call');
+        throw new AppError('UPSTREAM_UNAVAILABLE', 'New cards are paused. Please try again later.', 503);
+      }
+    }
+    // deterministic key per attempt: a retried create replays the same card at the supplier
+    const key = issueKey(accountId, attempt);
     let issuedType = chosen;
     let fellBack = false;
     let issued: Awaited<ReturnType<ReturnType<typeof adapter>['createCard']>>;
@@ -113,17 +180,20 @@ export async function createCard(
         throw err;
       issuedType = cardSettings.cardType;
       fellBack = true;
-      const fallbackKey = sha256(`hyvra.card.create:${providerScope()}:${accountId}:${issuedType}`).slice(
-        0,
-        48,
-      );
-      issued = await adapter().createCard(accountId, fallbackKey, issuedType);
+      issued = await adapter().createCard(accountId, issueKey(accountId, attempt, issuedType), issuedType);
     }
+    await writeIssueAttempt(accountId, {
+      attempt,
+      providerCardId: issued.providerCardId,
+      paymentId: issued.invoice?.paymentId ?? null,
+      expiresAt: issued.invoice?.expiresAt ?? null,
+    });
     // BACKLOG 111: a live issue waits on its per-card BSC USDT invoice, paid through Relay from the settlement wallet
-    // (never the izipay balance). Refused: no card row is written; a retry replays the same izipay card and invoice.
+    // (never the izipay balance). Refused: no card row is written; a retry replays the same izipay card and invoice
+    // while it can still be paid, or opens a fresh attempt once it cannot (F5 + F22).
     if (issued.invoice) {
       try {
-        await payInvoice(issued.invoice, cardSettings.issueFeeMicros + cardSettings.relayIssueMaxFeeMicros, {
+        await payInvoice(issued.invoice, budget, {
           untilMs: Date.now() + 45_000,
         });
       } catch (err) {

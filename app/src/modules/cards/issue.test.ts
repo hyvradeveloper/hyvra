@@ -7,8 +7,14 @@ import { cards, kv } from '../../db/schema';
 import { alertSettings } from '../../lib/alerts';
 import { AppError } from '../../lib/errors';
 import { closeRedis, getRedis } from '../../lib/redis';
+import {
+  INVOICE_DEST,
+  type InvoiceNetwork,
+  type RelayQuote,
+  type RelayRequestState,
+  relaySettings,
+} from '../relay/client';
 import { payDeps, payStateKey } from '../reload/invoicePay';
-import { INVOICE_DEST, type InvoiceNetwork, type RelayQuote, type RelayRequestState, relaySettings } from '../relay/client';
 import { type CardAdapter, mockAdapter, setAdapter } from './adapter';
 import type { StoredInvoice } from './domain';
 import { ProviderError } from './provider';
@@ -25,10 +31,19 @@ const ORDER_ID = `0x${'ab'.repeat(32)}` as Hex;
 const REQUEST_ID = `0x${'cd'.repeat(32)}`;
 
 /** A Relay EXACT_OUTPUT quote in the live shape (same as reload/invoicePay.test.ts). */
-function relayQuote(p: { network: InvoiceNetwork; recipient: string; outUnits: bigint; amountIn: bigint }): RelayQuote {
+function relayQuote(p: {
+  network: InvoiceNetwork;
+  recipient: string;
+  outUnits: bigint;
+  amountIn: bigint;
+}): RelayQuote {
   const dest = INVOICE_DEST[p.network];
   const usdc = relaySettings.usdc;
-  const approve = encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [DEPOSITORY as Hex, p.amountIn] });
+  const approve = encodeFunctionData({
+    abi: erc20Abi,
+    functionName: 'approve',
+    args: [DEPOSITORY as Hex, p.amountIn],
+  });
   const deposit = encodeFunctionData({
     abi: parseAbi(['function depositErc20(address depositor, address token, uint256 amount, bytes32 id)']),
     functionName: 'depositErc20',
@@ -62,11 +77,18 @@ function relayQuote(p: { network: InvoiceNetwork; recipient: string; outUnits: b
           ],
           output: {
             chainId: dest.relayChain,
-            payments: [{ recipient: p.recipient, currency: dest.currency, minimumAmount: p.outUnits.toString() }],
+            payments: [
+              { recipient: p.recipient, currency: dest.currency, minimumAmount: p.outUnits.toString() },
+            ],
             calls: [],
           },
         },
-        paymentDetails: { chainId: 'elysium', depository: DEPOSITORY, currency: usdc, amount: p.amountIn.toString() },
+        paymentDetails: {
+          chainId: 'elysium',
+          depository: DEPOSITORY,
+          currency: usdc,
+          amount: p.amountIn.toString(),
+        },
       },
     },
   } as RelayQuote;
@@ -137,6 +159,7 @@ beforeEach(async () => {
   iz.issues = [];
   iz.byKey = new Map();
   iz.unavailable = new Set();
+  iz.n = 0;
   clock = Date.parse('2027-01-01T12:00:00Z');
   balance = 1_000_000_000n;
   relayState = 'success';
@@ -197,5 +220,81 @@ describe('F4 + F26: an izipay sandbox key in production', () => {
     expect(sandboxInProduction()).toBe(false);
     Object.assign(cardSettings, { apiKey: 'izpk_live_not_real', nodeEnv: 'production' });
     expect(sandboxInProduction()).toBe(false);
+  });
+});
+
+describe('F5 + F22: the payer is checked first, and a dead issue invoice is retryable', () => {
+  test('PAYER_LOW refuses before any supplier call; once funded, the retry issues and pays', async () => {
+    const acct = await account();
+    balance = 11_999_999n; // under issue fee 10 + Relay issue max fee 2
+    expect((await refused(createCard(acct))).status).toBe(503);
+    expect(iz.issues).toHaveLength(0);
+    balance = 1_000_000_000n;
+    const v = await createCard(acct);
+    expect(v.status).toBe('pending');
+    expect(iz.issues).toHaveLength(1);
+    expect(sends).toBe(1);
+  });
+
+  for (const terminal of ['refund', 'failure'] as const) {
+    test(`a Relay ${terminal} on the issue invoice: the retry asks izipay for a fresh card and invoice`, async () => {
+      const acct = await account();
+      relayState = terminal;
+      expect((await refused(createCard(acct))).status).toBe(503);
+      relayState = 'success';
+      const v = await createCard(acct);
+      expect(v.status).toBe('pending');
+      expect(iz.issues).toHaveLength(2);
+      expect(iz.issues[0]?.key).not.toBe(iz.issues[1]?.key);
+      expect(sends).toBe(2);
+      const [row] = await cardRows();
+      expect(row?.providerCardId).toBe('card_fake_2');
+    });
+  }
+
+  test('a send that failed before any deposit (state failure): the retry gets a fresh invoice', async () => {
+    const acct = await account();
+    const { PaySendError } = await import('../reload/invoicePay');
+    payDeps.send = async () => {
+      sends++;
+      throw new PaySendError(false);
+    };
+    expect((await refused(createCard(acct))).status).toBe(503);
+    payDeps.send = async () => {
+      sends++;
+      return ['0x01'] as Hex[];
+    };
+    await createCard(acct);
+    expect(new Set(iz.issues.map((i) => i.key)).size).toBe(2);
+    expect((await cardRows())[0]?.providerCardId).toBe('card_fake_2');
+  });
+
+  test('an issue invoice that expired unpaid: the retry gets a fresh invoice instead of INVOICE_EXPIRED forever', async () => {
+    const acct = await account();
+    payDeps.quote = async () => {
+      throw new Error('relay down');
+    };
+    expect((await refused(createCard(acct))).status).toBe(503);
+    clock += 30 * 60_000; // past the 20 minute invoice
+    payDeps.quote = async (p: { recipient: string; network: InvoiceNetwork; outUnits: bigint }) =>
+      relayQuote({ ...p, amountIn: 10_500_000n });
+    const v = await createCard(acct);
+    expect(v.status).toBe('pending');
+    expect(new Set(iz.issues.map((i) => i.key)).size).toBe(2);
+    expect(sends).toBe(1);
+  });
+
+  test('a still-open invoice is replayed under the same key, never a second card', async () => {
+    const acct = await account();
+    balance = 1_000_000_000n;
+    payDeps.quote = async () => {
+      throw new Error('relay down');
+    };
+    expect((await refused(createCard(acct))).status).toBe(503);
+    payDeps.quote = async (p: { recipient: string; network: InvoiceNetwork; outUnits: bigint }) =>
+      relayQuote({ ...p, amountIn: 10_500_000n });
+    await createCard(acct);
+    expect(new Set(iz.issues.map((i) => i.key)).size).toBe(1);
+    expect(iz.byKey.size).toBe(1);
   });
 });
