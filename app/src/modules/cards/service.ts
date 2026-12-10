@@ -289,8 +289,10 @@ export async function createCard(
     // while it can still be paid, or opens a fresh attempt once it cannot (F5 + F22).
     if (issued.invoice) {
       try {
+        // F2 + F21: payInvoice takes the shared settlement lock; the wait for it counts against these 45 s, measured
+        // on payInvoice's own clock (payDeps.now) so the lock wait and the Relay poll share one deadline
         await payInvoice(issued.invoice, budget, {
-          untilMs: Date.now() + 45_000,
+          untilMs: payDeps.now() + 45_000,
         });
       } catch (err) {
         if (!(err instanceof PayError)) throw err;

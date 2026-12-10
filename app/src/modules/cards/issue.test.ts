@@ -14,7 +14,7 @@ import {
   type RelayRequestState,
   relaySettings,
 } from '../relay/client';
-import { payDeps, payStateKey } from '../reload/invoicePay';
+import { payDeps, payStateKey, withSettlementLock } from '../reload/invoicePay';
 import { geoSettings } from '../risk/geofence';
 import { type CardAdapter, mockAdapter, setAdapter } from './adapter';
 import type { StoredInvoice } from './domain';
@@ -179,8 +179,11 @@ beforeEach(async () => {
     },
     status: async () => relayState,
     now: () => clock,
-    sleep: async () => {},
-    pollMs: 1,
+    // the fake clock moves with each poll, so the 45 s pay deadline is reached in test time
+    sleep: async (ms: number) => {
+      clock += ms;
+    },
+    pollMs: 1_000,
   });
   Object.assign(alertSettings, {
     url: 'https://alerts.example/hook',
@@ -452,5 +455,23 @@ describe('F12: an unknown country under fail closed', () => {
     } finally {
       geoSettings.cardFailClosed = real;
     }
+  });
+});
+
+describe('F2 + F21: card issue pays through the shared settlement lock', () => {
+  test('an issue waits while the filler holds the settlement lock, then pays once it is released', async () => {
+    const acct = await account();
+    let release = () => {};
+    const held = withSettlementLock(() => new Promise<void>((r) => (release = r)), 1_000);
+    await new Promise((r) => setTimeout(r, 20));
+    const issuing = createCard(acct);
+    await new Promise((r) => setTimeout(r, 300));
+    // izipay was asked (before the payment) but nothing was sent while the lock was held
+    expect(iz.issues).toHaveLength(1);
+    expect(sends).toBe(0);
+    release();
+    await held;
+    expect((await issuing).status).toBe('pending');
+    expect(sends).toBe(1);
   });
 });
